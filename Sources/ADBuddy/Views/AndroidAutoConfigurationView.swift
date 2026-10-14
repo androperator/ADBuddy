@@ -5,7 +5,7 @@ struct AndroidAutoConfigurationView: View {
     @Environment(DeviceStore.self) private var devices
     @Environment(AppPreferences.self) private var preferences
     @Environment(DesktopHeadUnitStore.self) private var store
-    @State private var serial = ""
+    private var serial: String { store.selectedSerial }
     @State private var showsSetupHelp = false
     @State private var showsDetails = false
 
@@ -27,19 +27,21 @@ struct AndroidAutoConfigurationView: View {
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
         }
-        .task(id: serial) { await store.checkDevice(serial: serial, sdk: devices.resolvedSDK) }
+        .task(id: serial) {
+            if store.activeSerial == nil { await store.checkDevice(serial: serial, sdk: devices.resolvedSDK, clearMessage: false) }
+        }
         .task {
-            serial = store.activeSerial ?? availableDevices.first?.serial ?? ""
-            store.refresh(sdk: devices.resolvedSDK, configuration: preferences.emulatorHelperConfiguration)
+            if serial.isEmpty { store.selectDevice(availableDevices.first?.serial ?? "") }
+            store.refresh(sdk: devices.resolvedSDK, configuration: preferences.emulatorHelperConfiguration, clearMessage: false)
         }
         .onChange(of: availableDevices.map(\.serial)) { _, serials in
-            if store.activeSerial == nil, !serials.contains(serial) { serial = serials.first ?? "" }
+            if store.activeSerial == nil, !serials.contains(serial) { store.selectDevice(serials.first ?? "") }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             recheckOnFocus()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
-            if (notification.object as? NSWindow)?.title == "Create Android Emulator" { recheckOnFocus() }
+            if let title = (notification.object as? NSWindow)?.title, ["Create Android Emulator", "Android Auto"].contains(title) { recheckOnFocus() }
         }
     }
 
@@ -50,7 +52,7 @@ struct AndroidAutoConfigurationView: View {
 
     private var configuration: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Picker("Android device", selection: $serial) {
+            Picker("Android device", selection: Binding(get: { serial }, set: { store.selectDevice($0) })) {
                 Text("Choose a device").tag("")
                 ForEach(availableDevices) { device in Text(device.displayName).tag(device.serial) }
             }

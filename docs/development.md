@@ -298,3 +298,13 @@ Return focus after starting the phone server and verify readiness refreshes.
 Close DHU without Stop to check Connection ended and Details; using Stop must
 not show an unexpected-disconnection message. Diagnostics remain available
 during automatic checks until an explicit retry or device selection clears them.
+
+## Device-list Android Auto entry points
+
+On 2026-10-15, native UI verification opened Android Auto from the Pixel 10 Pro's
+More menu with that phone selected, started a session, and confirmed Auto appeared
+only on its row. Closing controls retained the session; Auto → Show Controls
+reopened it. Create Emulator → Android Auto showed the same active phone and Stop
+control. Auto → Stop Android Auto terminated the DHU, removed its owned forward,
+and removed the Auto row action. Tests cover shared selection, session-owner
+selection protection, cancelled panel checks, and diagnostic retention on reopen.

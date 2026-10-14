@@ -5,10 +5,13 @@ struct DeviceOverflowMenu: View {
     let isPerformingDeviceSetting: Bool
     let performAppAction: (AndroidAppAction) -> Void
     let requestUninstallForegroundApp: () -> Void
+    let openAndroidAuto: () -> Void
     let performDeviceSetting: (AndroidDeviceSettingAction) -> Void
 
     var body: some View {
         Menu {
+            Button("Android Auto…", action: openAndroidAuto)
+            Divider()
             Menu("Foreground App") {
                 ForegroundAppActionsMenuContent(
                     perform: performAppAction,
