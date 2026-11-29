@@ -1,7 +1,7 @@
 # Bundled emulator macOS tweaks
 
 ADBuddy vendors the unmodified published `@androperator/emulator-macos-tweaks`
-1.0.3 npm archive with broader 37.x compatibility. Version, registry URL, integrity, SHA-256 and source commit are
+1.0.4 npm archive with native AVD naming and structural compatibility across SDK major versions. Version, registry URL, integrity, SHA-256 and source commit are
 pinned in [bundled-dependencies.json](../../bundled-dependencies.json).
 
 The archive includes its Apache-2.0 LICENSE and NOTICE.md artwork attribution.
@@ -19,5 +19,5 @@ installation, and the CLI verifies the updated native-asset hashes. The outer
 app signature seals both the archive and manifest. Temporary installations are removed after use;
 the patch's own runtime and exact original backups remain in the CLI backup folder.
 
-Node.js is external. Naming records its absolute executable path at apply time.
+The CLI uses an external Node.js installation. The native AVD naming dispatcher launches without Node.js.
 No SDK changes happen during packaging, status checks, or extraction.

@@ -55,7 +55,7 @@ struct EmulatorTweaksSettingsSection: View {
                 Text(message).font(.callout).textSelection(.enabled)
             }
             if let status = store.status {
-                Text("Installed Android Emulator: \(status.revision ?? "unknown version") · Supported: \((status.supportedVersions ?? ["37.x (Apple Silicon)"]).joined(separator: ", "))")
+                Text("Installed Android Emulator: \(status.revision ?? "unknown version") · Supported: \((status.supportedVersions ?? ["Compatible Apple Silicon builds"]).joined(separator: ", "))")
                     .font(.caption).textSelection(.enabled)
                 DisclosureGroup("Details") {
                     if let revision = status.revision {

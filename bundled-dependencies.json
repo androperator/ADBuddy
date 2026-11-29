@@ -11,12 +11,12 @@
   },
   "emulatorTweaks": {
     "name": "@androperator/emulator-macos-tweaks",
-    "version": "1.0.3",
-    "archive": "vendor/emulator-tweaks/androperator-emulator-macos-tweaks-1.0.3.tgz",
-    "sha256": "cd32865b6784ba9d6e1c15708a7ea11c03e52c1b6e6854a40a9c114a973f34fa",
-    "integrity": "sha512-6oRv544vQAdSu1mOPIOLT7szxWBS8n5C2hgboF8wxpo5IdHZA39UvEUl29B9sa0yiHD6UCCNQdtqBddVA+CaOA==",
+    "version": "1.0.4",
+    "archive": "vendor/emulator-tweaks/androperator-emulator-macos-tweaks-1.0.4.tgz",
+    "sha256": "7bdf6956523f0a49d8b1bf98c553a89292cf77e233e1886ff81511bb166834b9",
+    "integrity": "sha512-f4ViJGQ9Dephb5fnqzdWVN1HcMoG5rjQUygIG29Dzhq3sD8HPvaOPBHPuacItmgQoFJP6x/zXy6QNjnV8xE0oQ==",
     "sourceRepository": "https://github.com/androperator/android-emulator-macos-tweaks",
-    "sourceCommit": "72eb55dfdfe037c3e56a9004379551975fa79483",
-    "url": "https://registry.npmjs.org/@androperator/emulator-macos-tweaks/-/emulator-macos-tweaks-1.0.3.tgz"
+    "sourceCommit": "80f322774f0ce776e47eced79fce1a328edd51ad",
+    "url": "https://registry.npmjs.org/@androperator/emulator-macos-tweaks/-/emulator-macos-tweaks-1.0.4.tgz"
   }
 }
