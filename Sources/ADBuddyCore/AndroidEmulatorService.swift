@@ -114,7 +114,8 @@ public struct AndroidEmulatorService: Sendable {
 
     public func start(
         _ virtualDevice: AndroidVirtualDevice,
-        mode: AndroidEmulatorStartMode = .quickBoot
+        mode: AndroidEmulatorStartMode = .quickBoot,
+        onExit: ApplicationProcessExitHandler? = nil
     ) -> AndroidEmulatorLaunchResult {
         guard isExecutable(emulatorPath) else {
             AppLogger.emulator.error("Android Emulator executable is unavailable")
@@ -124,7 +125,8 @@ public struct AndroidEmulatorService: Sendable {
         do {
             try applicationLauncher.launch(
                 executablePath: emulatorPath,
-                arguments: startArguments(for: virtualDevice, mode: mode)
+                arguments: startArguments(for: virtualDevice, mode: mode),
+                onExit: onExit
             )
             AppLogger.emulator.info("Requested standalone Android Emulator start")
             return .launched
