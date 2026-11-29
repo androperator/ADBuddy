@@ -79,11 +79,11 @@ final class EmulatorTweaksTests: XCTestCase {
 
     func testUnsupportedStatusExplainsInstalledVersionAndCompatibility() throws {
         let status = try JSONDecoder().decode(EmulatorTweaksStatus.self, from: Data("""
-        {"state":"unsupported","names":"off","revision":"37.1.10","supportedVersions":["37.x"],"compatibilityReason":"Expected exactly one 32px icon; found 0"}
+        {"state":"unsupported","names":"off","revision":"37.1.10","supportedVersions":["Apple Silicon builds with compatible binary and icons"],"compatibilityReason":"Expected exactly one 32px icon; found 0"}
         """.utf8))
         XCTAssertFalse(status.canApply)
         XCTAssertTrue(status.summary.contains("37.1.10"))
-        XCTAssertTrue(status.summary.contains("37.x"))
+        XCTAssertTrue(status.summary.contains("Apple Silicon builds"))
         XCTAssertTrue(status.summary.contains("found 0"))
     }
 
@@ -96,7 +96,7 @@ final class EmulatorTweaksTests: XCTestCase {
         let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         try bytes.write(to: resources.appendingPathComponent("package.tgz"))
         try Data("""
-        {"emulatorTweaks":{"name":"@androperator/emulator-macos-tweaks","version":"1.0.3","sha256":"\(hash)"}}
+        {"emulatorTweaks":{"name":"@androperator/emulator-macos-tweaks","version":"1.0.4","sha256":"\(hash)"}}
         """.utf8).write(to: resources.appendingPathComponent("bundled-dependencies.json"))
         return root
     }

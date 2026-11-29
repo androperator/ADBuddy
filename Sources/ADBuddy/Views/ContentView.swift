@@ -293,9 +293,19 @@ struct ContentView: View {
                 deviceStore: deviceStore,
                 emulatorStore: emulatorStore,
                 apkInstallationStore: apkInstallationStore,
-                openLogcat: openLogcat
+                openLogcat: openLogcat,
+                activeAutoSerial: desktopHeadUnit.activeSerial,
+                openAndroidAuto: openAndroidAuto,
+                stopAndroidAuto: { desktopHeadUnit.stop() }
             )
         }
+    }
+
+    private func openAndroidAuto(for device: AndroidDevice) {
+        AppLogger.emulator.info("Android Auto controls requested from device row")
+        AndroidAutoWindowController.shared.show(
+            device: device, preferences: preferences, deviceStore: deviceStore, desktopHeadUnit: desktopHeadUnit
+        )
     }
 
     private func openLogcat(for device: AndroidDevice) {
@@ -315,6 +325,11 @@ private struct EmulatorFeedbackBanner: View {
     let feedback: EmulatorFeedback
     let dismiss: () -> Void
 
+    private var detailLineLimit: Int? {
+        if case .failure(.launchFailed) = feedback { return nil }
+        return 2
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: feedback.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -325,7 +340,8 @@ private struct EmulatorFeedbackBanner: View {
                 Text(feedback.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(detailLineLimit)
+                    .textSelection(.enabled)
             }
             Button("Dismiss", action: dismiss)
                 .buttonStyle(.borderless)

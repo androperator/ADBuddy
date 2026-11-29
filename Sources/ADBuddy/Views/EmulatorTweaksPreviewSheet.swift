@@ -42,7 +42,7 @@ struct EmulatorTweaksPreviewSheet: View {
                         acceptsSigning = false
                         isRepairing = true
                     }
-                    .help("Reapply with the current Node installation if emulator launches fail")
+                    .help("Reapply the bundled tweaks to repair or upgrade an existing patch")
                     Button("Done", action: cancel).keyboardShortcut(.defaultAction)
                 }.padding(24)
             } else {

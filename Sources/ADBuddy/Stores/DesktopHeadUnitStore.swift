@@ -10,6 +10,7 @@ struct DesktopHeadUnitStatus: Decodable, Sendable {
 @MainActor
 @Observable
 final class DesktopHeadUnitStore {
+    private(set) var selectedSerial = ""
     private(set) var status: DesktopHeadUnitStatus?
     private(set) var isBusy = false
     private(set) var activeSerial: String?
@@ -28,6 +29,16 @@ final class DesktopHeadUnitStore {
         self.deviceExecute = deviceExecute
     }
 
+    func selectDevice(_ serial: String) {
+        guard activeSerial == nil, selectedSerial != serial else { return }
+        selectedSerial = serial
+        deviceCheckID = UUID()
+        deviceSetup = nil
+        isCheckingDevice = false
+        message = nil
+        connectionEnded = false
+    }
+
     private func service(sdk: AndroidSDK?, configuration: EmulatorHelperConfiguration) async throws -> EmulatorCreationService {
         guard let sdk else { throw EmulatorCreationError("Locate an Android SDK in Settings before using Android Auto.") }
         let service = EmulatorCreationService(invocation: try EmulatorHelperInvocation.resolve(configuration: configuration, sdk: sdk))
@@ -38,17 +49,17 @@ final class DesktopHeadUnitStore {
         return service
     }
 
-    func refresh(sdk: AndroidSDK?, configuration: EmulatorHelperConfiguration, install: Bool = false) {
+    func refresh(sdk: AndroidSDK?, configuration: EmulatorHelperConfiguration, install: Bool = false, clearMessage: Bool = true) {
         guard !isBusy, activeSerial == nil else { return }
         isBusy = true
-        message = nil
+        if clearMessage { message = nil }
         setup = Task {
             defer { isBusy = false; setup = nil }
             do {
                 let service = try await service(sdk: sdk, configuration: configuration)
                 status = try await service.call([install ? "dhu-install" : "dhu-status"])
                 if install { AppLogger.emulator.info("Installed Android Auto Desktop Head Unit") }
-            } catch { message = error.localizedDescription }
+            } catch { if clearMessage || message == nil { message = error.localizedDescription } }
         }
     }
 
@@ -59,6 +70,7 @@ final class DesktopHeadUnitStore {
         if clearMessage { message = nil; connectionEnded = false }
         guard !serial.isEmpty, let sdk else { isCheckingDevice = false; return }
         isCheckingDevice = true
+        defer { if deviceCheckID == checkID { isCheckingDevice = false } }
         do {
             let setup = try await AndroidAutoDeviceSetupService(adbPath: sdk.adbPath, execute: deviceExecute).check(serial: serial)
             guard deviceCheckID == checkID, !Task.isCancelled else { return }
@@ -66,7 +78,6 @@ final class DesktopHeadUnitStore {
         } catch {
             if deviceCheckID == checkID, !Task.isCancelled, clearMessage || message == nil { message = error.localizedDescription }
         }
-        if deviceCheckID == checkID { isCheckingDevice = false }
     }
 
     func openDeviceSetup(serial: String, sdk: AndroidSDK?, update: Bool) {
@@ -83,6 +94,7 @@ final class DesktopHeadUnitStore {
 
     func start(serial: String, sdk: AndroidSDK?, configuration: EmulatorHelperConfiguration) {
         guard !isBusy, activeSerial == nil, !serial.isEmpty else { return }
+        selectDevice(serial)
         activeSerial = serial
         message = nil
         connectionEnded = false

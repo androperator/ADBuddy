@@ -73,6 +73,7 @@ final class EmulatorStore {
     var deletionError: String?
     private(set) var deletingNames: Set<String> = []
     private var discoveryRevision = UUID()
+    private var launchAttempts: [String: UUID] = [:]
     var wipeDataConfirmationVirtualDevice: AndroidVirtualDevice?
 
     init(
@@ -172,13 +173,52 @@ final class EmulatorStore {
 
         updateStatus(.starting, for: virtualDevice)
         let service = emulatorService(using: sdk)
-        switch service.start(virtualDevice, mode: mode) {
+        let attempt = UUID()
+        launchAttempts[virtualDevice.name] = attempt
+        let result = service.start(virtualDevice, mode: mode) { [weak self] exitStatus, standardError in
+            Task { @MainActor in
+                self?.handleLaunchExit(virtualDevice, attempt: attempt, exitStatus: exitStatus, standardError: standardError)
+            }
+        }
+        switch result {
         case .launched:
             showFeedback(.startRequested(virtualDevice, mode))
         case .failure(let failure):
+            launchAttempts[virtualDevice.name] = nil
             updateStatus(.stopped, for: virtualDevice)
             showFeedback(.failure(failure))
         }
+    }
+
+    private func handleLaunchExit(
+        _ virtualDevice: AndroidVirtualDevice,
+        attempt: UUID,
+        exitStatus: Int32,
+        standardError: String
+    ) {
+        guard launchAttempts[virtualDevice.name] == attempt else { return }
+        launchAttempts[virtualDevice.name] = nil
+        guard virtualDevices.first(where: { $0.id == virtualDevice.id })?.status == .starting else { return }
+
+        updateStatus(.stopped, for: virtualDevice)
+        AppLogger.emulator.error("Android Emulator exited during startup with status \(exitStatus)")
+        let lines = standardError.split(whereSeparator: \.isNewline)
+        let cause: String
+        let missingLibrary = lines.first(where: { $0.contains("Library not loaded:") })
+        let nodeBinary = lines.first(where: { $0.contains("Referenced from:") && $0.hasSuffix("/bin/node") })
+        let nodeLaunchError = lines.first(where: { $0.hasPrefix("Could not prepare named emulator using Node.js:") })
+        if (missingLibrary != nil && nodeBinary != nil) || nodeLaunchError != nil {
+            let diagnostic = nodeLaunchError ?? missingLibrary
+            cause = """
+            Emulator Tweaks could not start Node.js. In Settings → Emulator, select a working Node executable and use Repair… in the Emulator Tweaks preview, or choose Restore Original.
+
+            \(diagnostic?.trimmingCharacters(in: .whitespaces) ?? "")
+            """
+        } else {
+            let diagnostic = standardError.trimmingCharacters(in: .whitespacesAndNewlines)
+            cause = diagnostic.isEmpty ? "The emulator exited before connecting to ADB." : String(diagnostic.suffix(800))
+        }
+        showFeedback(.failure(.launchFailed("\(virtualDevice.name) exited with status \(exitStatus).\n\n\(cause)")))
     }
 
     func requestDelete(_ virtualDevice: AndroidVirtualDevice) {
@@ -359,6 +399,7 @@ final class EmulatorStore {
 
     private func showFeedback(_ feedback: EmulatorFeedback) {
         self.feedback = feedback
+        if case .failure(.launchFailed) = feedback { return }
         let timeout: Duration = feedback.isSuccess ? .seconds(4) : .seconds(8)
 
         Task { [weak self, feedback] in
@@ -405,6 +446,9 @@ final class EmulatorStore {
     }
 
     private func applyRunningStatuses(_ runningDevices: [String: AndroidDevice]) {
+        for name in runningDevices.keys {
+            launchAttempts[name] = nil
+        }
         let updatedDevices = EmulatorVirtualDeviceStatusResolver.reconciledVirtualDevices(
             virtualDevices,
             runningDevices: runningDevices
