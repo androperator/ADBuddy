@@ -105,7 +105,7 @@ transport and custom car configurations are not exposed in this initial UI.
 ## macOS emulator appearance
 
 Settings → Emulators shows an `ugly` or `pretty` appearance tag and offers
-**Learn More…** using bundled `@androperator/emulator-macos-tweaks` 1.0.3.
+**Learn More…** using bundled `@androperator/emulator-macos-tweaks` 1.0.4.
 The preview compares original and tweaked icons and links to the open-source
 project. The installed and supported versions appear in Settings; backup information
 lives under **Details**.
@@ -117,12 +117,15 @@ entitlements and hardened runtime. **Restore Original** reinstates the exact
 original and its Google signature. No developer certificate or private key is used.
 
 The patch affects all launches through the selected SDK, including Terminal and
-Android Studio. Restart running emulators to see changes. Version 1.0.3 supports Apple Silicon Android Emulator 37.x
-when its executable structure and embedded icons match the patch profile.
-Settings and the preview show the installed version and any compatibility failure.
-Node.js 22+ is required for tweaks, including later emulator launches with AVD names.
-The existing Node executable setting is shared with creation and deletion (24+).
-If that Node installation moves, select the new Node and use **Repair…** to apply again.
+Android Studio. Restart running emulators to see changes. The patch supports
+Apple Silicon Android Emulator builds across SDK revisions when the executable
+structure and embedded icons match. Settings and the preview show the installed
+version and any compatibility failure.
+
+The tweaks CLI requires Node.js 22+. The Node executable setting is shared with
+emulator creation and deletion, which require Node.js 24+. Use **Repair…** once to
+upgrade an existing Node-backed patch so future emulator launches use the native
+dispatcher.
 
 Backups are shared with the standalone CLI in
 `~/Library/Application Support/emulator-icon-macos/backups`. Keep them in place

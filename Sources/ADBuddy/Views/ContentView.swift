@@ -325,6 +325,11 @@ private struct EmulatorFeedbackBanner: View {
     let feedback: EmulatorFeedback
     let dismiss: () -> Void
 
+    private var detailLineLimit: Int? {
+        if case .failure(.launchFailed) = feedback { return nil }
+        return 2
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: feedback.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -335,7 +340,8 @@ private struct EmulatorFeedbackBanner: View {
                 Text(feedback.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(detailLineLimit)
+                    .textSelection(.enabled)
             }
             Button("Dismiss", action: dismiss)
                 .buttonStyle(.borderless)

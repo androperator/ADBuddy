@@ -35,6 +35,36 @@ final class EmulatorStoreTests: XCTestCase {
         XCTAssertTrue(store.deletingNames.isEmpty)
     }
 
+    func testNodeLoaderFailureRestoresStartControlAndExplainsRepair() async throws {
+        let sdk = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let emulator = sdk.appendingPathComponent("emulator/emulator")
+        try FileManager.default.createDirectory(at: emulator.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: emulator)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: emulator.path)
+        defer { try? FileManager.default.removeItem(at: sdk) }
+        let store = EmulatorStore(
+            sdkLocator: AndroidSDKLocator(environment: ["ANDROID_HOME": sdk.path], pathExists: { _ in true }, isExecutable: { _ in true }),
+            processRunner: VirtualDevicePollingRunner(),
+            applicationLauncher: CreationTestLauncher(startupError: """
+                dyld[123]: Library not loaded: /opt/homebrew/opt/simdjson/lib/libsimdjson.33.dylib
+                  Referenced from: /opt/homebrew/Cellar/node/26.10.0_1/bin/node
+                """)
+        )
+        let device = AndroidVirtualDevice(name: "Pixel_9")
+        store.registerCreatedVirtualDevice(name: device.name, startAfterCreation: true)
+        XCTAssertEqual(store.virtualDevices.first?.status, .starting)
+        for _ in 0..<100 where store.virtualDevices.first?.status != .stopped {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.virtualDevices.first?.status, .stopped)
+        XCTAssertEqual(store.feedback?.isSuccess, false)
+        XCTAssertTrue(store.feedback?.detail.contains("Repair…") == true)
+        XCTAssertTrue(store.feedback?.detail.contains("libsimdjson.33.dylib") == true)
+
+        store.start(device)
+        XCTAssertEqual(store.virtualDevices.first?.status, .starting)
+    }
+
     func testCreationSurvivesDiscoveryStartedBeforeCreation() async throws {
         let sdk = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let emulator = sdk.appendingPathComponent("emulator/emulator")
@@ -126,7 +156,11 @@ private actor VirtualDevicePollingRunner: ProcessRunning {
 }
 
 private struct CreationTestLauncher: ApplicationProcessLaunching {
-    func launch(executablePath: String, arguments: [String]) throws {}
+    var startupError: String?
+
+    func launch(executablePath: String, arguments: [String], onExit: ApplicationProcessExitHandler?) throws {
+        if let startupError { onExit?(1, startupError) }
+    }
 }
 
 private actor DelayedCreationDiscoveryRunner: ProcessRunning {
