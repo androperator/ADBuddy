@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.0.5] - 2026-11-29
+
+ADBuddy made emulator setup failures easier to diagnose and corrected how the creation dialog labels installed and downloadable system images.
+
+### macOS App
+
+- **Changed:** Showed the selected SDK, missing tools, and installation steps in the emulator creation dialog. Detected complete versioned SDK tool installations and Android Studio's Java runtime in the user's Applications folder.
+- **Fixed:** Parsed SDK Manager progress output without mislabeling downloadable images as installed. Preserved installed images when the download catalog failed and showed error details and a retry action.
+
+### Documentation
+
+- **Changed:** Documented SDK tool discovery and how the bundled and custom helpers supply the system image catalog.
+
+Pull requests:
+- [fix(emulator): explain setup failures and load current SDK catalogs](https://github.com/androperator/ADBuddy/pull/31)
+
 ## [1.0.4] - 2026-11-29
 
 ADBuddy reports emulator startup failures and bundles a native launcher for AVD
