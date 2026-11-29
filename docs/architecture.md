@@ -484,3 +484,10 @@ after selection changes. Device setup actions open the official Play listing or
 Android Auto settings through explicit ADB argument arrays. A process closing
 does not prove a successful projection session; the UI describes closure or
 disconnection and gives recovery guidance.
+
+
+`AndroidAutoWindowController` hosts the existing readiness view for connected-device
+actions. `DesktopHeadUnitStore.selectedSerial` is shared with Create Emulator so
+two open controls cannot display another device's readiness. Selection stays on
+the session owner while active. The controls window has no process ownership;
+closing it retains the session, and reopening it preserves diagnostics.

@@ -127,6 +127,11 @@ current product contract; they are not an outstanding implementation plan.
 
 - Offer Android Auto in the Create Android Emulator device-type picker, with
   phone selection, installation and Start/Stop controls in that same window.
+- Offer Android Auto… in each usable connected device's More menu. Open the same
+  readiness UI in an Android Auto window with that device selected. Both entry
+  points share device selection and one owned session; opening or closing the
+  controls does not stop the session. While active, show an Auto menu only on
+  the owning device row, with Show Controls and Stop Android Auto actions.
 - Keep the device-type picker and session actions visible while setup content scrolls.
   Display SDK setup progress in the footer without changing the window size.
 - Check and explicitly install Google's SDK Desktop Head Unit package without accepting licenses.

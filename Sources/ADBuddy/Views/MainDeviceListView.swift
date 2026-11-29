@@ -8,6 +8,9 @@ struct MainDeviceListView: View {
     let emulatorStore: EmulatorStore
     let apkInstallationStore: APKInstallationStore
     let openLogcat: (AndroidDevice) -> Void
+    let activeAutoSerial: String?
+    let openAndroidAuto: (AndroidDevice) -> Void
+    let stopAndroidAuto: () -> Void
 
     var body: some View {
         List {
@@ -41,7 +44,10 @@ struct MainDeviceListView: View {
                                 }
                                 emulatorStore.revealHostWindow(for: virtualDevice)
                             },
-                            openLogcat: openLogcat
+                            openLogcat: openLogcat,
+                            hasAutoSession: activeAutoSerial == device.serial,
+                            openAndroidAuto: { openAndroidAuto(device) },
+                            stopAndroidAuto: stopAndroidAuto
                         )
                     }
                 }
@@ -135,6 +141,9 @@ private struct ConnectedDeviceRow: View {
     let stopEmulator: () -> Void
     let revealEmulatorHostWindow: () -> Void
     let openLogcat: (AndroidDevice) -> Void
+    let hasAutoSession: Bool
+    let openAndroidAuto: () -> Void
+    let stopAndroidAuto: () -> Void
 
     private let deviceIdentifierClipboard = DeviceIdentifierClipboardService()
     private let virtualDeviceFinderRevealer = AndroidVirtualDeviceFinderRevealService()
@@ -212,6 +221,17 @@ private struct ConnectedDeviceRow: View {
                         openLogcat: { openLogcat(device) }
                     )
 
+                    if hasAutoSession {
+                        Menu("Auto") {
+                            Button("Show Controls", action: openAndroidAuto)
+                            Button("Stop Android Auto", action: stopAndroidAuto)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .help("Active Android Auto session")
+                        .accessibilityLabel("Android Auto Session")
+                    }
+
                     DeviceOverflowMenu(
                         isPerformingAppAction: deviceStore.isPerformingAppAction(for: device),
                         isPerformingDeviceSetting: deviceStore.isPerformingDeviceSetting(for: device),
@@ -219,6 +239,7 @@ private struct ConnectedDeviceRow: View {
                         requestUninstallForegroundApp: {
                             deviceStore.requestUninstallForegroundApp(for: device)
                         },
+                        openAndroidAuto: openAndroidAuto,
                         performDeviceSetting: { deviceStore.performDeviceSetting($0, for: device) }
                     )
 

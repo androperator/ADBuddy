@@ -118,9 +118,43 @@ final class DesktopHeadUnitTests: XCTestCase {
         await store.checkDevice(serial: "phone", sdk: sdk, clearMessage: false)
         XCTAssertEqual(store.message, original)
         XCTAssertFalse(store.isCheckingDevice)
+        store.refresh(sdk: nil, configuration: .init(helperPath: "", nodePath: "", javaHome: ""), clearMessage: false)
+        await store.stopAll()
+        XCTAssertEqual(store.message, original)
         await store.checkDevice(serial: "phone", sdk: sdk)
         XCTAssertEqual(store.message, "ADB unavailable")
         XCTAssertFalse(store.isCheckingDevice)
+    }
+
+    @MainActor
+    func testSharedSelectionClearsReadinessAndCannotRetargetActiveSession() async {
+        let store = DesktopHeadUnitStore { _, _ in
+            ProcessResult(standardOutput: Data("versionName=1.2-stub".utf8), standardError: Data(), exitStatus: 0, durationMilliseconds: 1, failureDescription: nil, wasCancelled: false)
+        }
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/sdk/adb", source: .standardLocation)
+        store.selectDevice("emulator")
+        await store.checkDevice(serial: "emulator", sdk: sdk)
+        XCTAssertNotNil(store.deviceSetup)
+        store.selectDevice("phone")
+        XCTAssertEqual(store.selectedSerial, "phone")
+        XCTAssertNil(store.deviceSetup)
+        store.start(serial: "phone", sdk: nil, configuration: .init(helperPath: "", nodePath: "", javaHome: ""))
+        store.selectDevice("other")
+        XCTAssertEqual(store.selectedSerial, "phone")
+        await store.stopAll()
+    }
+
+    @MainActor
+    func testCancelledPanelCheckReleasesBusyState() async {
+        let store = DesktopHeadUnitStore { _, _ in
+            ProcessResult(standardOutput: Data("versionName=1.2-stub".utf8), standardError: Data(), exitStatus: 0, durationMilliseconds: 1, failureDescription: nil, wasCancelled: false)
+        }
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/sdk/adb", source: .standardLocation)
+        let check = Task { await store.checkDevice(serial: "phone", sdk: sdk) }
+        check.cancel()
+        await check.value
+        XCTAssertFalse(store.isCheckingDevice)
+        XCTAssertNil(store.deviceSetup)
     }
 
 }
