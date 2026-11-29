@@ -10,6 +10,14 @@ struct EmulatorHelperInvocation: Sendable {
     let node: String
     let script: String
     let environment: [String: String]
+    let usesBundledHelper: Bool
+
+    init(node: String, script: String, environment: [String: String], usesBundledHelper: Bool = false) {
+        self.node = node
+        self.script = script
+        self.environment = environment
+        self.usesBundledHelper = usesBundledHelper
+    }
 
     static func resolveNode(
         nodePath: String,
@@ -91,7 +99,8 @@ struct EmulatorHelperInvocation: Sendable {
                 files.isExecutableFile(atPath: $0.appendingPathComponent("bin/java").path)
             }?.path
         }
-        return Self(node: node, script: URL(fileURLWithPath: script).resolvingSymlinksInPath().path, environment: childEnvironment)
+        return Self(node: node, script: URL(fileURLWithPath: script).resolvingSymlinksInPath().path,
+                    environment: childEnvironment, usesBundledHelper: override.isEmpty)
     }
 }
 
@@ -141,23 +150,36 @@ struct EmulatorCreationService: Sendable {
     }
 
     func images(includeDownloads: Bool) async throws -> [EmulatorSystemImage] {
-        struct Result: Decodable, Sendable { let images: [EmulatorSystemImage] }
-        do {
+        guard invocation.usesBundledHelper else {
+            struct Result: Decodable, Sendable { let images: [EmulatorSystemImage] }
             let result: Result = try await call(includeDownloads ? ["images"] : ["images", "--installed"])
             return result.images
-        } catch let error as EmulatorCreationError
-            where error.message == "Unrecognized system image catalog; expected sdkmanager package sections" {
-            guard let sdkManager = invocation.environment["SDKMANAGER_PATH"] else { throw error }
-            // Some SDK versions terminate progress updates with CR immediately before the table heading.
-            let arguments = includeDownloads ? ["--list"] : ["--list_installed"]
-            let result = await execute(sdkManager, arguments, invocation.environment)
-            guard result.succeeded else {
-                let detail = result.failureDescription ?? String(decoding: result.standardError, as: UTF8.self)
-                throw EmulatorCreationError("Couldn’t list Android system images. \(detail)")
-            }
-            let output = String(decoding: result.standardOutput, as: UTF8.self)
-            return try SDKManagerImageCatalog.parse(output, includeDownloads: includeDownloads)
         }
+        guard let sdkManager = invocation.environment["SDKMANAGER_PATH"] else {
+            throw EmulatorCreationError("Couldn’t find sdkmanager in the selected Android SDK.", kind: .sdkCommandLineTools)
+        }
+
+        // The bundled helper can silently misclassify rows when it skips a heading after CR progress output.
+        let arguments = includeDownloads ? ["--list"] : ["--list_installed"]
+        let result = try await withThrowingTaskGroup(of: ProcessResult.self) { group in
+            group.addTask { await execute(sdkManager, arguments, invocation.environment) }
+            group.addTask {
+                try await Task.sleep(for: .seconds(120))
+                throw EmulatorCreationError("sdkmanager took too long to list Android system images. Check the connection and retry.")
+            }
+            defer { group.cancelAll() }
+            guard let result = try await group.next() else { throw CancellationError() }
+            return result
+        }
+        guard result.succeeded else {
+            if result.wasCancelled { throw CancellationError() }
+            let detail = String(decoding: result.standardError, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let reason = result.failureDescription ?? (detail.isEmpty ? "sdkmanager exited with status \(result.exitStatus ?? -1)." : detail)
+            throw EmulatorCreationError("Couldn’t list Android system images. \(reason)")
+        }
+        let output = String(decoding: result.standardOutput, as: UTF8.self)
+        return try SDKManagerImageCatalog.parse(output, includeDownloads: includeDownloads)
     }
 
     func create(_ request: EmulatorCreationRequest) async throws {

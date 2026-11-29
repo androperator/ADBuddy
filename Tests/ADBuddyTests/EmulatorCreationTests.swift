@@ -95,24 +95,18 @@ final class EmulatorCreationTests: XCTestCase {
         XCTAssertEqual(image.title, "API 37.2 · Google Play · 16 KB pages")
     }
 
-    func testImageCatalogRetriesWhenSDKManagerPrintsProgressBeforeHeading() async throws {
-        let output = "Loading local repository...\rInstalled packages:\r\n"
+    func testBundledImageCatalogClassifiesDownloadsAfterCarriageReturnProgress() async throws {
+        let output = "Installed packages:\r\n"
             + "system-images;android-37.2;google_apis_ps16k;arm64-v8a | 7 | Installed image | system-images/android-37.2\n"
-            + "Available Packages:\n"
+            + "Fetching remote repository...\rAvailable Packages:\n"
             + "system-images;android-37.2;google_apis_ps16k;arm64-v8a | 8 | Updated image\n"
-            + "system-images;android-37.2;google_apis_playstore;arm64-v8a | 7 | Downloadable image\n"
+            + "system-images;android-37.2;google_apis_playstore;arm64-v8a  7  Downloadable image\n"
         let service = EmulatorCreationService(invocation: .init(
-            node: "/node", script: "/helper", environment: ["SDKMANAGER_PATH": "/sdkmanager"]
+            node: "/node", script: "/helper", environment: ["SDKMANAGER_PATH": "/sdkmanager"], usesBundledHelper: true
         )) { executable, arguments, _ in
-            let text: String
-            if executable == "/node" {
-                text = #"{"protocolVersion":1,"ok":false,"error":{"message":"Unrecognized system image catalog; expected sdkmanager package sections"}}"#
-            } else {
-                XCTAssertEqual(executable, "/sdkmanager")
-                XCTAssertTrue([["--list_installed"], ["--list"]].contains(arguments))
-                text = output
-            }
-            return ProcessResult(standardOutput: Data(text.utf8), standardError: Data(), exitStatus: 0,
+            XCTAssertEqual(executable, "/sdkmanager")
+            XCTAssertTrue([["--list_installed"], ["--list"]].contains(arguments))
+            return ProcessResult(standardOutput: Data(output.utf8), standardError: Data(), exitStatus: 0,
                                  durationMilliseconds: 0, failureDescription: nil, wasCancelled: false)
         }
         let installed = try await service.images(includeDownloads: false)
@@ -121,6 +115,20 @@ final class EmulatorCreationTests: XCTestCase {
         let all = try await service.images(includeDownloads: true)
         XCTAssertEqual(all.map(\.description), ["Downloadable image", "Installed image"])
         XCTAssertEqual(all.map(\.installed), [false, true])
+    }
+
+    func testExplicitHelperStillSuppliesItsImageCatalog() async throws {
+        let service = EmulatorCreationService(invocation: .init(
+            node: "/node", script: "/custom-helper", environment: ["SDKMANAGER_PATH": "/sdkmanager"]
+        )) { executable, arguments, _ in
+            XCTAssertEqual(executable, "/node")
+            XCTAssertEqual(arguments, ["/custom-helper", "images"])
+            let output = #"{"protocolVersion":1,"ok":true,"data":{"images":[]}}"#
+            return ProcessResult(standardOutput: Data(output.utf8), standardError: Data(), exitStatus: 0,
+                                 durationMilliseconds: 0, failureDescription: nil, wasCancelled: false)
+        }
+        let images = try await service.images(includeDownloads: true)
+        XCTAssertTrue(images.isEmpty)
     }
 
     func testHardwareTypesSeparateSDKProfiles() {
