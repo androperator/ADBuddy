@@ -1,31 +1,5 @@
 # Changelog
 
-## [1.0.4] - 2026-11-29
-
-ADBuddy reports emulator startup failures and bundles a native launcher for AVD
-names. Android Auto gained controls on connected-device rows and clearer setup
-and recovery guidance.
-
-### macOS App
-
-- **Added:** Opened shared Android Auto controls from connected devices. The active phone's row can reopen the controls or stop the session.
-- **Changed:** Presented concise Android Auto readiness and recovery controls, with setup help available on demand and connection diagnostics under Details.
-- **Fixed:** Checked Android Auto prerequisites before launch and guided users through updating a stub app or starting the phone's head-unit server.
-- **Fixed:** Returned failed emulator starts to Stopped, showed the launch error, and provided repair guidance for the old Node loader failure. Bundled Emulator Tweaks 1.0.4, which prepares AVD launches natively and accepts Apple Silicon builds with compatible Mach-O structure and icons across SDK major versions.
-
-### Documentation
-
-- **Added:** Documented Android Auto prerequisites, device-row controls, and the shared session lifecycle.
-- **Changed:** Documented the native emulator launcher and how to migrate an existing Node-backed patch with Repair.
-- **Fixed:** Corrected the Android spelling in the README's emulator appearance heading.
-
-Pull requests:
-- [fix(android-auto): check device prerequisites and guide pairing](https://github.com/androperator/ADBuddy/pull/28)
-- [docs(readme): correct Android spelling](https://github.com/androperator/ADBuddy/pull/29)
-- [refactor(android-auto): present compact readiness and recovery controls](https://github.com/androperator/ADBuddy/pull/30)
-- [feat(android-auto): open shared controls from connected devices](https://github.com/androperator/ADBuddy/pull/32)
-- [fix(emulator): recover from startup failures and bundle native launcher](https://github.com/androperator/ADBuddy/pull/33)
-
 ## [1.0.3] - 2026-10-15
 
 ADBuddy prevented Android Auto setup from requesting system-wide keystroke access and kept its download UI within the Create Android Emulator window.
