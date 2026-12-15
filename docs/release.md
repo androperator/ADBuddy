@@ -112,7 +112,10 @@ scope.
 5. Sign all bundled code with Developer ID and Hardened Runtime enabled.
 6. Submit the ZIP to Apple's notarization service, wait for acceptance, and
    staple the notarization ticket to the app.
-7. Verify the artifact with `codesign`, `spctl`, and `stapler`.
+7. Verify the artifact with `codesign`, `spctl`, and `stapler`. Public packaging
+   also rebuilds the native recorder from the source ZIP in a fresh directory
+   and checks that it runs with a modified FFmpeg library. To rerun that check
+   independently, pass the ZIP path to `scripts/verify_recording_sources.sh`.
 8. With explicit publication authorization, tag the validated release commit
    and upload all three final app ZIPs and the matching recording-source ZIP with
    release notes to GitHub Releases. Follow the
