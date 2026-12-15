@@ -113,26 +113,25 @@ lives under **Details**.
 Healthy applied tweaks open an info-only preview with **Done** and **Repair…**.
 Applying or repairing requires a fresh signing acknowledgment before **Make Pretty**:
 Google's signature is replaced by a local ad-hoc signature while retaining
-entitlements and hardened runtime. **Restore Original** reinstates the exact
-original and its Google signature. No developer certificate or private key is used.
+entitlements and hardened runtime on the private copy. **Restore Original** switches
+ADBuddy back to the stock SDK executable. No developer certificate or private key is used.
 
-The patch affects all launches through the selected SDK, including Terminal and
-Android Studio. Restart running emulators to see changes. The patch supports
-Apple Silicon Android Emulator builds across SDK revisions when the executable
-structure and embedded icons match. Settings and the preview show the installed
-version and any compatibility failure.
+ADBuddy applies the patch to a private copy of the emulator package. Restart
+running emulators to see changes. If a customized launch fails during startup,
+ADBuddy retries once with the stock SDK. **Wipe Data and Start** uses the stock SDK
+directly so a destructive launch is never repeated. Terminal, Android Studio, and
+MCP use the stock SDK.
 
-The tweaks CLI requires Node.js 22+. The Node executable setting is shared with
-emulator creation and deletion, which require Node.js 24+. Use **Repair…** once to
-upgrade an existing Node-backed patch so future emulator launches use the native
-dispatcher.
+The patch supports Apple Silicon builds when the executable structure and
+embedded icons match. Applying the patch requires Node.js 22+. The native
+launcher can then start the customized emulator without Node.js. The shared
+Node executable setting is also used by emulator creation and deletion, which
+require Node.js 24+.
 
-Backups are shared with the standalone CLI in
-`~/Library/Application Support/emulator-icon-macos/backups`. Keep them in place
-while patched; they contain the original and the naming/icon runtime. Closing or
-updating ADBuddy does not remove them. SDK updates may remove the patch; restore
-will not overwrite an unrecognized updated executable. A patch installed using a
-custom CLI backup directory must be managed through that CLI directory.
+If an older ADBuddy release modified the shared SDK, **Restore Original** uses
+its verified backup when available. If the backup is missing, reinstall Android
+Emulator through Android Studio’s SDK Manager. Patches installed with a custom
+standalone CLI backup directory must be managed through that CLI directory.
 
 ## Agent access
 

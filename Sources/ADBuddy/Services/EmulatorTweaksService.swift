@@ -32,8 +32,9 @@ struct EmulatorTweaksService: Sendable {
     let node: String
     let bundleURL: URL
     private let execute: Execute
+    private let backupDirectory: String?
 
-    init(sdk: AndroidSDK, node: String, bundleURL: URL = Bundle.main.bundleURL,
+    init(sdk: AndroidSDK, node: String, bundleURL: URL = Bundle.main.bundleURL, backupDirectory: String? = nil,
          execute: @escaping Execute = { executable, arguments, environment in
              await ProcessRunner().run(executablePath: executable, arguments: arguments,
                                        identifier: UUID().uuidString, environment: environment, onStarted: nil)
@@ -42,6 +43,7 @@ struct EmulatorTweaksService: Sendable {
         self.node = node
         self.bundleURL = bundleURL
         self.execute = execute
+        self.backupDirectory = backupDirectory
     }
 
     func run(_ command: Command, acceptsSigning: Bool = false) async throws -> EmulatorTweaksStatus {
@@ -71,6 +73,7 @@ struct EmulatorTweaksService: Sendable {
         guard unpack.succeeded else { throw EmulatorCreationError(unpack.failureDescription ?? "Could not unpack emulator tweaks.") }
         let cli = temporary.appendingPathComponent("package/bin/androperator-emulator-tweaks.js").path
         var arguments = [cli, command.rawValue, "--sdk", sdk.rootPath, "--json"]
+        if let backupDirectory { arguments += ["--backup-dir", backupDirectory] }
         if command == .apply { arguments.append("--accept-adhoc-signing") }
         AppLogger.emulator.info("Running emulator tweaks \(command.rawValue, privacy: .public)")
         let result = await execute(node, arguments, ProcessInfo.processInfo.environment)
