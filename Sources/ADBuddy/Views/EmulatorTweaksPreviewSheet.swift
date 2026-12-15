@@ -28,7 +28,7 @@ struct EmulatorTweaksPreviewSheet: View {
                     preview("with", tag: "pretty", color: .green, filename: "emulator-app-switcher-after",
                             description: "Distinct tablet, phone and watch icons with the selected phone labeled Pixel_9.")
                 }
-                Text("Applies to every launch through this Android SDK, including Terminal and Android Studio. Restart running emulators to see the change. Supported builds only; Node.js must remain installed for AVD naming.")
+                Text("Applies to compatible emulators started from ADBuddy. Restart running emulators to see the change. ADBuddy retries with the stock launcher if the customized launch fails.")
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }.padding(.horizontal, 24).padding(.bottom, 20)
@@ -51,7 +51,7 @@ struct EmulatorTweaksPreviewSheet: View {
                         Label("Signing and restoration", systemImage: "exclamationmark.triangle.fill")
                             .font(.headline)
                             .foregroundStyle(.orange)
-                        Text("Changing the emulator’s icons and app names modifies its executable, so Google’s original signature can no longer remain valid. ADBuddy replaces it with a local ad-hoc signature so macOS can run the modified emulator.\n\nThe patch preserves entitlements and hardened runtime. No developer certificate or private key is used. The emulator is no longer Google-signed or notarized, and macOS’s security check (Gatekeeper) may treat it differently.\n\nRestore Original reinstates the exact backed-up executable, including Google’s signature.")
+                        Text("Changing the emulator’s icons and app names modifies a private copy of the executable, so Google’s original signature can no longer remain valid. ADBuddy replaces it with a local ad-hoc signature so macOS can run the modified emulator.\n\nThe patch preserves entitlements and hardened runtime. No developer certificate or private key is used. The emulator is no longer Google-signed or notarized, and macOS’s security check (Gatekeeper) may treat it differently.\n\nRestore Original switches ADBuddy back to the stock SDK executable.")
                             .font(.callout)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)

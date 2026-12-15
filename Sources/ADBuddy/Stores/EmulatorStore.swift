@@ -55,6 +55,7 @@ final class EmulatorStore {
     private let sdkLocator: AndroidSDKLocator
     private let processRunner: any ProcessRunning
     private let applicationLauncher: any ApplicationProcessLaunching
+    private let appearanceSDK: (AndroidSDK) -> AndroidSDK?
     private var pollingTask: Task<Void, Never>?
     private var diskUsageTask: Task<Void, Never>?
     private var lastDiskUsageRefresh: Date?
@@ -79,11 +80,16 @@ final class EmulatorStore {
     init(
         sdkLocator: AndroidSDKLocator = AndroidSDKLocator(),
         processRunner: any ProcessRunning = ProcessRunner(),
-        applicationLauncher: any ApplicationProcessLaunching = ApplicationProcessLauncher()
+        applicationLauncher: any ApplicationProcessLaunching = ApplicationProcessLauncher(),
+        appearanceSDK: @escaping (AndroidSDK) -> AndroidSDK? = { sdk in
+            guard let appearance = try? EmulatorAppearanceSDK(stock: sdk), appearance.isEnabled else { return nil }
+            return appearance.sdk
+        }
     ) {
         self.sdkLocator = sdkLocator
         self.processRunner = processRunner
         self.applicationLauncher = applicationLauncher
+        self.appearanceSDK = appearanceSDK
     }
 
     func start() {
@@ -172,17 +178,32 @@ final class EmulatorStore {
         }
 
         updateStatus(.starting, for: virtualDevice)
+        let privateSDK = mode == .wipeData ? nil : appearanceSDK(sdk)
+        launch(virtualDevice, mode: mode, sdk: privateSDK ?? sdk, fallback: privateSDK == nil ? nil : sdk)
+    }
+
+    private func launch(
+        _ virtualDevice: AndroidVirtualDevice,
+        mode: AndroidEmulatorStartMode,
+        sdk: AndroidSDK,
+        fallback: AndroidSDK?
+    ) {
         let service = emulatorService(using: sdk)
         let attempt = UUID()
         launchAttempts[virtualDevice.name] = attempt
         let result = service.start(virtualDevice, mode: mode) { [weak self] exitStatus, standardError in
             Task { @MainActor in
-                self?.handleLaunchExit(virtualDevice, attempt: attempt, exitStatus: exitStatus, standardError: standardError)
+                self?.handleLaunchExit(
+                    virtualDevice, attempt: attempt, exitStatus: exitStatus,
+                    standardError: standardError, mode: mode, fallback: fallback
+                )
             }
         }
         switch result {
         case .launched:
             showFeedback(.startRequested(virtualDevice, mode))
+        case .failure where fallback != nil:
+            if let fallback { launch(virtualDevice, mode: mode, sdk: fallback, fallback: nil) }
         case .failure(let failure):
             launchAttempts[virtualDevice.name] = nil
             updateStatus(.stopped, for: virtualDevice)
@@ -194,11 +215,19 @@ final class EmulatorStore {
         _ virtualDevice: AndroidVirtualDevice,
         attempt: UUID,
         exitStatus: Int32,
-        standardError: String
+        standardError: String,
+        mode: AndroidEmulatorStartMode,
+        fallback: AndroidSDK?
     ) {
         guard launchAttempts[virtualDevice.name] == attempt else { return }
         launchAttempts[virtualDevice.name] = nil
         guard virtualDevices.first(where: { $0.id == virtualDevice.id })?.status == .starting else { return }
+
+        if exitStatus != 0, let fallback {
+            AppLogger.emulator.notice("Customized emulator failed during startup. Retrying with the stock SDK.")
+            launch(virtualDevice, mode: mode, sdk: fallback, fallback: nil)
+            return
+        }
 
         updateStatus(.stopped, for: virtualDevice)
         AppLogger.emulator.error("Android Emulator exited during startup with status \(exitStatus)")
@@ -214,6 +243,8 @@ final class EmulatorStore {
 
             \(diagnostic?.trimmingCharacters(in: .whitespaces) ?? "")
             """
+        } else if lines.contains(where: { $0.contains("Emulator naming configuration is missing or invalid") }) {
+            cause = "The SDK appearance launcher has lost its configuration or backup. Reinstall Android Emulator in Android Studio’s SDK Manager to restore stock launches."
         } else {
             let diagnostic = standardError.trimmingCharacters(in: .whitespacesAndNewlines)
             cause = diagnostic.isEmpty ? "The emulator exited before connecting to ADB." : String(diagnostic.suffix(800))

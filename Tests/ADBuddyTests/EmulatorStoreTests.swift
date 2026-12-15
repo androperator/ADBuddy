@@ -65,6 +65,37 @@ final class EmulatorStoreTests: XCTestCase {
         XCTAssertEqual(store.virtualDevices.first?.status, .starting)
     }
 
+    func testMissingAppearanceBackupRetriesStockWithSameColdBootArguments() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let stock = root.appendingPathComponent("stock")
+        let customized = root.appendingPathComponent("custom")
+        for sdk in [stock, customized] {
+            let directory = sdk.appendingPathComponent("emulator")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data().write(to: directory.appendingPathComponent("emulator"))
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.appendingPathComponent("emulator").path)
+        }
+        let stockLaunched = expectation(description: "Stock emulator launched after the customized launcher exited")
+        let launcher = FallbackTestLauncher(
+            customized: customized.appendingPathComponent("emulator/emulator").path,
+            stock: stock.appendingPathComponent("emulator/emulator").path,
+            stockLaunched: stockLaunched
+        )
+        let store = EmulatorStore(
+            sdkLocator: AndroidSDKLocator(environment: ["ANDROID_HOME": stock.path], pathExists: { _ in true }, isExecutable: { _ in true }),
+            processRunner: VirtualDevicePollingRunner(),
+            applicationLauncher: launcher,
+            appearanceSDK: { sdk in AndroidSDK(rootPath: customized.path, adbPath: sdk.adbPath, source: sdk.source) }
+        )
+        let avd = AndroidVirtualDevice(name: "Pixel_9")
+        store.registerCreatedVirtualDevice(name: avd.name)
+        store.start(avd, mode: .coldBoot)
+        await fulfillment(of: [stockLaunched], timeout: 2)
+        XCTAssertEqual(store.virtualDevices.first?.status, .starting)
+        XCTAssertEqual(store.feedback, .startRequested(avd, .coldBoot))
+    }
+
     func testCreationSurvivesDiscoveryStartedBeforeCreation() async throws {
         let sdk = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let emulator = sdk.appendingPathComponent("emulator/emulator")
@@ -195,5 +226,21 @@ private actor DelayedCreationDiscoveryRunner: ProcessRunning {
     func releaseOldDiscovery() {
         pending?.resume()
         pending = nil
+    }
+}
+
+private struct FallbackTestLauncher: ApplicationProcessLaunching {
+    let customized: String
+    let stock: String
+    let stockLaunched: XCTestExpectation
+
+    func launch(executablePath: String, arguments: [String], onExit: ApplicationProcessExitHandler?) throws {
+        XCTAssertEqual(arguments, ["-avd", "Pixel_9", "-no-snapshot-load"])
+        if executablePath == customized {
+            onExit?(1, "Emulator naming configuration is missing or invalid.")
+        } else {
+            XCTAssertEqual(executablePath, stock)
+            stockLaunched.fulfill()
+        }
     }
 }
