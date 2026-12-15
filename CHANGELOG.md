@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.0.6] - 2026-12-15
+
+ADBuddy keeps emulator appearance tweaks in a private copy and falls back to the stock SDK when a customized launch fails.
+
+### macOS App
+
+- **Fixed:** Retried failed customized starts with the stock windowed emulator, preserving the selected virtual device and boot mode. Wipe Data and Start used the stock emulator directly.
+- **Changed:** Applied appearance tweaks to a private emulator package so new tweaks left the shared SDK executable available to other apps and command-line tools.
+- **Fixed:** Explained how to recover older shared SDK patches when their original executable backup was missing.
+
+### Documentation
+
+- **Changed:** Documented which launch paths used the private emulator copy, how stock fallback worked, and how to recover an older shared SDK patch.
+
+Pull requests:
+- [fix(emulator): isolate appearance tweaks and retry stock launches](https://github.com/androperator/ADBuddy/pull/34)
+
 ## [1.0.5] - 2026-11-29
 
 ADBuddy made emulator setup failures easier to diagnose and corrected how the creation dialog labels installed and downloadable system images.
