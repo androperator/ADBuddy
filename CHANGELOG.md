@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.7] - 2026-12-16
+
+The recording source ZIP now builds ADBuddy’s bundled recorder directly after extraction, including with a user-supplied FFmpeg patch.
+
+### Documentation
+
+- **Fixed:** Documented how to rebuild the recorder from the release ZIP, apply FFmpeg changes, and run the replacement helper in a locally re-signed copy of ADBuddy.
+
+Pull requests:
+
+- [fix(recording): rebuild the recorder from the release source ZIP](https://github.com/androperator/ADBuddy/pull/35)
+
 ## [1.0.6] - 2026-12-15
 
 ADBuddy keeps emulator appearance tweaks in a private copy and falls back to the stock SDK when a customized launch fails.
