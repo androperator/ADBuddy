@@ -1,5 +1,64 @@
 # Changelog
 
+## [1.0.6] - 2026-12-15
+
+ADBuddy keeps emulator appearance tweaks in a private copy and falls back to the stock SDK when a customized launch fails.
+
+### macOS App
+
+- **Fixed:** Retried failed customized starts with the stock windowed emulator, preserving the selected virtual device and boot mode. Wipe Data and Start used the stock emulator directly.
+- **Changed:** Applied appearance tweaks to a private emulator package so new tweaks left the shared SDK executable available to other apps and command-line tools.
+- **Fixed:** Explained how to recover older shared SDK patches when their original executable backup was missing.
+
+### Documentation
+
+- **Changed:** Documented which launch paths used the private emulator copy, how stock fallback worked, and how to recover an older shared SDK patch.
+
+Pull requests:
+- [fix(emulator): isolate appearance tweaks and retry stock launches](https://github.com/androperator/ADBuddy/pull/34)
+
+## [1.0.5] - 2026-11-29
+
+ADBuddy made emulator setup failures easier to diagnose and corrected how the creation dialog labels installed and downloadable system images.
+
+### macOS App
+
+- **Changed:** Showed the selected SDK, missing tools, and installation steps in the emulator creation dialog. Detected complete versioned SDK tool installations and Android Studio's Java runtime in the user's Applications folder.
+- **Fixed:** Parsed SDK Manager progress output without mislabeling downloadable images as installed. Preserved installed images when the download catalog failed and showed error details and a retry action.
+
+### Documentation
+
+- **Changed:** Documented SDK tool discovery and how the bundled and custom helpers supply the system image catalog.
+
+Pull requests:
+- [fix(emulator): explain setup failures and load current SDK catalogs](https://github.com/androperator/ADBuddy/pull/31)
+
+## [1.0.4] - 2026-11-29
+
+ADBuddy reports emulator startup failures and bundles a native launcher for AVD
+names. Android Auto gained controls on connected-device rows and clearer setup
+and recovery guidance.
+
+### macOS App
+
+- **Added:** Opened shared Android Auto controls from connected devices. The active phone's row can reopen the controls or stop the session.
+- **Changed:** Presented concise Android Auto readiness and recovery controls, with setup help available on demand and connection diagnostics under Details.
+- **Fixed:** Checked Android Auto prerequisites before launch and guided users through updating a stub app or starting the phone's head-unit server.
+- **Fixed:** Returned failed emulator starts to Stopped, showed the launch error, and provided repair guidance for the old Node loader failure. Bundled Emulator Tweaks 1.0.4, which prepares AVD launches natively and accepts Apple Silicon builds with compatible Mach-O structure and icons across SDK major versions.
+
+### Documentation
+
+- **Added:** Documented Android Auto prerequisites, device-row controls, and the shared session lifecycle.
+- **Changed:** Documented the native emulator launcher and how to migrate an existing Node-backed patch with Repair.
+- **Fixed:** Corrected the Android spelling in the README's emulator appearance heading.
+
+Pull requests:
+- [fix(android-auto): check device prerequisites and guide pairing](https://github.com/androperator/ADBuddy/pull/28)
+- [docs(readme): correct Android spelling](https://github.com/androperator/ADBuddy/pull/29)
+- [refactor(android-auto): present compact readiness and recovery controls](https://github.com/androperator/ADBuddy/pull/30)
+- [feat(android-auto): open shared controls from connected devices](https://github.com/androperator/ADBuddy/pull/32)
+- [fix(emulator): recover from startup failures and bundle native launcher](https://github.com/androperator/ADBuddy/pull/33)
+
 ## [1.0.3] - 2026-10-15
 
 ADBuddy prevented Android Auto setup from requesting system-wide keystroke access and kept its download UI within the Create Android Emulator window.
