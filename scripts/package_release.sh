@@ -116,6 +116,9 @@ rm -f "$SOURCES_ARCHIVE"
 "$ROOT_DIR/scripts/prepare_recording_sources.sh" "$SOURCES_DIRECTORY"
 /usr/bin/ditto -c -k --keepParent --norsrc "$SOURCES_DIRECTORY" "$SOURCES_ARCHIVE"
 echo "Created recording source archive: $SOURCES_ARCHIVE"
+if [[ "$LOCAL_BUILD" == false ]]; then
+  "$ROOT_DIR/scripts/verify_recording_sources.sh" "$SOURCES_ARCHIVE"
+fi
 
 # Each app contains only the executable slices and recorder resources it needs.
 for variant in arm64 x86_64 universal; do

@@ -77,14 +77,45 @@ must remain available together. The source archive is not needed to run the app.
 The pinned scrcpy source contains the original build configuration and dependency
 build scripts in `release/build_macos.sh` and `app/deps/`. ADBuddy's release source
 bundle also contains its client extension and build script in `adbuddy-recording`.
-From this repository, run `scripts/recording/build_backend.sh arm64` or `x86_64`
-to reproduce the modified client. The script shows the one integration hook
-applied to upstream `recorder.c`; all extension behavior is in `segments.c`.
-The same sources may be rebuilt with modified libraries.
-The Android server can remain unchanged when rebuilding the desktop client.
+The script applies the integration hook to upstream `recorder.c`, and
+`segments.c` contains the extension.
+
+### Rebuild from the release source ZIP
+
+On macOS, install the Xcode Command Line Tools, CMake, pkg-config, and Python 3.
+The first build downloads the pinned Meson and Ninja tools from PyPI. Unzip the
+source archive and run the following from the extracted directory:
+
+```sh
+helper="$(./adbuddy-recording/build_backend.sh "$(uname -m)")"
+"$helper" --version
+```
+
+To use modified FFmpeg, unpack the included `ffmpeg-*.tar.xz`, edit the sources,
+and save the changes as a unified diff with paths relative to the FFmpeg source
+root and prefixed with `a/` and `b/` (the format from `git diff`). Pass the patch
+as the second argument:
+
+```sh
+helper="$(./adbuddy-recording/build_backend.sh "$(uname -m)" /path/to/ffmpeg.patch)"
+"$helper" --version
+```
+
+To try the rebuilt helper, quit ADBuddy and use a writable copy of the release
+app. Use the architecture of the helper you want to replace in both commands:
+
+```sh
+app="/path/to/ADBuddy.app"
+arch="$(uname -m)"
+cp "$helper" "$app/Contents/MacOS/scrcpy-$arch"
+codesign --force --sign - "$app/Contents/MacOS/scrcpy-$arch"
+codesign --force --sign - "$app"
+"$app/Contents/MacOS/scrcpy-$arch" --version
+```
+
+The existing Android server works with the rebuilt desktop client.
 ADBuddy does not restrict modifying or reverse engineering these components
-for debugging modifications. Replacing a helper invalidates the app signature;
-re-sign your local app with an ad-hoc signature after replacement.
+for debugging modifications.
 
 Do not update a helper binary without updating its version, checksum, matching
 sources, and these notices. The app does not bundle the release's ADB executable.

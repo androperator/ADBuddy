@@ -38,4 +38,4 @@ copy_source libusb-1.0.30.tar.gz \
 cp "$ROOT_DIR/docs/recording-backend.md" "$DESTINATION/README.md"
 
 mkdir -p "$DESTINATION/adbuddy-recording"
-cp "$ROOT_DIR/scripts/recording/segments.c" "$ROOT_DIR/scripts/recording/build_backend.sh" "$ROOT_DIR/scripts/prepare_recording_sources.sh" "$DESTINATION/adbuddy-recording/"
+cp "$ROOT_DIR/scripts/recording/segments.c" "$ROOT_DIR/scripts/recording/build_backend.sh" "$DESTINATION/adbuddy-recording/"
