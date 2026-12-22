@@ -30,10 +30,17 @@ public struct ADBClient: Sendable {
         let output = String(decoding: result.standardOutput, as: UTF8.self)
         var devices: [AndroidDevice] = []
         for device in ADBDeviceParser.parse(output) {
-            if device.kind == .emulator {
+            switch device.kind {
+            case .emulator:
                 let name = await virtualDeviceName(for: device)
                 devices.append(device.replacingDisplayName(with: name ?? device.serial))
-            } else {
+            case .droidSim:
+                if let instance = await droidSimInstance(for: device) {
+                    devices.append(device.identifyingDroidSimInstance(instance))
+                } else {
+                    devices.append(device.replacingDisplayName(with: device.serial))
+                }
+            case .physical:
                 devices.append(device)
             }
         }
@@ -70,6 +77,27 @@ public struct ADBClient: Sendable {
         }
 
         return virtualDeviceName
+    }
+
+    /// DroidSim has no emulator console. Its ADB endpoint reports the instance
+    /// as a property, which is empty when the endpoint is not tied to one.
+    private func droidSimInstance(for device: AndroidDevice) async -> String? {
+        guard device.isUsable else {
+            return nil
+        }
+
+        let result = await processRunner.run(
+            executablePath: adbPath,
+            arguments: ["-s", device.serial, "shell", "getprop", "ro.droidsim.instance"]
+        )
+        guard result.succeeded else {
+            AppLogger.droidSim.debug("Could not identify DroidSim unit \(device.serial, privacy: .public)")
+            return nil
+        }
+
+        let instance = String(decoding: result.standardOutput, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return instance.isEmpty ? nil : instance
     }
 
     private func failureMessage(from result: ProcessResult) -> String {
@@ -134,7 +162,7 @@ enum ADBDeviceParser {
                     serial: serial,
                     displayName: displayName(for: model, serial: serial),
                     connectionState: connectionState,
-                    kind: serial.hasPrefix("emulator-") ? .emulator : .physical,
+                    kind: kind(serial: serial, deviceCodeName: metadata["device"]),
                     model: model,
                     product: metadata["product"],
                     deviceCodeName: metadata["device"],
@@ -144,6 +172,14 @@ enum ADBDeviceParser {
         }
 
         return devices
+    }
+
+    private static func kind(serial: String, deviceCodeName: String?) -> AndroidDeviceKind {
+        guard serial.hasPrefix("emulator-") else {
+            return .physical
+        }
+        // DroidSim registers under an emulator serial and names itself here.
+        return deviceCodeName == "droidsim" ? .droidSim : .emulator
     }
 
     private static func parseMetadata(_ value: String) -> [String: String] {

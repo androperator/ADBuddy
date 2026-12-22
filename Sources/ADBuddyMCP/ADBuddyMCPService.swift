@@ -62,7 +62,7 @@ actor ADBuddyMCPService {
                 "serial": device.serial,
                 "name": device.displayName,
                 "state": device.connectionState.adbValue,
-                "kind": device.kind == .emulator ? "emulator" : "physical",
+                "kind": device.kind.mcpValue,
             ]
         }])
     }
@@ -470,6 +470,19 @@ private extension AndroidEmulatorStartMode {
             "cold_boot"
         case .wipeData:
             "wipe_data"
+        }
+    }
+}
+
+private extension AndroidDeviceKind {
+    var mcpValue: String {
+        switch self {
+        case .physical:
+            "physical"
+        case .emulator:
+            "emulator"
+        case .droidSim:
+            "droidsim"
         }
     }
 }

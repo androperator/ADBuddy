@@ -189,7 +189,7 @@ private actor VirtualDevicePollingRunner: ProcessRunning {
 private struct CreationTestLauncher: ApplicationProcessLaunching {
     var startupError: String?
 
-    func launch(executablePath: String, arguments: [String], onExit: ApplicationProcessExitHandler?) throws {
+    func launch(executablePath: String, arguments: [String], environment: [String: String]?, onExit: ApplicationProcessExitHandler?) throws {
         if let startupError { onExit?(1, startupError) }
     }
 }
@@ -234,7 +234,7 @@ private struct FallbackTestLauncher: ApplicationProcessLaunching {
     let stock: String
     let stockLaunched: XCTestExpectation
 
-    func launch(executablePath: String, arguments: [String], onExit: ApplicationProcessExitHandler?) throws {
+    func launch(executablePath: String, arguments: [String], environment: [String: String]?, onExit: ApplicationProcessExitHandler?) throws {
         XCTAssertEqual(arguments, ["-avd", "Pixel_9", "-no-snapshot-load"])
         if executablePath == customized {
             onExit?(1, "Emulator naming configuration is missing or invalid.")

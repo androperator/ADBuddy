@@ -3,16 +3,28 @@
 public typealias ApplicationProcessExitHandler = @Sendable (Int32, String) -> Void
 
 public protocol ApplicationProcessLaunching: Sendable {
-    func launch(executablePath: String, arguments: [String], onExit: ApplicationProcessExitHandler?) throws
+    /// A nil environment inherits ADBuddy's own.
+    func launch(
+        executablePath: String,
+        arguments: [String],
+        environment: [String: String]?,
+        onExit: ApplicationProcessExitHandler?
+    ) throws
 }
 
 public struct ApplicationProcessLauncher: ApplicationProcessLaunching {
     public init() {}
 
-    public func launch(executablePath: String, arguments: [String], onExit: ApplicationProcessExitHandler?) throws {
+    public func launch(
+        executablePath: String,
+        arguments: [String],
+        environment: [String: String]?,
+        onExit: ApplicationProcessExitHandler?
+    ) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executablePath)
         process.arguments = arguments
+        process.environment = environment
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         if let onExit {

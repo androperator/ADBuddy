@@ -126,6 +126,7 @@ public struct AndroidEmulatorService: Sendable {
             try applicationLauncher.launch(
                 executablePath: emulatorPath,
                 arguments: startArguments(for: virtualDevice, mode: mode),
+                environment: nil,
                 onExit: onExit
             )
             AppLogger.emulator.info("Requested standalone Android Emulator start")

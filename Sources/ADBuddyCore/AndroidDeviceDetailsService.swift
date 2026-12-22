@@ -101,6 +101,8 @@ public struct AndroidDeviceDetailsService: Sendable {
             return nil
         }
 
+        // DroidSim's ADB endpoint reports phone dimensions for every profile.
+        let includesExtendedDetails = includesExtendedDetails && device.kind != .droidSim
         return AndroidDeviceDetails(
             androidVersion: androidVersion,
             apiLevel: apiLevel,

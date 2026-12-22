@@ -7,6 +7,8 @@ public enum ScreenshotCaptureResult: Equatable, Sendable {
 
 public enum ScreenshotCaptureError: Equatable, Sendable {
     case deviceUnavailable
+    case droidSimUnavailable
+    case droidSimFailed(String)
     case adbFailed(String)
     case invalidPNG
     case unableToAddDeviceDetails
@@ -18,7 +20,9 @@ public enum ScreenshotCaptureError: Equatable, Sendable {
         switch self {
         case .deviceUnavailable:
             "The selected device is not connected and authorized."
-        case .adbFailed(let message):
+        case .droidSimUnavailable:
+            "ADBuddy cannot take a screenshot of this DroidSim app."
+        case .adbFailed(let message), .droidSimFailed(let message):
             message
         case .invalidPNG:
             "ADB did not return valid PNG screenshot data."
@@ -64,17 +68,20 @@ public struct ScreenshotService: Sendable {
     private let sdkRootPath: String?
     private let processRunner: any ProcessRunning
     private let fileManager: any ScreenshotFileManaging
+    private let droidSim: DroidSimService?
 
     public init(
         adbPath: String,
         sdkRootPath: String? = nil,
         processRunner: any ProcessRunning,
-        fileManager: any ScreenshotFileManaging = LocalScreenshotFileManager()
+        fileManager: any ScreenshotFileManaging = LocalScreenshotFileManager(),
+        droidSim: DroidSimService? = nil
     ) {
         self.adbPath = adbPath
         self.sdkRootPath = sdkRootPath
         self.processRunner = processRunner
         self.fileManager = fileManager
+        self.droidSim = droidSim
     }
 
     public func capture(
@@ -88,10 +95,22 @@ public struct ScreenshotService: Sendable {
             return .failure(.deviceUnavailable)
         }
 
-        let processResult = await processRunner.run(
-            executablePath: adbPath,
-            arguments: ["-s", device.serial, "exec-out", "screencap", "-p"]
-        )
+        let processResult: ProcessResult
+        if device.kind == .droidSim {
+            // DroidSim's ADB endpoint does not implement screencap.
+            guard let droidSim, let instance = device.droidSimInstance else {
+                return .failure(.droidSimUnavailable)
+            }
+            processResult = await droidSim.captureScreenshot(of: instance)
+            guard processResult.succeeded else {
+                return .failure(.droidSimFailed(DroidSimService.failureMessage(from: processResult)))
+            }
+        } else {
+            processResult = await processRunner.run(
+                executablePath: adbPath,
+                arguments: ["-s", device.serial, "exec-out", "screencap", "-p"]
+            )
+        }
 
         guard processResult.succeeded else {
             return .failure(.adbFailed(adbFailureMessage(from: processResult)))
