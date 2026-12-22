@@ -175,7 +175,7 @@ private extension ADBuddyMCPServer {
         ["name": "list_emulators", "description": "List installed Android Virtual Devices and their running state.", "inputSchema": emptyObjectSchema],
         [
             "name": "start_emulator",
-            "description": "Open an installed Android Emulator in its normal standalone macOS window.",
+            "description": "Open an installed Android Emulator in its normal standalone macOS window. On Apple silicon with shared emulator leases in use, this waits until Android has finished starting, which can take several minutes, returns the serial, and refuses an emulator that another task holds.",
             "inputSchema": objectSchema(
                 properties: [
                     "name": stringSchema,
@@ -186,7 +186,7 @@ private extension ADBuddyMCPServer {
         ],
         [
             "name": "stop_emulator",
-            "description": "Stop a running Android Emulator by its ADB serial.",
+            "description": "Stop a running Android Emulator by its ADB serial. Refuses an emulator that another task holds; choose another emulator or wait for that task to finish.",
             "inputSchema": objectSchema(properties: ["serial": stringSchema], required: ["serial"]),
         ],
         [

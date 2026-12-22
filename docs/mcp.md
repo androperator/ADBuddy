@@ -17,6 +17,11 @@ newline-delimited JSON-RPC messages. Diagnostics use the macOS unified log.
 - `stop_screen_recording` stops the matching recording and returns the saved
   MP4 clips in capture order, with `path` pointing to the first primary clip.
 
+On Apple silicon with shared emulator leases in use, `start_emulator` returns once
+Android has booted, which can take several minutes, with `state` set to `running` and
+the `serial`. Otherwise it returns at once with `state` set to `starting`. Both tools
+refuse an emulator that another task holds and say who holds it and until when.
+
 Destructive AVD wipe-data startup is intentionally not exposed through MCP.
 Screenshot capture, recording start, and emulator stop require an explicit ADB
 serial. Emulator start takes an installed AVD name; recording stop takes the

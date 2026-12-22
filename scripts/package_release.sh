@@ -217,6 +217,7 @@ for variant in arm64 x86_64 universal; do
 PLIST
 
   "$ROOT_DIR/scripts/prepare_emulator_backend.sh" "$APP_CONTENTS"
+  python3 "$ROOT_DIR/scripts/sign_emulator_helper.py" "$APP_CONTENTS" "$SIGNING_IDENTITY"
   python3 "$ROOT_DIR/scripts/sign_emulator_tweaks.py" "$APP_CONTENTS" "$SIGNING_IDENTITY"
   "$ROOT_DIR/scripts/prepare_recording_backend.sh" "$APP_CONTENTS" "$variant"
   LICENSES_DIRECTORY="$APP_CONTENTS/Resources/Recording/Licenses"

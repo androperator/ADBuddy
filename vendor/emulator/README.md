@@ -4,11 +4,11 @@
 for the helper version, archive location, download URL, checksum and
 helper provenance. A copy ships in `Contents/Resources/Emulator` for inspection.
 
-ADBuddy vendors the unmodified published `@androperator/emulator` 0.3.0 npm
+ADBuddy vendors the unmodified published `@androperator/emulator` 0.4.1 npm
 archive named by the manifest. Import verifies npm SHA-512 integrity, and
 packaging checks SHA-256 before extracting the exact archived bytes. The
 manifest records the upstream source repository and release commit.
-The helper supports protocol 1 and catalog.profiles/catalog.images/dhu. It uses only
+The helper supports protocol 1 and catalog.profiles/catalog.images/dhu/lease. It uses only
 Node built-ins and relative modules, with no npm production runtime dependencies.
 The archive includes Apache-2.0 LICENSE, NOTICE and upstream provenance.
 TypeScript and @types/node are build-only dependencies and excluded from the app.
@@ -19,7 +19,12 @@ against its lockfile, then `npm run build` and `npm test` with Node 24+. The che
 archive is the pin; packaging never repacks it.
 Update the pin only after contract tests and packaged runtime verification.
 
-`scripts/prepare_emulator_backend.sh` packages only the JavaScript helper and
+The archive also contains `helper/darwin-arm64/lease-helper`, a small native program
+that locks and checks emulator leases on Apple silicon. Its source and build script are in
+the same upstream commit. `scripts/sign_emulator_helper.py` signs the packaged copy for
+release; nothing compares its checksum afterwards, and the app signature seals it.
+
+`scripts/prepare_emulator_backend.sh` packages only this archive and
 notices. Node.js 24+ must be installed separately; no runtime binaries, Node
 licenses, downloads or signing entitlements are included. Node resolution and
 explicit overrides are documented in [development.md](../../docs/development.md).

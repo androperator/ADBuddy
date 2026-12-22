@@ -93,6 +93,7 @@ DeviceStore discovery by serial -> LogcatWindowView -> LogcatStore
 DeviceStore emulator entries -> EmulatorStore -> AndroidEmulatorService
 EmulatorStore -> AndroidEmulatorService -> Emulator executable -> standalone Emulator window
 EmulatorStore -> AndroidEmulatorService -> adb emulator-console commands
+EmulatorStore, ADBuddyMCP -> EmulatorLeaseControl -> bundled helper -> shared emulator leases
 DeviceStore -> AndroidDeepLinkService -> adb activity manager ACTION_VIEW intent
 DeviceStore -> AndroidDeviceSettingsService -> adb system settings and properties
 DeviceStore devices -> APKInstallationStore -> APKInstallationService -> adb install
@@ -189,6 +190,22 @@ Boot adds `-no-snapshot-load`, and an explicitly confirmed reset adds
 use Android Studio flags that hide or embed the Emulator window. Once launched,
 the Android Emulator owns its window and Dock presence independently of
 ADBuddy.
+
+`EmulatorLeaseControl` decides, for each action, who starts and stops emulators.
+On Apple silicon with `~/.androperator/devices/fleet.lock` present, it returns a
+`GuardedEmulatorService` that runs the bundled helper's `start`, `stop` and `lease`
+commands through `EmulatorHelperClient`. The helper checks leases and changes the
+emulator under one lock, so ADBuddy's own reading of the leases is only for display.
+When the helper refuses, fails or cannot run, the action fails with an explanation;
+nothing falls back to the SDK tools. Elsewhere `AndroidEmulatorService` acts directly.
+`EmulatorStore` and `ADBuddyMCPService` require the control as an argument so that
+tests cannot reach the real records by default.
+
+A guarded start returns after Android has booted. The app shows the emulator as
+running as soon as ADB lists it. A customized copy of the emulator is passed as
+`EMULATOR_PATH`; the stock emulator is tried once only if the helper reports that
+the customized one exited and left nothing behind. The store rereads leases when the
+records' names, sizes or modification times change, checked on the five-second poll.
 
 Before a screenshot or recording is saved, `DeviceStore` and the MCP service
 ask `AndroidEmulatorService` for the configured AVD name. They use that name
@@ -416,8 +433,9 @@ presents the form. Closing is disabled while creation is in progress.
 `EmulatorCreationService` calls the bundled JavaScript helper using external Node through `ProcessRunner`
 with fixed argument arrays and explicit SDK/Java environment. It checks Node 24+,
 protocol version 1, package identity and catalog capabilities, decodes typed JSON,
-and verifies creation returns the requested AVD name and existence. Existing
-emulator discovery and lifecycle operations remain native.
+and verifies creation returns the requested AVD name and existence. On Apple silicon
+it also requires the `lease` capability, so deletion always respects leases.
+Emulator discovery remains native.
 
 `EmulatorHelperInvocation` resolves explicit Settings overrides first and otherwise
 uses `Contents/Resources/Emulator/package/dist/cli.js`. It never searches for
