@@ -143,6 +143,9 @@ public struct EmulatorCreationError: LocalizedError, Sendable {
 public struct EmulatorHelperErrorDetails: Decodable, Equatable, Sendable {
     public var avd: String?
     public var phone: String?
+    /// The emulator that was being created or deleted, and what the SDK tool reported.
+    public var name: String?
+    public var stderr: String?
     public var log: String?
     /// The record that blocked the action.
     public var file: String?
@@ -160,12 +163,14 @@ public struct EmulatorHelperErrorDetails: Decodable, Equatable, Sendable {
         self.holder = holder
     }
 
-    private enum Key: String, CodingKey { case avd, phone, log, file, exited, recover, holder }
+    private enum Key: String, CodingKey { case avd, phone, name, stderr, log, file, exited, recover, holder }
 
     public init(from decoder: Decoder) throws {
         guard let values = try? decoder.container(keyedBy: Key.self) else { return }
         avd = try? values.decode(String.self, forKey: .avd)
         phone = try? values.decode(String.self, forKey: .phone)
+        name = try? values.decode(String.self, forKey: .name)
+        stderr = try? values.decode(String.self, forKey: .stderr)
         log = try? values.decode(String.self, forKey: .log)
         file = try? values.decode(String.self, forKey: .file)
         exited = (try? values.decode(Bool.self, forKey: .exited)) ?? false

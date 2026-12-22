@@ -251,7 +251,8 @@ private struct ConnectedDeviceRow: View {
                             deviceStore.requestUninstallForegroundApp(for: device)
                         },
                         openAndroidAuto: openAndroidAuto,
-                        performDeviceSetting: { deviceStore.performDeviceSetting($0, for: device) }
+                        performDeviceSetting: { deviceStore.performDeviceSetting($0, for: device) },
+                        requestClearLease: leaseState?.canClear == true ? requestClearLease : nil
                     )
 
                     lifecycleControl

@@ -109,16 +109,7 @@ actor ADBuddyMCPService {
             throw ADBuddyMCPServiceError.virtualDeviceNotFound(name)
         }
 
-        if let runningDevice = await service.runningVirtualDevices(in: devices)[name] {
-            AppLogger.emulator.info("MCP emulator start resolved to an already-running AVD")
-            return try encodedPayload([
-                "name": name,
-                "mode": mode.mcpValue,
-                "serial": runningDevice.serial,
-                "state": "running",
-            ])
-        }
-
+        // Asked first: an emulator that already runs may be another task's.
         if let guarded = try leases.service(sdk: sdk) {
             let started = try await guarded.start(name: name, mode: mode)
             AppLogger.emulator.info("MCP started an Android Emulator through the lease helper")
@@ -126,6 +117,16 @@ actor ADBuddyMCPService {
                 "name": name,
                 "mode": mode.mcpValue,
                 "serial": started.serial,
+                "state": "running",
+            ])
+        }
+
+        if let runningDevice = await service.runningVirtualDevices(in: devices)[name] {
+            AppLogger.emulator.info("MCP emulator start resolved to an already-running AVD")
+            return try encodedPayload([
+                "name": name,
+                "mode": mode.mcpValue,
+                "serial": runningDevice.serial,
                 "state": "running",
             ])
         }

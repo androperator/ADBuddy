@@ -353,6 +353,32 @@ final class EmulatorLeaseTests: XCTestCase {
         XCTAssertFalse(tools.commands.contains { $0.contains("kill") })
     }
 
+    func testMCPAsksTheHelperAboutAnEmulatorThatAlreadyRuns() async throws {
+        let tools = RecordingTools()
+        tools.devices = "emulator-5554\tdevice\n"
+        let held = FakeHelper { _, _ in failed("LEASE_HELD", #"{"avd":"Pixel","holder":{"purpose":"tests"}}"#) }
+        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, leases: control(held))
+        do {
+            _ = try await service.startEmulator(named: "Pixel", mode: .quickBoot)
+            XCTFail("Another task's emulator was handed over")
+        } catch {
+            XCTAssertEqual((error as? EmulatorCreationError)?.code, "LEASE_HELD")
+        }
+        let free = FakeHelper { _, _ in ok(#"{"avdName":"Pixel","serial":"emulator-5554","booted":true,"started":false}"#) }
+        let freeService = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, leases: control(free))
+        let started = try JSONSerialization.jsonObject(with: await freeService.startEmulator(named: "Pixel", mode: .quickBoot)) as? [String: String]
+        XCTAssertEqual(started?["serial"], "emulator-5554")
+        XCTAssertEqual(tools.launches, [])
+    }
+
+    func testAnUnfinishedCreationOrDeletionSaysSo() {
+        var details = EmulatorHelperErrorDetails(recover: true)
+        details.name = "Pixel"
+        details.stderr = "Error: permission denied\n"
+        let text = EmulatorLeaseMessage.text(code: "LEASE_NOT_GONE", details: details)
+        XCTAssertEqual(text, "Creating or deleting Pixel did not finish cleanly, so its files may be incomplete.\n\nError: permission denied")
+    }
+
     // MARK: Fakes
 
     private func locator() -> AndroidSDKLocator {
