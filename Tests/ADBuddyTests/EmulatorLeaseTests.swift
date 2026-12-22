@@ -114,13 +114,38 @@ final class EmulatorLeaseTests: XCTestCase {
     }
 
     func testASlowBootStaysStartingForAWhile() async throws {
-        let helper = FakeHelper { _, _ in failed("EMULATOR_BOOT_TIMEOUT", #"{"avd":"Pixel"}"#) }
+        let helper = FakeHelper { _, _ in failed("EMULATOR_BOOT_TIMEOUT", #"{"serial":"emulator-5554","log":"/start.log"}"#) }
         let store = makeStore(helper, RecordingTools())
         store.slowStartAllowance = .milliseconds(200)
         store.registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
         try await wait { store.feedback?.isSuccess == false }
         XCTAssertEqual(store.virtualDevices.first?.status, .starting)
+        XCTAssertEqual(store.feedback?.detail.hasPrefix("Pixel is taking a long time to start."), true)
         try await wait { store.virtualDevices.first?.status == .stopped }
+    }
+
+    func testATimeoutOnAnEmulatorThatAlreadyRanSaysNothingWasDone() async throws {
+        // Without a log, the helper did not launch it.
+        let helper = FakeHelper { _, _ in failed("EMULATOR_BOOT_TIMEOUT", #"{"serial":"emulator-5554"}"#) }
+        for (mode, expected) in [
+            (AndroidEmulatorStartMode.quickBoot, "ADBuddy did not start it"), (.coldBoot, "it was not cold booted"), (.wipeData, "its data was not wiped"),
+        ] {
+            let store = makeStore(helper, RecordingTools())
+            store.registerCreatedVirtualDevice(name: "Pixel")
+            store.start(store.virtualDevices[0], mode: mode)
+            try await wait { store.feedback?.isSuccess == false }
+            let detail = store.feedback?.detail ?? ""
+            XCTAssertTrue(detail.hasPrefix("Pixel was already running but is not responding, so \(expected)."), detail)
+        }
+        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: RecordingTools(), leases: control(helper))
+        do {
+            _ = try await service.startEmulator(named: "Pixel", mode: .quickBoot)
+            XCTFail("A start that did not happen was reported as done")
+        } catch {
+            let error = error as? EmulatorCreationError
+            XCTAssertEqual(error?.code, "EMULATOR_NOT_RESPONDING")
+            XCTAssertEqual(error?.agentMessage.contains("this call did not start it"), true)
+        }
     }
 
     func testDeletionIsRefusedForALeasedEmulatorAndWithoutLeaseSupport() async throws {
@@ -270,6 +295,52 @@ final class EmulatorLeaseTests: XCTestCase {
         XCTAssertEqual(tools.launches, [])
     }
 
+    func testStopDeleteAndMCPNeverFallBackToTheSDKEither() async throws {
+        let tools = RecordingTools()
+        tools.devices = "emulator-5554\tdevice\n"
+        let store = makeStore(nil, tools)
+        store.registerCreatedVirtualDevice(name: "Pixel")
+        store.updateRunningStatus(using: [emulator()], sdk: stock)
+        try await wait { store.virtualDevices.first?.status.runningDevice != nil }
+        store.stop(store.virtualDevices[0])
+        try await wait { store.feedback?.isSuccess == false }
+        XCTAssertEqual(store.virtualDevices.first?.status, .running(emulator()))
+
+        let deleting = makeStore(nil, tools)
+        deleting.registerCreatedVirtualDevice(name: "Pixel")
+        await deleting.confirmDelete(deleting.virtualDevices[0])
+        XCTAssertEqual(deleting.deletionError, "Node missing")
+
+        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, leases: control(nil))
+        for action in [
+            { try await service.startEmulator(named: "Pixel", mode: .quickBoot) }, { try await service.stopEmulator(serial: "emulator-5554") },
+        ] as [() async throws -> Data] {
+            do {
+                _ = try await action()
+                XCTFail("The SDK tools were used without the helper")
+            } catch {
+                XCTAssertEqual(error.localizedDescription, "Node missing")
+            }
+        }
+        XCTAssertEqual(tools.launches, [])
+        XCTAssertFalse(tools.commands.contains { $0.contains("kill") || $0.contains("delete") })
+    }
+
+    func testMCPWithoutLeaseRecordsUsesTheSDKDirectly() async throws {
+        try FileManager.default.removeItem(at: root.appendingPathComponent("devices/fleet.lock"))
+        let helper = FakeHelper { _, _ in failed("LEASE_HELD", "{}") }
+        let tools = RecordingTools()
+        // The MCP service launches through the real launcher, so only an emulator that already runs is started here.
+        tools.devices = "emulator-5554\tdevice\n"
+        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, leases: control(helper))
+        let started = try JSONSerialization.jsonObject(with: await service.startEmulator(named: "Pixel", mode: .quickBoot)) as? [String: String]
+        XCTAssertEqual(started, ["name": "Pixel", "mode": "quick_boot", "serial": "emulator-5554", "state": "running"])
+        let stopped = try JSONSerialization.jsonObject(with: await service.stopEmulator(serial: "emulator-5554")) as? [String: String]
+        XCTAssertEqual(stopped, ["serial": "emulator-5554", "state": "stopping"])
+        XCTAssertTrue(tools.commands.contains { $0.contains("kill") })
+        XCTAssertEqual(helper.commands, [])
+    }
+
     func testAHelperWithoutLeasesIsRefused() async throws {
         let helper = FakeHelper(capabilities: #"["dhu"]"#) { _, _ in ok("{}") }
         let store = makeStore(helper, RecordingTools())
@@ -397,7 +468,7 @@ final class EmulatorLeaseTests: XCTestCase {
         for code in [
             "LEASE_HELD", "LEASE_CORRUPT_RECORD", "LEASE_RESERVED", "LEASE_CONFLICTING_RECORDS", "LEASE_NOT_GONE", "LEASE_MAINTENANCE",
             "LEASE_LOCK_TIMEOUT", "LEASE_ENDPOINT_MISMATCH", "LEASE_HELPER_UNAVAILABLE", "ADB_QUERY_FAILED", "EMULATOR_UNKNOWN_AVD",
-            "EMULATOR_ALREADY_RUNNING", "EMULATOR_BOOT_TIMEOUT", "EMULATOR_START_FAILED", "PHONE_ON_HOLD",
+            "EMULATOR_ALREADY_RUNNING", "EMULATOR_NOT_RESPONDING", "EMULATOR_BOOT_TIMEOUT", "EMULATOR_START_FAILED", "PHONE_ON_HOLD",
         ] {
             for stale in [true, false] {
                 details.holder = .init(purpose: "tests", owner: nil, expiresAt: nil, isStale: stale)

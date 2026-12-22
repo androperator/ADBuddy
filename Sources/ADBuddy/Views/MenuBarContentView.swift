@@ -22,7 +22,7 @@ struct MenuBarContentView: View {
         }
 
         Menu("Open Android Emulator") {
-            EmulatorMenuContent()
+            EmulatorMenuContent(presentMainWindow: presentMainWindow)
         }
 
         if preferences.isDeepLinkLauncherEnabled {

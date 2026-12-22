@@ -174,7 +174,7 @@ final class ADBuddyMCPServer: @unchecked Sendable {
 private extension ADBuddyMCPServer {
     static var toolDefinitions: [[String: Any]] { [
         ["name": "list_devices", "description": "List Android devices currently visible to ADB.", "inputSchema": emptyObjectSchema],
-        ["name": "list_emulators", "description": "List installed Android Virtual Devices and their running state.", "inputSchema": emptyObjectSchema],
+        ["name": "list_emulators", "description": "List installed Android Virtual Devices and their running state. A running emulator may belong to someone else or to another task: call start_emulator before using one, and use only what it lets you use.", "inputSchema": emptyObjectSchema],
         [
             "name": "start_emulator",
             "description": "Open an installed Android Emulator in its normal standalone macOS window. On Apple silicon with shared emulator leases in use, this waits until Android has finished starting, which can take several minutes, returns the serial, adds a note if the emulator was already running, and refuses an emulator that another task holds.",

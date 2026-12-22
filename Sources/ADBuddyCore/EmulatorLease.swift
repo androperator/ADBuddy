@@ -141,6 +141,8 @@ public enum EmulatorLeaseMessage {
             return "This emulator is not one of this Mac’s virtual devices. \(audience == .agent ? "Leave it alone and use another device." : "Close it from its own window.")"
         case "EMULATOR_ALREADY_RUNNING" where audience == .agent:
             return "\(name) already runs\(details.serial.map { " as \($0)" } ?? ""), so it was left as it is. Someone may be using it: use it only if you started it, and otherwise use another emulator."
+        case "EMULATOR_NOT_RESPONDING" where audience == .agent:
+            return "\(name) was already running but is not responding, so this call did not start it. Someone may be using it: leave it alone and use another emulator."
         case "PHONE_ON_HOLD":
             return "This phone is on hold for its owner."
         case "EMULATOR_BOOT_TIMEOUT":
@@ -270,7 +272,28 @@ public struct GuardedEmulatorService: Sendable {
         case .coldBoot: "cold"
         case .wipeData: "wipe"
         }
-        let result: Started = try await client.call(["start", name, "--mode", argument])
+        let result: Started
+        do {
+            result = try await client.call(["start", name, "--mode", argument])
+        } catch let error as EmulatorCreationError where error.code == "EMULATOR_BOOT_TIMEOUT" {
+            var details = error.details
+            details.avd = name
+            // The helper reports a log only for an emulator that this call launched.
+            guard details.log == nil else {
+                throw EmulatorCreationError(
+                    EmulatorLeaseMessage.text(code: error.code, details: details) ?? error.message, code: error.code, details: details
+                )
+            }
+            let missed = switch mode {
+            case .quickBoot: "ADBuddy did not start it"
+            case .coldBoot: "it was not cold booted"
+            case .wipeData: "its data was not wiped"
+            }
+            throw EmulatorCreationError(
+                "\(name) was already running but is not responding, so \(missed). Close it from its own window, then try again.",
+                kind: .alreadyRunning, code: "EMULATOR_NOT_RESPONDING", details: details
+            )
+        }
         guard result.started || mode == .quickBoot else {
             var details = EmulatorHelperErrorDetails(avd: name)
             details.serial = result.serial

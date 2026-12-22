@@ -24,6 +24,10 @@ start it. Without shared leases it returns at once with `state` set to `starting
 refuse an emulator that another task holds and say who holds it and until when. Such a
 result has the helper's `code`, such as `LEASE_HELD`, beside `error`.
 A cold boot of an emulator that already runs is refused with `EMULATOR_ALREADY_RUNNING`.
+One that was already running but does not respond gives `EMULATOR_NOT_RESPONDING`.
+
+`list_emulators` does not say who holds a running emulator. Call `start_emulator` before
+using one, because it refuses an emulator that another task holds.
 
 Destructive AVD wipe-data startup is intentionally not exposed through MCP.
 Screenshot capture, recording start, and emulator stop require an explicit ADB
