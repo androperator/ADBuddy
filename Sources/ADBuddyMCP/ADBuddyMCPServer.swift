@@ -5,7 +5,7 @@ final class ADBuddyMCPServer: @unchecked Sendable {
     private let service: ADBuddyMCPService
     private let responseWriter = MCPResponseWriter()
 
-    init(service: ADBuddyMCPService = ADBuddyMCPService()) {
+    init(service: ADBuddyMCPService = ADBuddyMCPService(leases: .system)) {
         self.service = service
     }
 

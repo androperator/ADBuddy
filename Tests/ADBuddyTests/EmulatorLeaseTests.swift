@@ -1,0 +1,301 @@
+@preconcurrency import Foundation
+import XCTest
+@testable import ADBuddy
+@testable import ADBuddyCore
+@testable import ADBuddyMCP
+
+/// Every test uses a temporary lease folder and a fake helper; none reads this Mac's real leases.
+@MainActor
+final class EmulatorLeaseTests: XCTestCase {
+    private var root: URL!
+    private var stock: AndroidSDK!
+    private var customized: AndroidSDK!
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("devices/leases"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("devices/fleet.lock"))
+        for name in ["stock", "custom"] {
+            let emulator = root.appendingPathComponent("\(name)/emulator/emulator")
+            try FileManager.default.createDirectory(at: emulator.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: emulator)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: emulator.path)
+        }
+        stock = AndroidSDK(rootPath: root.appendingPathComponent("stock").path, adbPath: "/adb", source: .androidHome)
+        customized = AndroidSDK(rootPath: root.appendingPathComponent("custom").path, adbPath: "/adb", source: .androidHome)
+    }
+
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
+
+    func testStartAndStopGoOnlyThroughTheHelper() async throws {
+        let helper = FakeHelper { arguments, _ in
+            arguments.first == "start"
+                ? ok(#"{"avdName":"Pixel","serial":"emulator-5554","booted":true,"started":true}"#)
+                : ok(#"{"avdName":"Pixel","serial":"emulator-5554","stopped":true}"#)
+        }
+        let tools = RecordingTools()
+        let store = makeStore(helper, tools)
+        store.registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
+        try await wait { helper.commands.count == 1 }
+        store.updateRunningStatus(using: [emulator()], sdk: stock)
+        try await wait { store.virtualDevices.first?.status.runningDevice != nil }
+        store.stop(store.virtualDevices[0])
+        try await wait { store.feedback == .stopRequested(store.virtualDevices[0]) || helper.commands.count == 2 }
+
+        XCTAssertEqual(helper.commands, [["start", "Pixel", "--mode", "quick"], ["stop", "--serial", "emulator-5554"]])
+        XCTAssertEqual(tools.launches, [])
+        XCTAssertFalse(tools.commands.contains { $0.contains("kill") })
+    }
+
+    func testModesAndCustomizedEmulatorReachTheHelper() async throws {
+        let helper = FakeHelper { _, _ in ok(#"{"avdName":"Pixel","serial":"emulator-5554","booted":true,"started":false}"#) }
+        for (mode, argument, path) in [
+            (AndroidEmulatorStartMode.coldBoot, "cold", customized.rootPath), (.wipeData, "wipe", stock.rootPath),
+        ] {
+            let store = makeStore(helper, RecordingTools(), appearance: customized)
+            store.registerCreatedVirtualDevice(name: "Pixel")
+            store.start(store.virtualDevices[0], mode: mode)
+            try await wait { helper.commands.last == ["start", "Pixel", "--mode", argument] }
+            XCTAssertEqual(helper.emulatorPaths.last, "\(path)/emulator/emulator")
+        }
+    }
+
+    func testARefusalSaysWhoHoldsTheEmulatorAndLeavesItStopped() async throws {
+        let helper = FakeHelper { _, _ in failed(
+            "LEASE_HELD", #"{"avd":"Pixel","holder":{"lease":"00000001","owner":{"label":"agent"},"purpose":"login\ntests","expiresAt":"2999-01-01T00:00:00.000Z","staleReason":null}}"#
+        ) }
+        let tools = RecordingTools()
+        let store = makeStore(helper, tools)
+        store.registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
+        try await wait { store.feedback?.isSuccess == false }
+
+        XCTAssertEqual(store.virtualDevices.first?.status, .stopped)
+        let detail = try XCTUnwrap(store.feedback?.detail)
+        XCTAssertTrue(detail.hasPrefix("Pixel is in use by “login tests” until"), detail)
+        XCTAssertFalse(detail.contains("agent hint"))
+        XCTAssertEqual(tools.launches, [])
+    }
+
+    func testARefusedStopKeepsTheEmulatorRunning() async throws {
+        let helper = FakeHelper { _, _ in failed("LEASE_HELD", #"{"avd":"Pixel"}"#) }
+        let store = makeStore(helper, RecordingTools())
+        store.registerCreatedVirtualDevice(name: "Pixel")
+        store.updateRunningStatus(using: [emulator()], sdk: stock)
+        try await wait { store.virtualDevices.first?.status.runningDevice != nil }
+        store.stop(store.virtualDevices[0])
+        try await wait { store.feedback?.isSuccess == false }
+        XCTAssertEqual(store.virtualDevices.first?.status, .running(emulator()))
+    }
+
+    func testStockRetryOnlyFollowsAConfirmedExit() async throws {
+        for (details, attempts) in [(#"{"exited":true}"#, 2), (#"{"exited":true,"recover":true}"#, 1), ("{}", 1)] {
+            let helper = FakeHelper { _, _ in failed("EMULATOR_START_FAILED", details) }
+            let store = makeStore(helper, RecordingTools(), appearance: customized)
+            store.registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
+            try await wait { store.feedback?.isSuccess == false }
+            XCTAssertEqual(helper.commands.count, attempts, details)
+            if attempts == 2 { XCTAssertEqual(helper.emulatorPaths.last, "\(stock.rootPath)/emulator/emulator") }
+        }
+    }
+
+    func testAnExitDuringStartupShowsTheEmulatorsOwnLog() async throws {
+        let log = root.appendingPathComponent("start.log")
+        try "FATAL | not enough space to create userdata".write(to: log, atomically: true, encoding: .utf8)
+        let helper = FakeHelper { _, _ in failed("EMULATOR_START_FAILED", #"{"exited":true,"log":"\#(log.path)"}"#) }
+        let store = makeStore(helper, RecordingTools())
+        store.registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
+        try await wait { store.feedback?.isSuccess == false }
+        XCTAssertTrue(store.feedback?.detail.contains("not enough space") == true)
+    }
+
+    func testWithoutLeaseRecordsTheSDKIsUsedDirectly() async throws {
+        try FileManager.default.removeItem(at: root.appendingPathComponent("devices/fleet.lock"))
+        let helper = FakeHelper { _, _ in failed("LEASE_HELD", "{}") }
+        let tools = RecordingTools()
+        makeStore(helper, tools).registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
+        XCTAssertEqual(tools.launches, [["-avd", "Pixel"]])
+        XCTAssertEqual(helper.commands, [])
+    }
+
+    func testAMissingHelperNeverFallsBackToTheSDK() async throws {
+        let tools = RecordingTools()
+        let store = makeStore(nil, tools)
+        store.registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
+        XCTAssertEqual(store.virtualDevices.first?.status, .stopped)
+        XCTAssertEqual(store.feedback?.detail, "Node missing")
+        XCTAssertEqual(tools.launches, [])
+    }
+
+    func testAHelperWithoutLeasesIsRefused() async throws {
+        let helper = FakeHelper(capabilities: #"["dhu"]"#) { _, _ in ok("{}") }
+        let store = makeStore(helper, RecordingTools())
+        store.registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
+        try await wait { store.feedback?.isSuccess == false }
+        XCTAssertTrue(store.feedback?.detail.contains("lacks required lease") == true)
+        XCTAssertEqual(helper.commands, [])
+    }
+
+    func testHoldersAreReadWhenRecordsChangeAndSurviveAFailedReading() async throws {
+        let helper = FakeHelper { _, count in count == 1 ? ok(#"""
+        {"avds":[
+        {"name":"Live","aliases":["Live2"],"state":"leased","holder":{"purpose":"tests","owner":null,"expiresAt":"2999-01-01T00:00:00.000Z","staleReason":null,"recordState":"ready"}},
+        {"name":"Old","aliases":[],"state":"stale","holder":{"purpose":"tests","expiresAt":"2001-01-01T00:00:00.000Z","staleReason":"expired","recordState":"ready"}},
+        {"name":"Broken","aliases":[],"state":"reserved","holder":{"recordState":"failed"}},
+        {"name":"Booting","aliases":[],"state":"reserved","holder":{"recordState":"booting"}},
+        {"name":"Free","aliases":[],"state":"free","holder":null}]}
+        """#) : failed("LEASE_LOCK_TIMEOUT", "{}") }
+        let store = makeStore(helper, RecordingTools())
+        store.refreshLeaseStates()
+        try await wait { !store.leaseStates.isEmpty }
+        XCTAssertEqual(store.leaseStates.mapValues(\.status), ["Live": .leased, "Live2": .leased, "Old": .stale, "Broken": .leftover])
+        XCTAssertEqual(store.leaseStates["Live"]?.canClear, false)
+        XCTAssertEqual(store.leaseStates["Old"]?.canClear, true)
+        store.requestClearLease(AndroidVirtualDevice(name: "Live"))
+        XCTAssertNil(store.clearLeaseConfirmationVirtualDevice)
+
+        store.refreshLeaseStates()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(helper.commands.count, 1)
+
+        try Data().write(to: root.appendingPathComponent("devices/leases/x.json"))
+        store.refreshLeaseStates()
+        try await wait { helper.commands.count == 2 }
+        XCTAssertEqual(store.leaseStates.count, 4)
+    }
+
+    func testClearingALeaseRunsRecover() async throws {
+        let helper = FakeHelper { arguments, _ in
+            arguments.contains("recover") ? ok(#"{"avd":"Pixel","recovered":true,"records":[]}"#) : ok(#"{"avds":[]}"#)
+        }
+        let store = makeStore(helper, RecordingTools())
+        await store.confirmClearLease(AndroidVirtualDevice(name: "Pixel"))
+        XCTAssertEqual(helper.commands.first, ["lease", "recover", "--avd", "Pixel"])
+        XCTAssertNil(store.feedback)
+    }
+
+    func testAnExpiredLeaseReadsAsLeftOver() {
+        let holder = EmulatorLeaseHolder(purpose: "tests", owner: nil, expiresAt: Date(timeIntervalSince1970: 100))
+        let state = EmulatorLeaseState(status: .leased, holder: holder)
+        XCTAssertEqual(state.resolved(at: Date(timeIntervalSince1970: 99)).status, .leased)
+        XCTAssertEqual(state.resolved(at: Date(timeIntervalSince1970: 100)).status, .stale)
+    }
+
+    func testHolderTextFromOtherProgramsIsOneShortPlainLine() {
+        let holder = EmulatorLeaseHolder(purpose: "a\n\u{202E}b\t c" + String(repeating: "x", count: 200), owner: " \n", expiresAt: nil)
+        XCTAssertEqual(holder.purpose?.hasPrefix("a b c"), true)
+        XCTAssertEqual(holder.purpose?.count, 80)
+        XCTAssertNil(holder.owner)
+    }
+
+    func testMCPStartsAndStopsThroughTheHelper() async throws {
+        let helper = FakeHelper { arguments, _ in
+            arguments.first == "start"
+                ? ok(#"{"avdName":"Pixel","serial":"emulator-5556","booted":true,"started":true}"#)
+                : failed("LEASE_HELD", #"{"avd":"Pixel","holder":{"purpose":"tests"}}"#)
+        }
+        let tools = RecordingTools()
+        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, leases: control(helper))
+        let started = try JSONSerialization.jsonObject(with: await service.startEmulator(named: "Pixel", mode: .coldBoot)) as? [String: String]
+        XCTAssertEqual(started, ["name": "Pixel", "mode": "cold_boot", "serial": "emulator-5556", "state": "running"])
+        tools.devices = "emulator-5556\tdevice\n"
+        do {
+            _ = try await service.stopEmulator(serial: "emulator-5556")
+            XCTFail("A leased emulator was stopped")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.hasPrefix("Pixel is in use by “tests”"), error.localizedDescription)
+        }
+        XCTAssertEqual(helper.commands, [["start", "Pixel", "--mode", "cold"], ["stop", "--serial", "emulator-5556"]])
+        XCTAssertFalse(tools.commands.contains { $0.contains("kill") })
+    }
+
+    // MARK: Fakes
+
+    private func locator() -> AndroidSDKLocator {
+        AndroidSDKLocator(environment: ["ANDROID_HOME": stock.rootPath], pathExists: { _ in true }, isExecutable: { _ in true })
+    }
+
+    private func control(_ helper: FakeHelper?) -> EmulatorLeaseControl {
+        EmulatorLeaseControl(root: root.appendingPathComponent("devices")) { sdk in
+            guard let helper else { throw EmulatorCreationError("Node missing", kind: .nodeRuntime) }
+            return helper.client(sdk)
+        }
+    }
+
+    private func makeStore(_ helper: FakeHelper?, _ tools: RecordingTools, appearance: AndroidSDK? = nil) -> EmulatorStore {
+        EmulatorStore(sdkLocator: locator(), processRunner: tools, applicationLauncher: tools, appearanceSDK: { _ in appearance }, leases: control(helper))
+    }
+
+    private func emulator() -> AndroidDevice {
+        ADBDeviceParser.parse("List of devices attached\nemulator-5554\tdevice\n").first!
+    }
+
+    private func wait(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        for _ in 0..<300 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(condition(), "Timed out", file: file, line: line)
+    }
+}
+
+private func ok(_ data: String) -> ProcessResult { result(#"{"protocolVersion":1,"ok":true,"data":\#(data)}"#, 0) }
+private func failed(_ code: String, _ details: String) -> ProcessResult {
+    result(#"{"protocolVersion":1,"ok":false,"error":{"code":"\#(code)","message":"raw message","hint":"agent hint","details":\#(details)}}"#, 1)
+}
+private func result(_ output: String, _ status: Int32) -> ProcessResult {
+    ProcessResult(standardOutput: Data(output.utf8), standardError: Data(), exitStatus: status, durationMilliseconds: 0, failureDescription: nil, wasCancelled: false)
+}
+
+private final class FakeHelper: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [([String], String?)] = []
+    private let capabilities: String
+    private let respond: @Sendable ([String], Int) -> ProcessResult
+
+    init(capabilities: String = #"["lease"]"#, respond: @escaping @Sendable ([String], Int) -> ProcessResult) {
+        self.capabilities = capabilities
+        self.respond = respond
+    }
+
+    var commands: [[String]] { lock.withLock { calls.map(\.0) } }
+    var emulatorPaths: [String?] { lock.withLock { calls.map(\.1) } }
+
+    func client(_ sdk: AndroidSDK) -> EmulatorHelperClient {
+        EmulatorHelperClient(invocation: .init(
+            node: "/node", script: "/cli.js", environment: ["EMULATOR_PATH": "\(sdk.rootPath)/emulator/emulator"]
+        )) { _, arguments, environment in
+            if arguments == ["--version"] { return result("v24.0.0", 0) }
+            let command = Array(arguments.dropFirst())
+            if command == ["--version"] {
+                return ok(#"{"name":"@androperator/emulator","version":"0.4.1","capabilities":\#(self.capabilities)}"#)
+            }
+            let count = self.lock.withLock {
+                self.calls.append((command, environment["EMULATOR_PATH"]))
+                return self.calls.count
+            }
+            return self.respond(command, count)
+        }
+    }
+}
+
+private final class RecordingTools: ProcessRunning, ApplicationProcessLaunching, @unchecked Sendable {
+    private let lock = NSLock()
+    private var ran: [[String]] = []
+    private var launched: [[String]] = []
+    private var deviceLines = ""
+
+    var commands: [[String]] { lock.withLock { ran } }
+    var launches: [[String]] { lock.withLock { launched } }
+    var devices: String {
+        get { lock.withLock { deviceLines } }
+        set { lock.withLock { deviceLines = newValue } }
+    }
+
+    func run(executablePath: String, arguments: [String]) async -> ProcessResult {
+        let devices = lock.withLock { ran.append(arguments); return deviceLines }
+        if arguments == ["-list-avds"] { return result("Pixel\n", 0) }
+        if arguments.first == "devices" { return result("List of devices attached\n\(devices)", 0) }
+        return result("Pixel\nOK\n", 0)
+    }
+
+    func launch(executablePath: String, arguments: [String], onExit: ApplicationProcessExitHandler?) throws {
+        lock.withLock { launched.append(arguments) }
+    }
+}

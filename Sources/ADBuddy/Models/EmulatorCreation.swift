@@ -1,3 +1,4 @@
+import ADBuddyCore
 import Foundation
 
 struct EmulatorHardwareProfile: Decodable, Identifiable, Equatable, Sendable {
@@ -69,12 +70,6 @@ struct EmulatorSystemImage: Decodable, Identifiable, Equatable, Sendable {
 
 }
 
-struct EmulatorHelperVersion: Decodable, Sendable {
-    let name: String
-    let version: String
-    let capabilities: [String]?
-}
-
 struct EmulatorCreationRequest: Sendable {
     let name: String
     let profile: EmulatorHardwareProfile
@@ -96,17 +91,6 @@ struct EmulatorCreationRequest: Sendable {
             throw EmulatorCreationError("Internal storage must be between 1 and 1024 GB.")
         }
     }
-}
-
-struct EmulatorCreationError: LocalizedError, Sendable {
-    let message: String
-    enum Kind: Sendable { case general, nodeRuntime, sdkCommandLineTools }
-    let kind: Kind
-    init(_ message: String, kind: Kind = .general) {
-        self.message = message
-        self.kind = kind
-    }
-    var errorDescription: String? { message }
 }
 
 enum EmulatorImageSelection {

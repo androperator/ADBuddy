@@ -14,6 +14,10 @@ public enum ADBuddySharedPreferences {
     public static let screenRecordingShowsTapsKey = "screenRecordingShowsTaps"
     public static let screenRecordingAddsFrameKey = "screenRecordingAddsFrame"
 
+    public static let emulatorHelperPathKey = "emulatorHelperPath"
+    public static let emulatorNodePathKey = "emulatorNodePath"
+    public static let emulatorJavaHomeKey = "emulatorJavaHome"
+
     public static func userDefaults(
         bundleIdentifier: String? = Bundle.main.bundleIdentifier,
         suiteName: String = ADBuddySharedPreferences.suiteName
@@ -29,6 +33,16 @@ public enum ADBuddySharedPreferences {
             fatalError("Could not open ADBuddy shared preferences.")
         }
         return userDefaults
+    }
+
+    public static func emulatorHelperConfiguration(
+        userDefaults: UserDefaults = ADBuddySharedPreferences.userDefaults()
+    ) -> EmulatorHelperConfiguration {
+        EmulatorHelperConfiguration(
+            helperPath: userDefaults.string(forKey: emulatorHelperPathKey) ?? "",
+            nodePath: userDefaults.string(forKey: emulatorNodePathKey) ?? "",
+            javaHome: userDefaults.string(forKey: emulatorJavaHomeKey) ?? ""
+        )
     }
 
     public static func mediaDestination(

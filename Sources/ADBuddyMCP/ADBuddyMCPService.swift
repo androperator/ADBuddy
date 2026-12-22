@@ -44,15 +44,18 @@ enum ADBuddyMCPServiceError: LocalizedError, Sendable {
 actor ADBuddyMCPService {
     private let sdkLocator: AndroidSDKLocator
     private let processRunner: any ProcessRunning
+    private let leases: EmulatorLeaseControl
     private var recordings: [String: ManagedRecording] = [:]
     private var stoppingRecordingIDs = Set<String>()
 
     init(
         sdkLocator: AndroidSDKLocator = AndroidSDKLocator(),
-        processRunner: any ProcessRunning = ProcessRunner()
+        processRunner: any ProcessRunning = ProcessRunner(),
+        leases: EmulatorLeaseControl
     ) {
         self.sdkLocator = sdkLocator
         self.processRunner = processRunner
+        self.leases = leases
     }
 
     func listDevices() async throws -> Data {
@@ -116,6 +119,17 @@ actor ADBuddyMCPService {
             ])
         }
 
+        if let guarded = try leases.service(sdk: sdk) {
+            let started = try await guarded.start(name: name, mode: mode)
+            AppLogger.emulator.info("MCP started an Android Emulator through the lease helper")
+            return try encodedPayload([
+                "name": name,
+                "mode": mode.mcpValue,
+                "serial": started.serial,
+                "state": "running",
+            ])
+        }
+
         switch service.start(virtualDevice, mode: mode) {
         case .launched:
             AppLogger.emulator.info("MCP requested Android Emulator start")
@@ -134,6 +148,12 @@ actor ADBuddyMCPService {
         let device = try usableDevice(serial: serial, from: devices)
         guard device.kind == .emulator else {
             throw ADBuddyMCPServiceError.notAnEmulator(serial)
+        }
+
+        if let guarded = try leases.service(sdk: sdk) {
+            try await guarded.stop(serial: serial)
+            AppLogger.emulator.info("MCP stopped an Android Emulator through the lease helper")
+            return try encodedPayload(["serial": serial, "state": "stopped"])
         }
 
         switch await AndroidEmulatorService(sdk: sdk, processRunner: processRunner).stop(device) {

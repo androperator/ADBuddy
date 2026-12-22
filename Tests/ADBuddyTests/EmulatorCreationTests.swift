@@ -169,12 +169,12 @@ final class EmulatorCreationTests: XCTestCase {
 
     func testEnvelopeRequiresProtocolAndProcessSuccess() throws {
         let good = result(#"{"protocolVersion":1,"ok":true,"data":{"name":"@androperator/emulator","version":"0.1.1","capabilities":[]}}"#)
-        let value: EmulatorHelperVersion = try EmulatorCreationService.decode(good)
+        let value: EmulatorHelperVersion = try EmulatorHelperClient.decode(good)
         XCTAssertEqual(value.version, "0.1.1")
         for raw in [#"{"protocolVersion":2,"ok":true,"data":{}}"#, "noise", #"{"protocolVersion":1,"ok":false,"error":{"message":"Choose another name"}}"#] {
-            XCTAssertThrowsError(try EmulatorCreationService.decode(result(raw)) as EmulatorHelperVersion)
+            XCTAssertThrowsError(try EmulatorHelperClient.decode(result(raw)) as EmulatorHelperVersion)
         }
-        XCTAssertThrowsError(try EmulatorCreationService.decode(result(String(decoding: good.standardOutput, as: UTF8.self), status: 1)) as EmulatorHelperVersion)
+        XCTAssertThrowsError(try EmulatorHelperClient.decode(result(String(decoding: good.standardOutput, as: UTF8.self), status: 1)) as EmulatorHelperVersion)
     }
 
     func testDeletionUsesExactNameAndRequiresConfirmedResult() async throws {
@@ -200,7 +200,7 @@ final class EmulatorCreationTests: XCTestCase {
             await recorder.record(executable, arguments, environment)
             let output: String
             if arguments == ["--version"] { output = "v24.0.0" }
-            else if arguments.last == "--version" { output = #"{"protocolVersion":1,"ok":true,"data":{"name":"@androperator/emulator","version":"0.1.1","capabilities":["catalog.profiles","catalog.images"]}}"# }
+            else if arguments.last == "--version" { output = #"{"protocolVersion":1,"ok":true,"data":{"name":"@androperator/emulator","version":"0.1.1","capabilities":["catalog.profiles","catalog.images","lease"]}}"# }
             else { output = #"{"protocolVersion":1,"ok":true,"data":{"name":"TV_Dev","exists":true}}"# }
             return ProcessResult(standardOutput: Data(output.utf8), standardError: Data(), exitStatus: 0, durationMilliseconds: 0, failureDescription: nil, wasCancelled: false)
         }
@@ -328,9 +328,9 @@ final class EmulatorCreationTests: XCTestCase {
         // Execute incompatible overrides with explicit external Node, without SDK calls.
         let incompatible = root.appendingPathComponent("incompatible.js")
         for response in [
-            #"{"protocolVersion":2,"ok":true,"data":{"name":"@androperator/emulator","version":"9","capabilities":["catalog.profiles","catalog.images"]}}"#,
+            #"{"protocolVersion":2,"ok":true,"data":{"name":"@androperator/emulator","version":"9","capabilities":["catalog.profiles","catalog.images","lease"]}}"#,
             #"{"protocolVersion":1,"ok":true,"data":{"name":"@androperator/emulator","version":"0.1.1"}}"#,
-            #"{"protocolVersion":1,"ok":true,"data":{"name":"other","version":"1","capabilities":["catalog.profiles","catalog.images"]}}"#
+            #"{"protocolVersion":1,"ok":true,"data":{"name":"other","version":"1","capabilities":["catalog.profiles","catalog.images","lease"]}}"#
         ] {
             try Data("console.log(\(String(reflecting: response)))".utf8).write(to: incompatible)
             let invalid = try EmulatorHelperInvocation.resolve(configuration: .init(helperPath: incompatible.path, nodePath: nodePath, javaHome: ""), sdk: sdk, environment: ["PATH": "/usr/bin:/bin"], bundleURL: bundle)
@@ -450,7 +450,7 @@ private actor CatalogResponses {
         let output: String
         if arguments == ["--version"] { output = "v24.0.0" }
         else if arguments.last == "--version" {
-            output = #"{"protocolVersion":1,"ok":true,"data":{"name":"@androperator/emulator","version":"0.1.1","capabilities":["catalog.profiles","catalog.images"]}}"#
+            output = #"{"protocolVersion":1,"ok":true,"data":{"name":"@androperator/emulator","version":"0.1.1","capabilities":["catalog.profiles","catalog.images","lease"]}}"#
         } else if arguments.last == "profiles" {
             output = #"{"protocolVersion":1,"ok":true,"data":{"profiles":[{"id":"pixel_7","name":"Pixel 7"}]}}"#
         } else {

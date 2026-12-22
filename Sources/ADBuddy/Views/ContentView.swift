@@ -171,6 +171,17 @@ struct ContentView: View {
         )) {
             Button("OK") { emulatorStore.deletionError = nil }
         } message: { Text(emulatorStore.deletionError ?? "") }
+        .alert("Clear Leftover Lease?", isPresented: Binding(
+            get: { emulatorStore.clearLeaseConfirmationVirtualDevice != nil },
+            set: { if !$0 { emulatorStore.clearLeaseConfirmationVirtualDevice = nil } }
+        ), presenting: emulatorStore.clearLeaseConfirmationVirtualDevice) { virtualDevice in
+            Button("Cancel", role: .cancel) { emulatorStore.clearLeaseConfirmationVirtualDevice = nil }
+            Button("Clear Lease", role: .destructive) {
+                Task { await emulatorStore.confirmClearLease(virtualDevice) }
+            }
+        } message: { virtualDevice in
+            Text(verbatim: "\(virtualDevice.name) becomes available to everyone. If another task is still using it, that task loses it, and the emulator may be stopped.")
+        }
         .alert(
             "Wipe Emulator Data?",
             isPresented: Binding(
