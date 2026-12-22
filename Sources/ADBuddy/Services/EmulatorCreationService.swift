@@ -14,6 +14,10 @@ struct EmulatorCreationService: Sendable {
         self.execute = execute
     }
 
+    init(client: EmulatorHelperClient) {
+        self.init(invocation: client.invocation, execute: client.execute)
+    }
+
     @discardableResult
     func check(requiresCatalogs: Bool = true) async throws -> EmulatorHelperVersion {
         let leases = EmulatorLeaseControl.isAppleSilicon ? ["lease"] : []

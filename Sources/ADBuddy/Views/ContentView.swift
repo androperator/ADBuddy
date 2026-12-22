@@ -160,7 +160,7 @@ struct ContentView: View {
         ), presenting: emulatorStore.deleteConfirmationVirtualDevice) { device in
             Button("Cancel", role: .cancel) { emulatorStore.deleteConfirmationVirtualDevice = nil }
             Button("Delete", role: .destructive) {
-                Task { await emulatorStore.confirmDelete(device, configuration: preferences.emulatorHelperConfiguration) }
+                Task { await emulatorStore.confirmDelete(device) }
             }
         } message: { device in
             Text("Permanently delete \(device.name) and all its installed apps, settings and data? The shared Android system image will be kept.")

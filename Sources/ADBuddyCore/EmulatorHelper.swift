@@ -117,7 +117,7 @@ public struct EmulatorHelperVersion: Decodable, Sendable {
 }
 
 public struct EmulatorCreationError: LocalizedError, Sendable {
-    public enum Kind: Sendable { case general, nodeRuntime, sdkCommandLineTools }
+    public enum Kind: Sendable { case general, nodeRuntime, sdkCommandLineTools, alreadyRunning }
     public let message: String
     public let kind: Kind
     /// The helper's error code and details, when the helper reported the failure.
@@ -143,6 +143,8 @@ public struct EmulatorCreationError: LocalizedError, Sendable {
 public struct EmulatorHelperErrorDetails: Decodable, Equatable, Sendable {
     public var avd: String?
     public var log: String?
+    /// The record that blocked the action.
+    public var file: String?
     /// The emulator exited while it was starting.
     public var exited = false
     /// Only clearing the leftover record lets this emulator start again.
@@ -157,12 +159,13 @@ public struct EmulatorHelperErrorDetails: Decodable, Equatable, Sendable {
         self.holder = holder
     }
 
-    private enum Key: String, CodingKey { case avd, log, exited, recover, holder }
+    private enum Key: String, CodingKey { case avd, log, file, exited, recover, holder }
 
     public init(from decoder: Decoder) throws {
         guard let values = try? decoder.container(keyedBy: Key.self) else { return }
         avd = try? values.decode(String.self, forKey: .avd)
         log = try? values.decode(String.self, forKey: .log)
+        file = try? values.decode(String.self, forKey: .file)
         exited = (try? values.decode(Bool.self, forKey: .exited)) ?? false
         recover = (try? values.decode(Bool.self, forKey: .recover)) ?? false
         holder = try? values.decode(EmulatorLeaseHolder.self, forKey: .holder)
@@ -173,7 +176,7 @@ public struct EmulatorHelperErrorDetails: Decodable, Equatable, Sendable {
 public struct EmulatorHelperClient: Sendable {
     public typealias Execute = @Sendable (String, [String], [String: String]) async -> ProcessResult
     public let invocation: EmulatorHelperInvocation
-    private let execute: Execute
+    public let execute: Execute
 
     public init(invocation: EmulatorHelperInvocation, execute: @escaping Execute = { executable, arguments, environment in
         await ProcessRunner().run(executablePath: executable, arguments: arguments, identifier: UUID().uuidString, environment: environment, onStarted: nil)

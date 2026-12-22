@@ -204,8 +204,9 @@ tests cannot reach the real records by default.
 A guarded start returns after Android has booted. The app shows the emulator as
 running as soon as ADB lists it. A customized copy of the emulator is passed as
 `EMULATOR_PATH`; the stock emulator is tried once only if the helper reports that
-the customized one exited and left nothing behind. The store rereads leases when the
-records' names, sizes or modification times change, checked on the five-second poll.
+the customized one exited, left nothing behind, and was not simply closed. The store rereads leases when the
+records' names or modification times change, checked on the five-second poll, and after
+any refusal. A failed reading keeps the last labels and is tried again after 30 seconds.
 
 Before a screenshot or recording is saved, `DeviceStore` and the MCP service
 ask `AndroidEmulatorService` for the configured AVD name. They use that name

@@ -47,7 +47,11 @@ public struct EmulatorLeaseHolder: Decodable, Equatable, Sendable {
     }
 
     public func description(now: Date = Date()) -> String {
-        let task = purpose.map { "“\($0)”" } ?? owner ?? "another task"
+        let task = switch (purpose, owner) {
+        case let (purpose?, owner?): "“\(purpose)” (\(owner))"
+        case let (purpose?, nil): "“\(purpose)”"
+        case let (nil, owner): owner ?? "another task"
+        }
         guard let expiresAt else { return task }
         let time = expiresAt.formatted(date: Calendar.current.isDate(expiresAt, inSameDayAs: now) ? .omitted : .abbreviated, time: .shortened)
         return expiresAt > now ? "\(task) until \(time)" : "\(task), expired \(time)"
@@ -56,7 +60,7 @@ public struct EmulatorLeaseHolder: Decodable, Equatable, Sendable {
 
 /// One emulator's lease state.
 public struct EmulatorLeaseState: Equatable, Sendable {
-    public enum Status: Equatable, Sendable { case leased, stale, leftover }
+    public enum Status: Equatable, Sendable { case leased, stale, leftover, damaged }
     public let status: Status
     public let holder: EmulatorLeaseHolder?
 
@@ -76,11 +80,12 @@ public struct EmulatorLeaseState: Equatable, Sendable {
         case .leased: "In use by \(holder?.description(now: now) ?? "another task")"
         case .stale: "Left leased by \(holder?.description(now: now) ?? "another task")"
         case .leftover: "Blocked by an unfinished start or change"
+        case .damaged: "Blocked by a damaged lease record"
         }
     }
 
-    /// A live lease is never cleared from ADBuddy.
-    public var canClear: Bool { status != .leased }
+    /// A live lease is never cleared from ADBuddy, and the helper cannot clear a damaged record.
+    public var canClear: Bool { status == .stale || status == .leftover }
 }
 
 /// Messages for people. The helper's own text and hints are written for agents and commands.
@@ -93,14 +98,16 @@ public enum EmulatorLeaseMessage {
                 return "\(name) was left leased by \(details.holder?.description() ?? "another task"). If that task has finished, choose Clear Leftover Lease in ADBuddy, then try again."
             }
             return "\(name) is in use by \(details.holder?.description() ?? "another task"). Wait for that task to finish, or stop it, then try again."
-        case "LEASE_RESERVED", "LEASE_CONFLICTING_RECORDS", "LEASE_CORRUPT_RECORD":
+        case "LEASE_CORRUPT_RECORD":
+            return "A lease record is damaged, so ADBuddy cannot tell whether \(details.avd ?? "this emulator") is in use. If no task is using it, delete this file, then try again:\n\n\(details.file ?? "~/.androperator/devices/leases")"
+        case "LEASE_RESERVED", "LEASE_CONFLICTING_RECORDS":
             return "\(name) is blocked by a start or change that another program has not finished. If nothing is working on it, choose Clear Leftover Lease in ADBuddy, then try again."
         case "LEASE_MAINTENANCE":
             return "Emulators are paused for maintenance on this Mac. Try again when it is over."
         case "LEASE_LOCK_TIMEOUT":
             return "Another program is changing emulators on this Mac. Try again in a moment."
         case "LEASE_NOT_GONE":
-            return "ADBuddy could not confirm that \(details.avd ?? "the emulator") has stopped. Check its window, then try again."
+            return "ADBuddy could not confirm that \(details.avd ?? "the emulator") has stopped. Check its window, then try again.\(details.recover ? " If that does not help, choose Clear Leftover Lease in ADBuddy." : "")"
         case "LEASE_HELPER_UNAVAILABLE":
             return "The emulator helper could not run, so ADBuddy cannot tell whether another task is using this emulator. Reinstall ADBuddy, or clear the helper override in Settings → Emulators."
         case "EMULATOR_UNKNOWN_AVD":
@@ -109,9 +116,33 @@ public enum EmulatorLeaseMessage {
             return "This phone is on hold for its owner."
         case "EMULATOR_BOOT_TIMEOUT":
             return "\(name) is taking a long time to start. Check its window; it appears as running when it is ready."
+        case "EMULATOR_START_FAILED" where details.recover:
+            return "\(name) did not finish starting, and may still be running. Check its window, or choose Clear Leftover Lease in ADBuddy."
         default:
             return nil
         }
+    }
+
+    /// Why a leftover could not be cleared, without sending the person back to the same action.
+    static func clearingText(name: String, error: EmulatorCreationError) -> String {
+        switch error.code {
+        case "LEASE_HELD":
+            "\(name) is in use by \(error.details.holder?.description() ?? "another task"), so its lease was not cleared."
+        case "LEASE_RESERVED":
+            "\(name) is still being started or changed by another program. Try again in a few minutes."
+        case "LEASE_NOT_GONE":
+            "ADBuddy could not confirm that \(name) has stopped, so its lease was kept. Close its window, then try again."
+        default:
+            error.message
+        }
+    }
+}
+
+extension EmulatorCreationError {
+    /// The helper may be able to clear what blocked this action. It still refuses to clear a live lease.
+    public var offersClear: Bool {
+        details.recover || details.holder?.isStale == true
+            || code == "LEASE_RESERVED" || code == "LEASE_CONFLICTING_RECORDS"
     }
 }
 
@@ -139,8 +170,11 @@ public struct EmulatorLeaseControl: Sendable {
         guard let root, FileManager.default.fileExists(atPath: root.appendingPathComponent("fleet.lock").path) else {
             return nil
         }
-        return GuardedEmulatorService(client: try makeClient(sdk))
+        return GuardedEmulatorService(client: try client(sdk: sdk))
     }
+
+    /// The helper itself, for operations that always go through it, such as deletion.
+    public func client(sdk: AndroidSDK) throws -> EmulatorHelperClient { try makeClient(sdk) }
 
     /// Changes whenever a lease record is added, removed or rewritten.
     public func recordsFingerprint() -> [String: Date] {
@@ -180,7 +214,8 @@ public struct GuardedEmulatorService: Sendable {
         self.client = client
     }
 
-    /// Waits until the emulator has booted. An emulator that already runs is a success.
+    /// Waits until the emulator has booted. An emulator that already runs is a success for a quick boot only:
+    /// the helper leaves it as it is, so nothing was wiped or cold booted.
     public func start(name: String, mode: AndroidEmulatorStartMode, emulatorPath: String? = nil) async throws -> Started {
         let client = emulatorPath.map(client.replacingEmulator) ?? client
         try await client.check(capabilities: ["lease"])
@@ -189,7 +224,16 @@ public struct GuardedEmulatorService: Sendable {
         case .coldBoot: "cold"
         case .wipeData: "wipe"
         }
-        return try await client.call(["start", name, "--mode", argument])
+        let result: Started = try await client.call(["start", name, "--mode", argument])
+        guard result.started || mode == .quickBoot else {
+            throw EmulatorCreationError(
+                mode == .wipeData
+                    ? "\(name) was already running, so its data was not wiped. Stop it, then try again."
+                    : "\(name) was already running, so it was not cold booted. Stop it, then try again.",
+                kind: .alreadyRunning
+            )
+        }
+        return result
     }
 
     public func stop(serial: String) async throws {
@@ -202,7 +246,11 @@ public struct GuardedEmulatorService: Sendable {
     public func clearLeftovers(name: String) async throws {
         struct Recovered: Decodable, Sendable { let recovered: Bool }
         try await client.check(capabilities: ["lease"])
-        let _: Recovered = try await client.call(["lease", "recover", "--avd", name])
+        do {
+            let _: Recovered = try await client.call(["lease", "recover", "--avd", name])
+        } catch let error as EmulatorCreationError {
+            throw EmulatorCreationError(EmulatorLeaseMessage.clearingText(name: name, error: error), code: error.code, details: error.details)
+        }
     }
 
     public func leaseStates() async throws -> [String: EmulatorLeaseState] {
@@ -237,8 +285,10 @@ public struct GuardedEmulatorService: Sendable {
                 switch state {
                 case "leased": EmulatorLeaseState(status: .leased, holder: holder)
                 case "stale": EmulatorLeaseState(status: .stale, holder: holder)
-                // A start in progress is reserved too; only one that failed is left over.
-                case "reserved" where record?.recordState == "failed", "corrupt": EmulatorLeaseState(status: .leftover, holder: nil)
+                case "stopping" where holder?.isStale == true: EmulatorLeaseState(status: .stale, holder: holder)
+                // A start in progress is reserved too; only one that failed is certainly left over.
+                case "reserved" where record?.recordState == "failed": EmulatorLeaseState(status: .leftover, holder: nil)
+                case "corrupt": EmulatorLeaseState(status: .damaged, holder: nil)
                 default: nil
                 }
             }

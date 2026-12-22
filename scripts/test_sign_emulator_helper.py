@@ -42,7 +42,7 @@ class SignedHelperTests(unittest.TestCase):
         sign_helper(self.contents, '-')
         run = subprocess.run([str(self.helper), 'version'], capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn('2', run.stdout)
+        self.assertEqual(json.loads(run.stdout), {'ok': True, 'protocol': 2})
 
     def testMissingLinkedOrNonExecutableHelperIsRejected(self):
         self.helper.chmod(0o644)

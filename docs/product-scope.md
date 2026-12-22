@@ -221,7 +221,8 @@ current product contract; they are not an outstanding implementation plan.
 - Show who holds a leased emulator and until when, on its row and in its tooltip.
   Treat holder text as untrusted: show it as one short plain line.
 - Offer **Clear Leftover Lease…**, with confirmation, only for a lease that has
-  expired or was left behind. Never offer it for a current lease. ADBuddy itself
+  expired or was left behind, or after a refusal that the helper may be able to
+  clear. A damaged record is never cleared: name its file instead. Never offer it for a current lease. ADBuddy itself
   takes no lasting lease on the emulators it opens.
 
 ### Foreground app actions

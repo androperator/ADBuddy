@@ -31,7 +31,7 @@ final class EmulatorStoreTests: XCTestCase {
         XCTAssertEqual(store.virtualDevices.count, 1)
         store.requestDelete(AndroidVirtualDevice(name: "New_TV"))
         XCTAssertNil(store.deleteConfirmationVirtualDevice)
-        await store.confirmDelete(AndroidVirtualDevice(name: "New_TV"), configuration: .init(helperPath: "/must-not-run", nodePath: "/must-not-run", javaHome: ""))
+        await store.confirmDelete(AndroidVirtualDevice(name: "New_TV"))
         XCTAssertEqual(store.deletionError, "The emulator is no longer stopped. Stop it before deleting.")
         XCTAssertTrue(store.deletingNames.isEmpty)
     }

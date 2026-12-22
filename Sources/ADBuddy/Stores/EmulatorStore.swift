@@ -60,6 +60,13 @@ final class EmulatorStore {
     private let leases: EmulatorLeaseControl
     private var leaseRecords: [String: Date]?
     private var isLoadingLeaseStates = false
+    private var leaseRetryDate = Date.distantPast
+    /// Each reading runs the helper, so a failing one is not repeated on every poll.
+    var leaseRetryDelay: TimeInterval = 30
+    /// How long a slow start may keep booting after the helper stops waiting for it.
+    var slowStartAllowance: Duration = .seconds(120)
+    /// Emulators whose last action was refused because of something the helper may be able to clear.
+    private(set) var clearableNames: Set<String> = []
     /// Who holds each emulator, by name. A failed reading keeps the last known holders and blocks nothing:
     /// the helper decides every start and stop itself.
     private(set) var leaseStates: [String: EmulatorLeaseState] = [:]
@@ -225,13 +232,24 @@ final class EmulatorStore {
             } catch {
                 failure = error
             }
+            let helperError = failure as? EmulatorCreationError
+            if helperError?.kind == .alreadyRunning, let self {
+                // Worth saying even if ADB already lists it: the wipe or cold boot did not happen.
+                showFeedback(.failure(.blocked(helperError?.message ?? "")))
+                try? await Task.sleep(for: .seconds(15))
+                failure = nil
+            } else if helperError?.code == "EMULATOR_BOOT_TIMEOUT", let self, launchAttempts[virtualDevice.name] == attempt {
+                showFeedback(.failure(.blocked(helperError?.message ?? "")))
+                try? await Task.sleep(for: slowStartAllowance)
+                failure = nil
+            }
             guard let self, launchAttempts[virtualDevice.name] == attempt else { return }
             launchAttempts[virtualDevice.name] = nil
             guard virtualDevices.first(where: { $0.id == virtualDevice.id })?.status == .starting else { return }
 
-            let helperError = failure as? EmulatorCreationError
-            // Only an emulator that is known to have exited can be started again.
-            if customized != nil, let details = helperError?.details, details.exited, !details.recover {
+            let log = helperError?.details.log.map(Self.logTail) ?? ""
+            // Only an emulator that is known to have exited can be started again, and not one that was closed.
+            if customized != nil, let details = helperError?.details, details.exited, !details.recover, !Self.wasWorking(log) {
                 AppLogger.emulator.notice("Customized emulator failed during startup. Retrying with the stock SDK.")
                 launch(virtualDevice, mode: mode, using: guarded, customized: nil)
                 return
@@ -239,13 +257,19 @@ final class EmulatorStore {
             updateStatus(.stopped, for: virtualDevice)
             guard let failure else { return }
             AppLogger.emulator.error("Guarded Android Emulator start failed: \(helperError?.code ?? "unknown", privacy: .public)")
-            if let details = helperError?.details, details.exited {
-                let cause = Self.launchFailureCause(details.log.map(Self.logTail) ?? "")
+            noteRefusal(failure, for: virtualDevice.name)
+            if helperError?.details.exited == true {
+                let cause = Self.launchFailureCause(log)
                 showFeedback(.failure(.launchFailed("\(virtualDevice.name) exited while it was starting.\n\n\(cause)")))
             } else {
                 showFeedback(.failure(.blocked(failure.localizedDescription)))
             }
         }
+    }
+
+    /// The emulator writes these once it has booted, or when it is closed normally.
+    private static func wasWorking(_ log: String) -> Bool {
+        log.contains("Boot completed") || log.contains("to shutdown gracefully")
     }
 
     private static func logTail(_ path: String) -> String {
@@ -335,7 +359,7 @@ final class EmulatorStore {
         deleteConfirmationVirtualDevice = virtualDevice
     }
 
-    func confirmDelete(_ virtualDevice: AndroidVirtualDevice, configuration: EmulatorHelperConfiguration) async {
+    func confirmDelete(_ virtualDevice: AndroidVirtualDevice) async {
         deleteConfirmationVirtualDevice = nil
         guard deletingNames.isEmpty,
               virtualDevices.first(where: { $0.id == virtualDevice.id })?.status == .stopped else {
@@ -351,13 +375,14 @@ final class EmulatorStore {
         }
         do {
             guard let sdk = resolvedSDK ?? locatedSDK else { throw EmulatorCreationError("Android SDK not found.") }
-            let service = EmulatorCreationService(invocation: try EmulatorHelperInvocation.resolve(configuration: configuration, sdk: sdk))
+            let service = EmulatorCreationService(client: try leases.client(sdk: sdk))
             _ = try await service.check(requiresCatalogs: false)
             // The helper rechecks live ADB state and refuses running/offline AVDs.
             AppLogger.emulator.info("Deleting stopped Android virtual device")
             try await service.delete(name: virtualDevice.name)
             virtualDevices.removeAll { $0.name == virtualDevice.name }
         } catch {
+            noteRefusal(error, for: virtualDevice.name)
             deletionError = error.localizedDescription
             AppLogger.emulator.error("Emulator deletion failed")
         }
@@ -394,6 +419,7 @@ final class EmulatorStore {
                         try await guarded.stop(serial: device.serial)
                         self?.showFeedback(.stopRequested(virtualDevice))
                     } catch {
+                        self?.noteRefusal(error, for: virtualDevice.name)
                         self?.stopFailed(virtualDevice, on: device, .blocked(error.localizedDescription))
                     }
                 }
@@ -428,8 +454,29 @@ final class EmulatorStore {
         showFeedback(.failure(failure))
     }
 
+    func canClearLease(_ name: String) -> Bool {
+        leaseStates[name]?.canClear == true || clearableNames.contains(name)
+    }
+
+    /// A refusal is newer than the last reading, and may name a leftover that a reading does not show.
+    private func noteRefusal(_ error: Error, for name: String) {
+        guard let error = error as? EmulatorCreationError, error.code != nil else { return }
+        if error.offersClear {
+            clearableNames.insert(name)
+        } else {
+            clearableNames.remove(name)
+        }
+        rereadLeaseStates()
+    }
+
+    private func rereadLeaseStates() {
+        leaseRecords = nil
+        leaseRetryDate = .distantPast
+        refreshLeaseStates()
+    }
+
     func requestClearLease(_ virtualDevice: AndroidVirtualDevice) {
-        guard leaseStates[virtualDevice.name]?.canClear == true else { return }
+        guard canClearLease(virtualDevice.name) else { return }
         clearLeaseConfirmationVirtualDevice = virtualDevice
     }
 
@@ -439,11 +486,12 @@ final class EmulatorStore {
         do {
             // The helper rechecks the record and refuses a live lease.
             try await leases.service(sdk: sdk)?.clearLeftovers(name: virtualDevice.name)
+            clearableNames.remove(virtualDevice.name)
             AppLogger.emulator.info("Cleared a leftover emulator lease")
         } catch {
             showFeedback(.failure(.blocked(error.localizedDescription)))
         }
-        refreshLeaseStates()
+        rereadLeaseStates()
     }
 
     func refreshLeaseStates() {
@@ -452,7 +500,7 @@ final class EmulatorStore {
         if resolved != leaseStates { leaseStates = resolved }
 
         let records = leases.recordsFingerprint()
-        guard records != leaseRecords, !isLoadingLeaseStates, let sdk = resolvedSDK ?? locatedSDK else { return }
+        guard records != leaseRecords, leaseRetryDate <= now, !isLoadingLeaseStates, let sdk = resolvedSDK ?? locatedSDK else { return }
         isLoadingLeaseStates = true
         Task { [weak self, leases] in
             let states: [String: EmulatorLeaseState]?
@@ -464,8 +512,12 @@ final class EmulatorStore {
             }
             guard let self else { return }
             isLoadingLeaseStates = false
+            guard let states else {
+                leaseRetryDate = Date().addingTimeInterval(leaseRetryDelay)
+                return
+            }
             leaseRecords = records
-            if let states, states != leaseStates { leaseStates = states }
+            if states != leaseStates { leaseStates = states }
         }
     }
 

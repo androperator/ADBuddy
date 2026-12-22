@@ -56,6 +56,9 @@ final class EmulatorLeaseTests: XCTestCase {
             store.registerCreatedVirtualDevice(name: "Pixel")
             store.start(store.virtualDevices[0], mode: mode)
             try await wait { helper.commands.last == ["start", "Pixel", "--mode", argument] }
+            // The emulator already ran, so the helper left it alone. That must not look like a wipe.
+            try await wait { store.feedback?.isSuccess == false }
+            XCTAssertTrue(store.feedback?.detail.contains(mode == .wipeData ? "its data was not wiped" : "not cold booted") == true)
             XCTAssertEqual(helper.emulatorPaths.last, "\(path)/emulator/emulator")
         }
     }
@@ -71,7 +74,7 @@ final class EmulatorLeaseTests: XCTestCase {
 
         XCTAssertEqual(store.virtualDevices.first?.status, .stopped)
         let detail = try XCTUnwrap(store.feedback?.detail)
-        XCTAssertTrue(detail.hasPrefix("Pixel is in use by “login tests” until"), detail)
+        XCTAssertTrue(detail.hasPrefix("Pixel is in use by “login tests” (agent) until"), detail)
         XCTAssertFalse(detail.contains("agent hint"))
         XCTAssertEqual(tools.launches, [])
     }
@@ -93,9 +96,95 @@ final class EmulatorLeaseTests: XCTestCase {
             let store = makeStore(helper, RecordingTools(), appearance: customized)
             store.registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
             try await wait { store.feedback?.isSuccess == false }
-            XCTAssertEqual(helper.commands.count, attempts, details)
-            if attempts == 2 { XCTAssertEqual(helper.emulatorPaths.last, "\(stock.rootPath)/emulator/emulator") }
+            XCTAssertEqual(helper.commands.filter { $0.first == "start" }.count, attempts, details)
+            if attempts == 2 { XCTAssertEqual(helper.emulatorPaths[1], "\(stock.rootPath)/emulator/emulator") }
         }
+    }
+
+    func testClosingACustomizedEmulatorDoesNotReopenIt() async throws {
+        let log = root.appendingPathComponent("start.log")
+        try "INFO | Wait for emulator (pid 1) 20 seconds to shutdown gracefully before kill".write(to: log, atomically: true, encoding: .utf8)
+        let helper = FakeHelper { _, _ in failed("EMULATOR_START_FAILED", #"{"exited":true,"log":"\#(log.path)"}"#) }
+        let store = makeStore(helper, RecordingTools(), appearance: customized)
+        store.registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
+        try await wait { store.feedback?.isSuccess == false }
+        XCTAssertEqual(helper.commands.filter { $0.first == "start" }.count, 1)
+        XCTAssertEqual(store.virtualDevices.first?.status, .stopped)
+    }
+
+    func testASlowBootStaysStartingForAWhile() async throws {
+        let helper = FakeHelper { _, _ in failed("EMULATOR_BOOT_TIMEOUT", #"{"avd":"Pixel"}"#) }
+        let store = makeStore(helper, RecordingTools())
+        store.slowStartAllowance = .milliseconds(200)
+        store.registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
+        try await wait { store.feedback?.isSuccess == false }
+        XCTAssertEqual(store.virtualDevices.first?.status, .starting)
+        try await wait { store.virtualDevices.first?.status == .stopped }
+    }
+
+    func testDeletionIsRefusedForALeasedEmulatorAndWithoutLeaseSupport() async throws {
+        let held = FakeHelper { arguments, _ in
+            arguments.first == "delete" ? failed("LEASE_HELD", #"{"avd":"Pixel","holder":{"purpose":"tests"}}"#) : ok(#"{"avds":[]}"#)
+        }
+        let store = makeStore(held, RecordingTools())
+        store.registerCreatedVirtualDevice(name: "Pixel")
+        await store.confirmDelete(store.virtualDevices[0])
+        XCTAssertTrue(store.deletionError?.hasPrefix("Pixel is in use by “tests”") == true, store.deletionError ?? "")
+        XCTAssertEqual(store.virtualDevices.map(\.name), ["Pixel"])
+
+        try XCTSkipUnless(EmulatorLeaseControl.isAppleSilicon, "Leases need Apple silicon")
+        let old = FakeHelper(capabilities: #"["dhu"]"#) { _, _ in ok("{}") }
+        let oldStore = makeStore(old, RecordingTools())
+        oldStore.registerCreatedVirtualDevice(name: "Pixel")
+        await oldStore.confirmDelete(oldStore.virtualDevices[0])
+        XCTAssertTrue(oldStore.deletionError?.contains("lacks required lease") == true, oldStore.deletionError ?? "")
+        XCTAssertEqual(old.commands, [])
+    }
+
+    func testARefusalOffersClearOnlyWhenTheHelperMayClearIt() async throws {
+        let stale = #"{"avd":"Pixel","holder":{"purpose":"tests","expiresAt":"2999-01-01T00:00:00.000Z","staleReason":"worktree gone"}}"#
+        let live = #"{"avd":"Pixel","holder":{"purpose":"tests","expiresAt":"2999-01-01T00:00:00.000Z","staleReason":null}}"#
+        for (code, details, offered) in [
+            ("LEASE_RESERVED", #"{"avd":"Pixel"}"#, true), ("LEASE_NOT_GONE", #"{"avd":"Pixel","recover":true}"#, true),
+            ("LEASE_HELD", stale, true), ("LEASE_HELD", live, false),
+            ("LEASE_CORRUPT_RECORD", #"{"file":"/records/x.json"}"#, false), ("LEASE_LOCK_TIMEOUT", "{}", false),
+        ] {
+            let helper = FakeHelper { arguments, _ in arguments.first == "start" ? failed(code, details) : ok(#"{"avds":[]}"#) }
+            let store = makeStore(helper, RecordingTools())
+            store.registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
+            try await wait { store.feedback?.isSuccess == false }
+            let detail = store.feedback?.detail ?? ""
+            XCTAssertEqual(store.canClearLease("Pixel"), offered, code)
+            XCTAssertEqual(detail.contains("Clear Leftover Lease"), offered, "\(code): \(detail)")
+            if code == "LEASE_CORRUPT_RECORD" { XCTAssertTrue(detail.contains("/records/x.json")) }
+        }
+    }
+
+    func testAFailedClearDoesNotSuggestClearingAgain() async throws {
+        for code in ["LEASE_HELD", "LEASE_RESERVED", "LEASE_NOT_GONE", "LEASE_CORRUPT_RECORD"] {
+            let helper = FakeHelper { arguments, _ in arguments.contains("recover") ? failed(code, #"{"recover":true}"#) : ok(#"{"avds":[]}"#) }
+            let store = makeStore(helper, RecordingTools())
+            await store.confirmClearLease(AndroidVirtualDevice(name: "Pixel"))
+            let detail = try XCTUnwrap(store.feedback?.detail)
+            XCTAssertFalse(detail.contains("Clear Leftover Lease"), "\(code): \(detail)")
+        }
+    }
+
+    func testAFailedReadingIsRetriedWithoutARecordChange() async throws {
+        let helper = FakeHelper { _, count in
+            count == 1 ? failed("ADB_QUERY_FAILED", "{}")
+                : ok(#"{"avds":[{"name":"Pixel","aliases":[],"state":"stopping","holder":{"purpose":"tests","staleReason":"stuck stopping"}},{"name":"Bad","aliases":[],"state":"corrupt","holder":null}]}"#)
+        }
+        let store = makeStore(helper, RecordingTools())
+        store.leaseRetryDelay = 0.3
+        store.refreshLeaseStates()
+        try await wait { helper.commands.count == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        store.refreshLeaseStates()
+        XCTAssertEqual(helper.commands.count, 1)
+        try await wait { store.refreshLeaseStates(); return !store.leaseStates.isEmpty }
+        XCTAssertEqual(store.leaseStates.mapValues(\.status), ["Pixel": .stale, "Bad": .damaged])
+        XCTAssertEqual(store.leaseStates["Bad"]?.canClear, false)
     }
 
     func testAnExitDuringStartupShowsTheEmulatorsOwnLog() async throws {
