@@ -79,6 +79,28 @@ final class EmulatorLeaseTests: XCTestCase {
         XCTAssertEqual(tools.launches, [])
     }
 
+    func testEveryFailedStartIsReportedToWhoeverAskedForIt() async throws {
+        // The menu bar opens the main window then, because only that shows the reason.
+        let refusals = [
+            ("LEASE_RESERVED", #"{"avd":"Pixel"}"#), ("LEASE_MAINTENANCE", "{}"), ("EMULATOR_START_FAILED", #"{"exited":true}"#),
+            ("EMULATOR_BOOT_TIMEOUT", #"{"serial":"emulator-5554","log":"/x.log"}"#), ("EMULATOR_BOOT_TIMEOUT", #"{"serial":"emulator-5554"}"#),
+        ]
+        var helpers: [FakeHelper?] = refusals.map { code, details in FakeHelper { _, _ in failed(code, details) } }
+        helpers.append(FakeHelper(capabilities: "[]") { _, _ in ok("{}") })
+        helpers.append(nil)
+        for (index, helper) in helpers.enumerated() {
+            let store = makeStore(helper, RecordingTools())
+            var failures = 0
+            store.registerCreatedVirtualDevice(name: "Pixel")
+            store.start(store.virtualDevices[0]) {
+                XCTAssertEqual(store.feedback?.isSuccess, false)
+                failures += 1
+            }
+            try await wait { failures > 0 }
+            XCTAssertEqual(failures, 1, "case \(index)")
+        }
+    }
+
     func testARefusedStopKeepsTheEmulatorRunning() async throws {
         let helper = FakeHelper { _, _ in failed("LEASE_HELD", #"{"avd":"Pixel"}"#) }
         let store = makeStore(helper, RecordingTools())

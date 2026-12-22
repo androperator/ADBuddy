@@ -2,7 +2,7 @@ import SwiftUI
 
 struct EmulatorMenuContent: View {
     @Environment(EmulatorStore.self) private var emulatorStore
-    let presentMainWindow: () -> Void
+    let presentMainWindow: @MainActor () -> Void
 
     var body: some View {
         switch emulatorStore.status {
@@ -16,11 +16,8 @@ struct EmulatorMenuContent: View {
                     let leaseState = emulatorStore.leaseStates[virtualDevice.name]
                     Button {
                         AppLogger.emulator.info("Android Emulator selected from launcher menu")
-                        emulatorStore.start(virtualDevice)
                         // Only the main window can say why an emulator did not start.
-                        if leaseState != nil || emulatorStore.feedback?.isSuccess == false {
-                            presentMainWindow()
-                        }
+                        emulatorStore.start(virtualDevice, onFailure: presentMainWindow)
                     } label: {
                         Text(verbatim: virtualDevice.name)
                         if let leaseState {

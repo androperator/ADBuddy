@@ -190,7 +190,11 @@ final class EmulatorStore {
         refreshVirtualDevices()
     }
 
-    func start(_ virtualDevice: AndroidVirtualDevice, mode: AndroidEmulatorStartMode = .quickBoot) {
+    /// `onFailure` runs when a start through the lease helper fails, usually some time after this returns.
+    func start(
+        _ virtualDevice: AndroidVirtualDevice, mode: AndroidEmulatorStartMode = .quickBoot,
+        onFailure: @escaping @MainActor () -> Void = {}
+    ) {
         guard !deletingNames.contains(virtualDevice.name),
               virtualDevices.first(where: { $0.id == virtualDevice.id })?.status == .stopped,
               let sdk = resolvedSDK ?? locatedSDK else {
@@ -202,12 +206,12 @@ final class EmulatorStore {
         do {
             if let guarded = try leases.service(sdk: sdk) {
                 showFeedback(.startRequested(virtualDevice, mode))
-                launch(virtualDevice, mode: mode, using: guarded, customized: privateSDK)
+                launch(virtualDevice, mode: mode, using: guarded, customized: privateSDK, onFailure: onFailure)
                 return
             }
         } catch {
             updateStatus(.stopped, for: virtualDevice)
-            showFeedback(.failure(.blocked(error.localizedDescription)))
+            showStartFailure(.blocked(error.localizedDescription), then: onFailure)
             return
         }
         launch(virtualDevice, mode: mode, sdk: privateSDK ?? sdk, fallback: privateSDK == nil ? nil : sdk)
@@ -217,7 +221,8 @@ final class EmulatorStore {
         _ virtualDevice: AndroidVirtualDevice,
         mode: AndroidEmulatorStartMode,
         using guarded: GuardedEmulatorService,
-        customized: AndroidSDK?
+        customized: AndroidSDK?,
+        onFailure: @escaping @MainActor () -> Void
     ) {
         let attempt = UUID()
         launchAttempts[virtualDevice.name] = attempt
@@ -236,11 +241,11 @@ final class EmulatorStore {
             let helperError = failure as? EmulatorCreationError
             if helperError?.kind == .alreadyRunning, let self {
                 // Worth saying even if ADB already lists it: the wipe or cold boot did not happen.
-                showFeedback(.failure(.blocked(helperError?.message ?? "")))
+                showStartFailure(.blocked(helperError?.message ?? ""), then: onFailure)
                 try? await Task.sleep(for: .seconds(15))
                 failure = nil
             } else if helperError?.code == "EMULATOR_BOOT_TIMEOUT", let self, launchAttempts[virtualDevice.name] == attempt {
-                showFeedback(.failure(.blocked(helperError?.message ?? "")))
+                showStartFailure(.blocked(helperError?.message ?? ""), then: onFailure)
                 try? await Task.sleep(for: slowStartAllowance)
                 failure = nil
             }
@@ -252,21 +257,21 @@ final class EmulatorStore {
             // Only an emulator that is known to have exited can be started again, and not one that was closed.
             if customized != nil, let details = helperError?.details, details.exited, !details.recover, !Self.wasWorking(log) {
                 AppLogger.emulator.notice("Customized emulator failed during startup. Retrying with the stock SDK.")
-                launch(virtualDevice, mode: mode, using: guarded, customized: nil)
+                launch(virtualDevice, mode: mode, using: guarded, customized: nil, onFailure: onFailure)
                 return
             }
             updateStatus(.stopped, for: virtualDevice)
             guard let failure else { return }
             AppLogger.emulator.error("Guarded Android Emulator start failed: \(helperError?.code ?? "unknown", privacy: .public)")
             guard let details = helperError?.details, details.exited else {
-                showFeedback(.failure(.blocked(explain(failure, for: virtualDevice.name))))
+                showStartFailure(.blocked(explain(failure, for: virtualDevice.name)), then: onFailure)
                 return
             }
             let exited = EmulatorCreationError("\(virtualDevice.name) exited while it was starting.", code: helperError?.code, details: details)
             // The helper keeps the record of a launch that ended this early, so the stock emulator cannot be tried yet.
             let advice = customized != nil && details.recover
                 ? " If this keeps happening, restore the emulator’s appearance in Settings → Emulators." : ""
-            showFeedback(.failure(.launchFailed("\(explain(exited, for: virtualDevice.name))\(advice)\n\n\(Self.launchFailureCause(log))")))
+            showStartFailure(.launchFailed("\(explain(exited, for: virtualDevice.name))\(advice)\n\n\(Self.launchFailureCause(log))"), then: onFailure)
         }
     }
 
@@ -628,6 +633,11 @@ final class EmulatorStore {
                 status = unavailableStatus
             }
         }
+    }
+
+    private func showStartFailure(_ failure: AndroidEmulatorFailure, then onFailure: @MainActor () -> Void) {
+        showFeedback(.failure(failure))
+        onFailure()
     }
 
     private func showFeedback(_ feedback: EmulatorFeedback) {
