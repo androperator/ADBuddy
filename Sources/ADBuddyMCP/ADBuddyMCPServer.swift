@@ -177,7 +177,7 @@ private extension ADBuddyMCPServer {
         ["name": "list_emulators", "description": "List installed Android Virtual Devices and their running state.", "inputSchema": emptyObjectSchema],
         [
             "name": "start_emulator",
-            "description": "Open an installed Android Emulator in its normal standalone macOS window. On Apple silicon with shared emulator leases in use, this waits until Android has finished starting, which can take several minutes, returns the serial, and refuses an emulator that another task holds.",
+            "description": "Open an installed Android Emulator in its normal standalone macOS window. On Apple silicon with shared emulator leases in use, this waits until Android has finished starting, which can take several minutes, returns the serial, adds a note if the emulator was already running, and refuses an emulator that another task holds.",
             "inputSchema": objectSchema(
                 properties: [
                     "name": stringSchema,

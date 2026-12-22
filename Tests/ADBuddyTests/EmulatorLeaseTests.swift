@@ -378,6 +378,8 @@ final class EmulatorLeaseTests: XCTestCase {
         let freeService = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, leases: control(free))
         let started = try JSONSerialization.jsonObject(with: await freeService.startEmulator(named: "Pixel", mode: .quickBoot)) as? [String: String]
         XCTAssertEqual(started?["serial"], "emulator-5554")
+        // Otherwise an agent could take it for its own and stop it when it finishes.
+        XCTAssertEqual(started?["note"]?.hasPrefix("It was already running, so this call did not start it."), true)
         do {
             _ = try await freeService.startEmulator(named: "Pixel", mode: .coldBoot)
             XCTFail("A cold boot that did not happen was reported as done")

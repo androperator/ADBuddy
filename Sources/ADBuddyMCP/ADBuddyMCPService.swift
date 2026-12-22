@@ -113,12 +113,11 @@ actor ADBuddyMCPService {
         if let guarded = try leases.service(sdk: sdk) {
             let started = try await guarded.start(name: name, mode: mode)
             AppLogger.emulator.info("MCP started an Android Emulator through the lease helper")
-            return try encodedPayload([
-                "name": name,
-                "mode": mode.mcpValue,
-                "serial": started.serial,
-                "state": "running",
-            ])
+            var payload = ["name": name, "mode": mode.mcpValue, "serial": started.serial, "state": "running"]
+            if !started.started {
+                payload["note"] = "It was already running, so this call did not start it. Someone may be using it: use or stop it only if you started it earlier, and otherwise use another emulator."
+            }
+            return try encodedPayload(payload)
         }
 
         if let runningDevice = await service.runningVirtualDevices(in: devices)[name] {
