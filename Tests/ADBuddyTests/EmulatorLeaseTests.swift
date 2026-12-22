@@ -378,15 +378,31 @@ final class EmulatorLeaseTests: XCTestCase {
         let freeService = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, leases: control(free))
         let started = try JSONSerialization.jsonObject(with: await freeService.startEmulator(named: "Pixel", mode: .quickBoot)) as? [String: String]
         XCTAssertEqual(started?["serial"], "emulator-5554")
+        do {
+            _ = try await freeService.startEmulator(named: "Pixel", mode: .coldBoot)
+            XCTFail("A cold boot that did not happen was reported as done")
+        } catch {
+            let error = error as? EmulatorCreationError
+            XCTAssertEqual(error?.code, "EMULATOR_ALREADY_RUNNING")
+            XCTAssertEqual(error?.agentMessage, "Pixel already runs as emulator-5554, so it was left as it is. Someone may be using it: use it only if you started it, and otherwise use another emulator.")
+        }
         XCTAssertEqual(tools.launches, [])
     }
 
     func testAgentsAreNeverToldToStopATaskOrRemoveItsRecord() {
         var details = EmulatorHelperErrorDetails(avd: "Pixel", recover: true, holder: .init(purpose: "tests", owner: nil, expiresAt: nil, isStale: true))
         details.file = "/records/x.json"
-        for code in ["LEASE_HELD", "LEASE_CORRUPT_RECORD", "LEASE_RESERVED", "LEASE_CONFLICTING_RECORDS", "LEASE_NOT_GONE"] {
-            let text = EmulatorCreationError("raw", code: code, details: details).agentMessage
-            XCTAssertFalse(text.contains("or stop it") || text.lowercased().contains("delete") || text.contains("Clear"), "\(code): \(text)")
+        for code in [
+            "LEASE_HELD", "LEASE_CORRUPT_RECORD", "LEASE_RESERVED", "LEASE_CONFLICTING_RECORDS", "LEASE_NOT_GONE", "LEASE_MAINTENANCE",
+            "LEASE_LOCK_TIMEOUT", "LEASE_ENDPOINT_MISMATCH", "LEASE_HELPER_UNAVAILABLE", "ADB_QUERY_FAILED", "EMULATOR_UNKNOWN_AVD",
+            "EMULATOR_ALREADY_RUNNING", "EMULATOR_BOOT_TIMEOUT", "EMULATOR_START_FAILED", "PHONE_ON_HOLD",
+        ] {
+            for stale in [true, false] {
+                details.holder = .init(purpose: "tests", owner: nil, expiresAt: nil, isStale: stale)
+                let text = EmulatorCreationError("raw", code: code, details: details).agentMessage
+                let advice = text.replacingOccurrences(of: "Do not stop it", with: "").lowercased()
+                XCTAssertFalse(["stop it", "close", "delete", "clear leftover", "window"].contains(where: advice.contains), "\(code): \(text)")
+            }
         }
         XCTAssertTrue(EmulatorCreationError("raw", code: "LEASE_CORRUPT_RECORD", details: details).agentMessage.contains("/records/x.json"))
     }

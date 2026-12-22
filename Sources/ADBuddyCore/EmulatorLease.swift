@@ -129,7 +129,7 @@ public enum EmulatorLeaseMessage {
             let output = details.stderr?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return "Creating or deleting \(details.name ?? "the emulator") did not finish cleanly, so its files may be incomplete.\(output.isEmpty ? "" : "\n\n\(output.suffix(800))")"
         case "LEASE_NOT_GONE":
-            return "ADBuddy could not confirm that \(details.avd ?? "the emulator") has stopped. Check its window, then try again."
+            return "ADBuddy could not confirm that \(details.avd ?? "the emulator") has stopped. \(audience == .agent ? "Leave it alone and use another emulator." : "Check its window, then try again.")"
         case "LEASE_ENDPOINT_MISMATCH":
             return "\(name) was started through another ADB server, so ADBuddy cannot check or change it."
         case "ADB_QUERY_FAILED":
@@ -138,13 +138,15 @@ public enum EmulatorLeaseMessage {
         case "LEASE_HELPER_UNAVAILABLE":
             return "The emulator helper could not run, so ADBuddy cannot tell whether another task is using this device. Reinstall ADBuddy, or clear the helper override in Settings → Emulators."
         case "EMULATOR_UNKNOWN_AVD":
-            return "This emulator is not one of this Mac’s virtual devices. Close it from its own window."
+            return "This emulator is not one of this Mac’s virtual devices. \(audience == .agent ? "Leave it alone and use another device." : "Close it from its own window.")"
+        case "EMULATOR_ALREADY_RUNNING" where audience == .agent:
+            return "\(name) already runs\(details.serial.map { " as \($0)" } ?? ""), so it was left as it is. Someone may be using it: use it only if you started it, and otherwise use another emulator."
         case "PHONE_ON_HOLD":
             return "This phone is on hold for its owner."
         case "EMULATOR_BOOT_TIMEOUT":
-            return "\(name) is taking a long time to start. Check its window; it appears as running when it is ready."
+            return "\(name) is taking a long time to start. \(audience == .agent ? "It may still finish: check list_emulators in a minute." : "Check its window; it appears as running when it is ready.")"
         case "EMULATOR_START_FAILED" where details.recover:
-            return "\(name) did not finish starting, and may still be running. Check its window."
+            return "\(name) did not finish starting, and may still be running.\(audience == .agent ? " Use another emulator." : " Check its window.")"
         default:
             return nil
         }
@@ -270,11 +272,13 @@ public struct GuardedEmulatorService: Sendable {
         }
         let result: Started = try await client.call(["start", name, "--mode", argument])
         guard result.started || mode == .quickBoot else {
+            var details = EmulatorHelperErrorDetails(avd: name)
+            details.serial = result.serial
             throw EmulatorCreationError(
                 mode == .wipeData
                     ? "\(name) was already running, so its data was not wiped. Stop it, then try again."
                     : "\(name) was already running, so it was not cold booted. Stop it, then try again.",
-                kind: .alreadyRunning
+                kind: .alreadyRunning, code: "EMULATOR_ALREADY_RUNNING", details: details
             )
         }
         return result
