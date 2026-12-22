@@ -93,6 +93,7 @@ DeviceStore discovery by serial -> LogcatWindowView -> LogcatStore
 DeviceStore emulator entries -> EmulatorStore -> AndroidEmulatorService
 EmulatorStore -> AndroidEmulatorService -> Emulator executable -> standalone Emulator window
 EmulatorStore -> AndroidEmulatorService -> adb emulator-console commands
+DroidSimStore -> DroidSimService -> android-cli apksim -> app window and ADB endpoint
 DeviceStore -> AndroidDeepLinkService -> adb activity manager ACTION_VIEW intent
 DeviceStore -> AndroidDeviceSettingsService -> adb system settings and properties
 DeviceStore devices -> APKInstallationStore -> APKInstallationService -> adb install
@@ -236,13 +237,46 @@ console failure or offline state, until that serial disconnects. The model conta
 - a stable serial identifier;
 - an optional human-friendly name;
 - typed connection state;
-- device kind: physical device or emulator;
+- device kind: physical device, emulator, or DroidSim unit;
+- the DroidSim instance, when a unit reports one;
 - optional transport metadata useful for troubleshooting.
 
 The parser must retain non-usable entries so the UI can explain why an action is
 not available. The app refreshes automatically once per second.
 Polling must be visually silent when the discovered device state is unchanged,
 so open menu hierarchies and the main-window device presentation remain stable.
+
+## DroidSim units
+
+DroidSim runs one Android app as one macOS process with one window.
+`DroidSimLocator` offers it only on Apple silicon with an executable
+`~/.android/bin/android-cli` and an installed `apksim` pack under
+`~/.android/cli/packs`. The pack check avoids triggering a download.
+
+`DroidSimService` runs `android-cli apksim -- …` with `ANDROID_CLI_APKSIM=1`.
+Opening an app starts two processes: the app window, and `adbd --instance NAME`,
+which registers the unit with the ADB server. Instances are named
+`adbuddy-<package>-<profile>`, so each pair keeps its own data and does not touch
+instances created elsewhere. DroidSim does not stop a second engine from using a
+live instance, so the service checks `ctl NAME ping` before opening.
+
+Units appear as `emulator-<port>` serials. `ADBDeviceParser` recognizes them by
+`device:droidsim` in `adb devices -l`, and `ADBClient` reads
+`ro.droidsim.instance` instead of calling the emulator console, which DroidSim
+does not have. `AndroidDevice.supportsSystemActions` is false for units and
+gates every control that relies on Android system services: on units, `monkey` and
+`service` are missing, theme changes are ignored, `pm clear` and `uninstall`
+hang while the app runs, and `am start` reopens the app with a phone profile.
+`wm size` always reports a phone, so units have no screen information.
+`ScreenshotService` uses DroidSim's `screenshot` command because `screencap` is
+also missing.
+
+Stopping runs `ctl NAME quit`, then sends SIGTERM to that instance's `adbd`
+process, found through `/bin/ps`; quitting the app alone leaves the unit listed.
+The same lookup cleans up after a closed window, and works for units opened
+before ADBuddy was relaunched. `DroidSimStore` owns the launcher sheet, open
+instances, and feedback. If a window closes while ADBuddy is not running, its
+unit stays listed until it is stopped.
 
 ## Screenshots
 

@@ -59,6 +59,20 @@ action begins. It can start, kill, restart, clear app data, or clear data and
 restart that app. Uninstall shows a confirmation with the resolved package name
 before removing it.
 
+## Open an app in DroidSim
+
+DroidSim opens a single Android app in its own Mac window, without a home screen
+or system interface. The option appears on Apple silicon Macs where DroidSim is
+already set up through `~/.android/bin/android-cli`; ADBuddy does not install it.
+
+Choose **Open App in DroidSim** from the toolbar or menu bar, choose or drop an
+APK, and select a device profile. The app appears under **Connected Android
+Devices**, where you can take a screenshot or stop it. Closing its window also
+stops it. App data is kept for the next time you open the same app and profile.
+
+Recording, Logcat, mirroring, device settings, links, and app actions are not
+available for DroidSim apps.
+
 ## Create and manage emulators
 
 Choose **Create Android Emulator** in the main toolbar. Select a device type,

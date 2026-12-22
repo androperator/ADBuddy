@@ -21,8 +21,8 @@ current product contract; they are not an outstanding implementation plan.
 - Allow the menu bar utility to open and activate the main window.
 - Locate a usable Android SDK and ADB executable.
 - Refresh connected devices automatically once per second.
-- Represent device serial, display name, connection state, and physical or
-  emulator kind as typed data.
+- Represent device serial, display name, connection state, and physical,
+  emulator, or DroidSim kind as typed data.
 - Display each available device's Android version and API level as
   `Android {version} / API {apiLevel}`. Read connected-device values from
   the device and stopped AVD values from their configured system images.
@@ -214,6 +214,22 @@ current product contract; they are not an outstanding implementation plan.
   macOS window and Dock presence.
 - Stop a running AVD through `adb -s <serial> emu kill`.
 
+### DroidSim apps
+
+- Offer **Open App in DroidSim** from the main toolbar and menu bar when
+  DroidSim is already set up on an Apple silicon Mac. Hide it otherwise. Do not
+  download or bundle DroidSim.
+- Choose or drop one APK, select a device profile (including the user's own),
+  and open the app in its own macOS window.
+- List each unit once under **Connected Android Devices** with its instance
+  name, serial, and Android version. Offer only screenshot, stop, and copy
+  device ID there; the remaining device controls do not work in DroidSim.
+- Stop a unit through DroidSim's own command, then end its ADB connection. A
+  unit whose instance cannot be identified has no stop action.
+- Keep app data between openings of the same app and profile. Refuse to open a
+  second window for that pair.
+- Quitting ADBuddy leaves open units running, as it does emulators.
+
 ### Foreground app actions
 
 - Offer a compact **Foreground App Actions** menu for every usable device from
@@ -344,6 +360,14 @@ Check SDK discovery when launching outside an interactive shell as well.
   Headless or unidentified hosts must not offer a window-reveal action.
   Check device-ID copying and AVD-folder reveal from contextual menus.
 
+### DroidSim
+
+- Open an APK with a phone and a tablet profile. Confirm two windows and two
+  listed units, a screenshot of each at its own size, and that stopping one
+  closes only its window and row.
+- Close a unit's window directly and confirm its row disappears. Open a file
+  that is not a valid APK and confirm the reason is shown.
+
 ### Device mirroring
 
 - Open a mirror from the device row, contextual menu, and menu bar. Confirm
@@ -394,6 +418,8 @@ scope changes, without placeholder interfaces:
 - saved Logcat filter presets, log export, advanced field or regex filters,
   device-buffer mutation, and multiple Logcat tabs per window;
 - split APKs, `.apks` archives, and Android App Bundles;
+- DroidSim screen recording, Logcat, APK installation into an open unit, and
+  MCP tools;
 - in-app automatic updates.
 
 Keep the source structure focused on implemented behavior rather than
