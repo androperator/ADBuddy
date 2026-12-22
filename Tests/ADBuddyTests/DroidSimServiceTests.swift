@@ -31,7 +31,7 @@ final class DroidSimServiceTests: XCTestCase {
         XCTAssertEqual(result, .success)
         XCTAssertEqual(launcher.launches.map(\.arguments), [
             ["apksim", "--", "/tmp/My App.apk", "--profile", "tablet", "--instance", instance, "--window"],
-            ["apksim", "--", "adbd", "--instance", instance],
+            ["apksim", "--", "adbd", "--instance", instance, "--port", "5585"],
         ])
         XCTAssertEqual(Set(launcher.launches.map(\.executablePath)), [cli])
         XCTAssertTrue(launcher.launches.allSatisfy { $0.environment?["ANDROID_CLI_APKSIM"] == "1" })
@@ -58,6 +58,13 @@ final class DroidSimServiceTests: XCTestCase {
             DroidSimService.appFailure(exitStatus: 9, standardError: ""),
             .openFailed("DroidSim exited with status 9.")
         )
+    }
+
+    func testUnitsTakePortsFromTheEndEmulatorsUseLast() {
+        XCTAssertEqual(DroidSimPort.firstAvailable(excluding: nil, isFree: { _ in true }), 5585)
+        XCTAssertEqual(DroidSimPort.firstAvailable(excluding: 5585, isFree: { _ in true }), 5583)
+        XCTAssertEqual(DroidSimPort.firstAvailable(excluding: nil, isFree: { $0 != 5584 }), 5583)
+        XCTAssertNil(DroidSimPort.firstAvailable(excluding: nil, isFree: { _ in false }))
     }
 
     // MARK: Stopping
@@ -298,6 +305,7 @@ final class DroidSimServiceTests: XCTestCase {
             commandLinePath: cli,
             processRunner: runner,
             applicationLauncher: launcher,
+            nextPort: { 5585 },
             terminate: { terminated.append($0) }
         )
     }

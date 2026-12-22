@@ -50,12 +50,14 @@ public struct DroidSimService: Sendable {
     private let commandLinePath: String
     private let processRunner: any ProcessRunning
     private let applicationLauncher: any ApplicationProcessLaunching
+    private let nextPort: @Sendable () -> Int?
     private let terminate: @Sendable (Int32) -> Bool
 
     public init(
         commandLinePath: String,
         processRunner: any ProcessRunning = EnvironmentProcessRunner(adding: DroidSimService.environment),
         applicationLauncher: any ApplicationProcessLaunching = ApplicationProcessLauncher(),
+        nextPort: @escaping @Sendable () -> Int? = { DroidSimPort.next() },
         terminate: @escaping @Sendable (Int32) -> Bool = {
             // A process that already exited needs no stopping.
             kill($0, SIGTERM) == 0 || errno == ESRCH
@@ -64,6 +66,7 @@ public struct DroidSimService: Sendable {
         self.commandLinePath = commandLinePath
         self.processRunner = processRunner
         self.applicationLauncher = applicationLauncher
+        self.nextPort = nextPort
         self.terminate = terminate
     }
 
@@ -128,7 +131,9 @@ public struct DroidSimService: Sendable {
         }
 
         do {
-            try launch(["adbd", "--instance", instance]) { status, output in
+            // Without a port, DroidSim takes the first free one, where emulators start.
+            let port = nextPort().map { ["--port", String($0)] } ?? []
+            try launch(["adbd", "--instance", instance] + port) { status, output in
                 guard status != 0 else { return }
                 onEndpointFailure(.notListed(
                     Self.message(in: output) ?? "Its ADB connection exited with status \(status)."

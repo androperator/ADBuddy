@@ -260,7 +260,8 @@ which registers the unit with the ADB server. Instances are named
 instances created elsewhere. DroidSim does not stop a second engine from using a
 live instance, so the service checks `ctl NAME ping` before opening.
 
-Units appear as `emulator-<port>` serials. `ADBDeviceParser` recognizes them by
+Units appear as `emulator-<port>` serials. `DroidSimPort` assigns ports from
+5585 down, because Android Emulators and scripts use the range from 5554 up. `ADBDeviceParser` recognizes them by
 `device:droidsim` in `adb devices -l`, and `ADBClient` reads
 `ro.droidsim.instance` instead of calling the emulator console, which DroidSim
 does not have. `AndroidDevice.supportsSystemActions` is false for units and
