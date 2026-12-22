@@ -68,9 +68,9 @@ already set up through `~/.android/bin/android-cli`; ADBuddy does not install it
 Choose **Install APK** as you would for any device, select **DroidSim** in the
 install sheet, and pick a device profile. You can select connected devices at the
 same time. The app always opens straight away in DroidSim and appears under
-**Connected Android Devices** while it runs, where you can take a screenshot or
-stop it. Closing its window also stops it. App data is kept for the next time you
-open the same app and profile.
+**Connected Android Devices** while it runs, where you can see its screen size and
+Android version, take a screenshot, or stop it. Closing its window also stops it.
+App data is kept for the next time you open the same app and profile.
 
 Recording, Logcat, mirroring, device settings, links, and app actions are not
 available for DroidSim apps.

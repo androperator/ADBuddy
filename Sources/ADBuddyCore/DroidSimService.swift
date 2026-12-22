@@ -178,6 +178,17 @@ public struct DroidSimService: Sendable {
         return processIdentifiers.map(terminate).allSatisfy { $0 }
     }
 
+    /// The app's live display. ADB reports a phone for every profile.
+    func screen(of instance: String) async -> AndroidDeviceScreen? {
+        let result = await run(["ctl", instance, "display"])
+        guard result.succeeded,
+              let display = try? JSONDecoder().decode(DroidSimDisplay.self, from: result.standardOutput),
+              let size = AndroidDisplaySize(width: display.width, height: display.height) else {
+            return nil
+        }
+        return AndroidDeviceScreen(physicalPixelSize: size, logicalDensityDPI: display.densityDpi)
+    }
+
     func captureScreenshot(of instance: String) async -> ProcessResult {
         await run(["screenshot", "--instance", instance, "-"])
     }
@@ -231,6 +242,12 @@ public struct DroidSimService: Sendable {
         }
         return "DroidSim exited with status \(result.exitStatus ?? -1)."
     }
+}
+
+private struct DroidSimDisplay: Decodable {
+    let width: Int
+    let height: Int
+    let densityDpi: Int
 }
 
 enum DroidSimInstanceName {

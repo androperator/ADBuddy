@@ -180,13 +180,13 @@ private struct ConnectedDeviceRow: View {
                 revealEmulatorHostWindow()
             }
 
-            if device.kind != .droidSim {
-                if let deviceDetails {
-                    DeviceInformationButton(deviceDetails: deviceDetails) {
-                        deviceStore.loadDeviceDetails(for: device, refresh: true)
-                    }
+            if let deviceDetails {
+                DeviceInformationButton(deviceDetails: deviceDetails) {
+                    deviceStore.loadDeviceDetails(for: device, refresh: true)
                 }
+            }
 
+            if device.kind != .droidSim {
                 Button {
                     deviceStore.performDeviceSetting(.toggleDarkTheme, for: device)
                 } label: {
@@ -588,6 +588,12 @@ private struct DeviceInformationPopover: View {
                 .font(.headline)
 
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                GridRow {
+                    Text("Android")
+                        .foregroundStyle(.secondary)
+                    Text("\(deviceDetails.androidVersion) (API \(deviceDetails.apiLevel))")
+                }
+
                 if let language = deviceDetails.languageDisplayText {
                     GridRow {
                         Text("Language")

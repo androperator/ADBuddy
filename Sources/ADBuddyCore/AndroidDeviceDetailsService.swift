@@ -76,10 +76,12 @@ public struct AndroidDeviceScreen: Equatable, Sendable {
 public struct AndroidDeviceDetailsService: Sendable {
     private let adbPath: String
     private let processRunner: any ProcessRunning
+    private let droidSim: DroidSimService?
 
-    public init(adbPath: String, processRunner: any ProcessRunning) {
+    public init(adbPath: String, processRunner: any ProcessRunning, droidSim: DroidSimService? = nil) {
         self.adbPath = adbPath
         self.processRunner = processRunner
+        self.droidSim = droidSim
     }
 
     public func details(
@@ -101,8 +103,15 @@ public struct AndroidDeviceDetailsService: Sendable {
             return nil
         }
 
-        // DroidSim's ADB endpoint reports phone dimensions for every profile.
-        let includesExtendedDetails = includesExtendedDetails && device.kind != .droidSim
+        if device.kind == .droidSim {
+            // DroidSim's ADB endpoint reports a generic phone's screen and language.
+            var screen: AndroidDeviceScreen?
+            if includesExtendedDetails, let droidSim, let instance = device.droidSimInstance {
+                screen = await droidSim.screen(of: instance)
+            }
+            return AndroidDeviceDetails(androidVersion: androidVersion, apiLevel: apiLevel, screen: screen)
+        }
+
         return AndroidDeviceDetails(
             androidVersion: androidVersion,
             apiLevel: apiLevel,

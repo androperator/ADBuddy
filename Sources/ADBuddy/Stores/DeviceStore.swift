@@ -125,6 +125,13 @@ final class DeviceStore {
         deviceDetailsBySerial[device.serial]
     }
 
+    private func droidSimService(for device: AndroidDevice) -> DroidSimService? {
+        guard device.kind == .droidSim else {
+            return nil
+        }
+        return droidSimLocator.commandLinePath().map { DroidSimService(commandLinePath: $0) }
+    }
+
     func loadDeviceDetails(for device: AndroidDevice, refresh: Bool = false) {
         guard device.isUsable,
               let resolvedSDK,
@@ -135,7 +142,8 @@ final class DeviceStore {
 
         let service = AndroidDeviceDetailsService(
             adbPath: resolvedSDK.adbPath,
-            processRunner: processRunner
+            processRunner: processRunner,
+            droidSim: droidSimService(for: device)
         )
         Task { [weak self] in
             let deviceDetails = await service.details(for: device, includesExtendedDetails: true)
@@ -175,9 +183,7 @@ final class DeviceStore {
             adbPath: resolvedSDK.adbPath,
             sdkRootPath: resolvedSDK.rootPath,
             processRunner: processRunner,
-            droidSim: device.kind == .droidSim
-                ? droidSimLocator.commandLinePath().map { DroidSimService(commandLinePath: $0) }
-                : nil
+            droidSim: droidSimService(for: device)
         )
         let emulatorService = AndroidEmulatorService(
             sdk: resolvedSDK,

@@ -267,7 +267,8 @@ does not have. `AndroidDevice.supportsSystemActions` is false for units and
 gates every control that relies on Android system services: on units, `monkey` and
 `service` are missing, theme changes are ignored, `pm clear` and `uninstall`
 hang while the app runs, and `am start` reopens the app with a phone profile.
-`wm size` always reports a phone, so units have no screen information.
+ADB reports a generic phone's screen and language for every profile, so device
+details read the live screen from `ctl NAME display` and omit the language.
 `ScreenshotService` uses DroidSim's `screenshot` command because `screencap` is
 also missing.
 

@@ -222,8 +222,9 @@ current product contract; they are not an outstanding implementation plan.
 - Let users select a device profile (including their own), and open the app in
   its own macOS window. Select DroidSim by default only when no device is usable.
 - List each unit once under **Connected Android Devices** with its instance
-  name, serial, and Android version. Offer only screenshot, stop, and copy
-  device ID there; the remaining device controls do not work in DroidSim.
+  name, serial, and Android version. Offer only device information,
+  screenshot, stop, and copy device ID there; the remaining device controls do
+  not work in DroidSim.
 - Stop a unit through DroidSim's own command, then end its ADB connection. A
   unit whose instance cannot be identified has no stop action.
 - Keep app data between openings of the same app and profile. Refuse to open a
