@@ -8,6 +8,7 @@ struct MenuBarContentView: View {
     @Environment(DeviceStore.self) private var deviceStore
     @Environment(AppPreferences.self) private var preferences
     @Environment(APKInstallationStore.self) private var apkInstallationStore
+    @Environment(DroidSimStore.self) private var droidSimStore
 
     var body: some View {
         @Bindable var preferences = preferences
@@ -31,7 +32,7 @@ struct MenuBarContentView: View {
                 presentMainWindow()
                 deviceStore.presentDeepLinkLauncher()
             }
-            .disabled(!deviceStore.devices.contains(where: \.isUsable))
+            .disabled(!deviceStore.devices.contains(where: \.supportsSystemActions))
         }
 
         Button("Install APK…") {
@@ -41,7 +42,15 @@ struct MenuBarContentView: View {
             }
             apkInstallationStore.presentInstaller(for: fileURL)
         }
-        .disabled(!deviceStore.devices.contains(where: \.isUsable))
+        .disabled(!deviceStore.devices.contains(where: \.supportsSystemActions))
+
+        if droidSimStore.isAvailable {
+            Button("Open App in DroidSim…") {
+                AppLogger.menuBar.info("Open App in DroidSim selected from menu bar")
+                presentMainWindow()
+                droidSimStore.presentLauncher()
+            }
+        }
 
         Divider()
 
@@ -93,66 +102,14 @@ struct MenuBarContentView: View {
                         }
                         .disabled(deviceStore.isCapturingScreenshot(for: device))
 
-                        if deviceStore.canStopScreenRecording(for: device) {
-                            Button("Stop Recording") {
-                                deviceStore.stopScreenRecording(for: device)
+                        if device.kind == .droidSim {
+                            Button("Stop DroidSim App") {
+                                Task { await droidSimStore.stop(device) }
                             }
-                        } else if !deviceStore.isPreparingScreenRecording(for: device),
-                                  !deviceStore.isStoppingScreenRecording(for: device) {
-                            Button("Record Screen…") {
-                                AppLogger.menuBar.info("Screen recording selected from menu bar")
-                                presentMainWindow()
-                                deviceStore.presentScreenRecordingOptions(for: device)
-                            }
-                            .disabled(!deviceStore.canStartScreenRecording(for: device))
+                            .disabled(!droidSimStore.canStop(device))
+                        } else {
+                            systemActions(for: device)
                         }
-
-                        Button("Open Logcat") {
-                            AppLogger.menuBar.info("Logcat selected from menu bar")
-                            prepareForWindowPresentation()
-                            openWindow(value: LogcatWindowID(serial: device.serial))
-                        }
-
-                        Menu("Foreground App") {
-                            Button("Start App") {
-                                deviceStore.performAppAction(.start, for: device)
-                            }
-                            Button("Kill App") {
-                                deviceStore.performAppAction(.forceStop, for: device)
-                            }
-                            Button("Restart App") {
-                                deviceStore.performAppAction(.restart, for: device)
-                            }
-
-                            Divider()
-
-                            Button("Clear App Data") {
-                                deviceStore.performAppAction(.clearData, for: device)
-                            }
-                            Button("Clear App Data and Restart") {
-                                deviceStore.performAppAction(.clearDataAndRestart, for: device)
-                            }
-
-                            Divider()
-
-                            Button("Uninstall App…", role: .destructive) {
-                                presentMainWindow()
-                                deviceStore.requestUninstallForegroundApp(for: device)
-                            }
-                        }
-                        .disabled(deviceStore.isPerformingAppAction(for: device))
-
-                        Button("Toggle Dark Theme") {
-                            deviceStore.performDeviceSetting(.toggleDarkTheme, for: device)
-                        }
-                        .disabled(deviceStore.isPerformingDeviceSetting(for: device))
-
-                        Menu("Device Settings") {
-                            DeviceSettingsMenuContent { action in
-                                deviceStore.performDeviceSetting(action, for: device)
-                            }
-                        }
-                        .disabled(deviceStore.isPerformingDeviceSetting(for: device))
                     } else {
                         Text(device.connectionState.displayName)
                     }
@@ -161,6 +118,70 @@ struct MenuBarContentView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func systemActions(for device: AndroidDevice) -> some View {
+        if deviceStore.canStopScreenRecording(for: device) {
+            Button("Stop Recording") {
+                deviceStore.stopScreenRecording(for: device)
+            }
+        } else if !deviceStore.isPreparingScreenRecording(for: device),
+                  !deviceStore.isStoppingScreenRecording(for: device) {
+            Button("Record Screen…") {
+                AppLogger.menuBar.info("Screen recording selected from menu bar")
+                presentMainWindow()
+                deviceStore.presentScreenRecordingOptions(for: device)
+            }
+            .disabled(!deviceStore.canStartScreenRecording(for: device))
+        }
+
+        Button("Open Logcat") {
+            AppLogger.menuBar.info("Logcat selected from menu bar")
+            prepareForWindowPresentation()
+            openWindow(value: LogcatWindowID(serial: device.serial))
+        }
+
+        Menu("Foreground App") {
+            Button("Start App") {
+                deviceStore.performAppAction(.start, for: device)
+            }
+            Button("Kill App") {
+                deviceStore.performAppAction(.forceStop, for: device)
+            }
+            Button("Restart App") {
+                deviceStore.performAppAction(.restart, for: device)
+            }
+
+            Divider()
+
+            Button("Clear App Data") {
+                deviceStore.performAppAction(.clearData, for: device)
+            }
+            Button("Clear App Data and Restart") {
+                deviceStore.performAppAction(.clearDataAndRestart, for: device)
+            }
+
+            Divider()
+
+            Button("Uninstall App…", role: .destructive) {
+                presentMainWindow()
+                deviceStore.requestUninstallForegroundApp(for: device)
+            }
+        }
+        .disabled(deviceStore.isPerformingAppAction(for: device))
+
+        Button("Toggle Dark Theme") {
+            deviceStore.performDeviceSetting(.toggleDarkTheme, for: device)
+        }
+        .disabled(deviceStore.isPerformingDeviceSetting(for: device))
+
+        Menu("Device Settings") {
+            DeviceSettingsMenuContent { action in
+                deviceStore.performDeviceSetting(action, for: device)
+            }
+        }
+        .disabled(deviceStore.isPerformingDeviceSetting(for: device))
     }
 
     private func presentMainWindow() {

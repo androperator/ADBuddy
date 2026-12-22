@@ -3,10 +3,12 @@ import UniformTypeIdentifiers
 
 @MainActor
 enum APKFilePicker {
-    static func chooseAPK() -> URL? {
+    static func chooseAPK(
+        message: String = "Choose one .apk file to install on a connected Android device."
+    ) -> URL? {
         let panel = NSOpenPanel()
         panel.title = "Choose Android APK"
-        panel.message = "Choose one .apk file to install on a connected Android device."
+        panel.message = message
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false

@@ -10,6 +10,7 @@ struct ADBuddyApp: App {
     @State private var emulatorStore: EmulatorStore
     @State private var preferences: AppPreferences
     @State private var apkInstallationStore: APKInstallationStore
+    @State private var droidSimStore = DroidSimStore()
 
     init() {
         UserDefaults.standard.set(false, forKey: "NSFullScreenMenuItemEverywhere")
@@ -37,6 +38,7 @@ struct ADBuddyApp: App {
                 .environment(emulatorStore)
                 .environment(preferences)
                 .environment(apkInstallationStore)
+                .environment(droidSimStore)
                 .overlay(alignment: .topLeading) {
                     MainWindowSizer(targetContentSize: mainWindowContentSize)
                         .frame(width: 0, height: 0)
@@ -110,6 +112,7 @@ struct ADBuddyApp: App {
                 .environment(emulatorStore)
                 .environment(preferences)
                 .environment(apkInstallationStore)
+                .environment(droidSimStore)
         } label: {
             if deviceStore.hasActiveScreenRecording {
                 Image(systemName: "stop.fill")
