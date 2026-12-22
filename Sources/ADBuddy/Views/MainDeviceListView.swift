@@ -173,6 +173,13 @@ private struct ConnectedDeviceRow: View {
                         diskUsageBytes: diskUsageBytes
                     )
                     deviceDetail
+                    if let leaseState {
+                        Text(verbatim: leaseState.label())
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .help(Text(verbatim: leaseState.label()))
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -301,14 +308,6 @@ private struct ConnectedDeviceRow: View {
 
                 Text(emulatorWindowPresentation.detail)
                     .foregroundStyle(.secondary)
-            }
-
-            if let leaseState {
-                Text(verbatim: "· \(leaseState.label())")
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(Text(verbatim: leaseState.label()))
             }
         }
         .font(.caption)

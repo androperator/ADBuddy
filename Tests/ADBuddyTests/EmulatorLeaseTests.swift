@@ -323,6 +323,14 @@ final class EmulatorLeaseTests: XCTestCase {
         XCTAssertEqual(state.resolved(at: Date(timeIntervalSince1970: 100)).status, .stale)
     }
 
+    func testRowLabelsPutTheTimeBeforeTheTask() {
+        let now = Date()
+        let holder = EmulatorLeaseHolder(purpose: "tests", owner: "agent", expiresAt: now.addingTimeInterval(1))
+        let time = holder.expiry(now: now)!
+        XCTAssertEqual(EmulatorLeaseState(status: .leased, holder: holder).label(now: now), "In use until \(time) by “tests” (agent)")
+        XCTAssertEqual(EmulatorLeaseState(status: .stale, holder: holder).label(now: now), "Left leased by “tests” (agent)")
+    }
+
     func testHolderTextFromOtherProgramsIsOneShortPlainLine() {
         let holder = EmulatorLeaseHolder(purpose: "a\n\u{202E}b\t c" + String(repeating: "x", count: 200), owner: " \n", expiresAt: nil)
         XCTAssertEqual(holder.purpose?.hasPrefix("a b c"), true)

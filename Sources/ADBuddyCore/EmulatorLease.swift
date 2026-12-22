@@ -46,14 +46,20 @@ public struct EmulatorLeaseHolder: Decodable, Equatable, Sendable {
             ?? (try? Date(text, strategy: .iso8601))
     }
 
-    public func description(now: Date = Date()) -> String {
-        let task = switch (purpose, owner) {
+    var task: String {
+        switch (purpose, owner) {
         case let (purpose?, owner?): "“\(purpose)” (\(owner))"
         case let (purpose?, nil): "“\(purpose)”"
         case let (nil, owner): owner ?? "another task"
         }
-        guard let expiresAt else { return task }
-        let time = expiresAt.formatted(date: Calendar.current.isDate(expiresAt, inSameDayAs: now) ? .omitted : .abbreviated, time: .shortened)
+    }
+
+    func expiry(now: Date) -> String? {
+        expiresAt?.formatted(date: Calendar.current.isDate(expiresAt ?? now, inSameDayAs: now) ? .omitted : .abbreviated, time: .shortened)
+    }
+
+    public func description(now: Date = Date()) -> String {
+        guard let expiresAt, let time = expiry(now: now) else { return task }
         return expiresAt > now ? "\(task) until \(time)" : "\(task), expired \(time)"
     }
 }
@@ -75,10 +81,12 @@ public struct EmulatorLeaseState: Equatable, Sendable {
         return EmulatorLeaseState(status: .stale, holder: holder)
     }
 
+    /// The time comes first, so that a long task name cannot push it out of a narrow row.
     public func label(now: Date = Date()) -> String {
-        switch status {
-        case .leased: "In use by \(holder?.description(now: now) ?? "another task")"
-        case .stale: "Left leased by \(holder?.description(now: now) ?? "another task")"
+        let task = holder?.task ?? "another task"
+        return switch status {
+        case .leased: "In use\(holder?.expiry(now: now).map { " until \($0)" } ?? "") by \(task)"
+        case .stale: "Left leased by \(task)"
         case .leftover: "Blocked by an unfinished start or change"
         case .damaged: "Blocked by a damaged lease record"
         }
