@@ -17,7 +17,7 @@ and Finder integration.
 The app has separate, explicit scene roots:
 
 ```text
-WindowGroup(id: "main")
+Window(id: "main")
   Compact Connected Android Devices and available Android Emulators sections,
   or an explanatory unavailable state
 
@@ -44,9 +44,9 @@ utility surface, not a document workspace.
 The main window does not offer a full-screen control.
 Its window frame cannot be resized narrower than its initial or restored width,
 so device controls and toolbar actions remain usable.
-Although it uses a `WindowGroup` so the menu-bar utility can remain running
-after the main window closes, the app presents only one main window. Menu-bar
-actions bring that existing window forward rather than creating another.
+It is a single `Window` scene, because a `WindowGroup` opens another window for
+every APK opened from Finder. The app delegate keeps the menu-bar utility running
+after that window closes. Menu-bar actions and opened APKs reuse it.
 
 The per-device Logcat scene is specified in [`logcat.md`](logcat.md). Its state
 remains isolated from the shared device-discovery store.

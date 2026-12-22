@@ -5,39 +5,24 @@ final class MainWindowController {
     static let shared = MainWindowController()
 
     private(set) weak var window: NSWindow?
-    private var isOpeningWindow = false
 
     private init() {}
 
+    /// SwiftUI reuses one window for the main scene, so it stays registered after closing.
     func register(_ window: NSWindow) {
         self.window = window
-        isOpeningWindow = false
     }
 
-    func unregister(_ window: NSWindow) {
-        guard self.window === window else {
-            return
-        }
-
-        self.window = nil
-        isOpeningWindow = false
-    }
-
-    /// Returns true when SwiftUI needs to create the main window.
+    /// Returns true when SwiftUI needs to open the main window.
     func prepareToPresent() -> Bool {
-        if let window {
-            if window.isMiniaturized {
-                window.deminiaturize(nil)
-            }
-            window.makeKeyAndOrderFront(nil)
-            return false
+        guard let window, window.isVisible || window.isMiniaturized else {
+            return true
         }
 
-        guard !isOpeningWindow else {
-            return false
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
         }
-
-        isOpeningWindow = true
-        return true
+        window.makeKeyAndOrderFront(nil)
+        return false
     }
 }

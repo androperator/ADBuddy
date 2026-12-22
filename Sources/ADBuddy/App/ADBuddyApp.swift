@@ -30,7 +30,8 @@ struct ADBuddyApp: App {
             virtualDeviceCount: displayedVirtualDeviceCount
         )
 
-        WindowGroup("ADBuddy", id: "main") {
+        // A WindowGroup would open another main window for every APK opened from Finder.
+        Window("ADBuddy", id: "main") {
             ContentView()
                 .frame(minWidth: DeviceListLayout.windowWidth)
                 .environment(desktopHeadUnit)
@@ -184,9 +185,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     @objc private func windowWillClose(_ notification: Notification) {
-        if let window = notification.object as? NSWindow {
-            MainWindowController.shared.unregister(window)
-        }
         perform(#selector(hideDockIconIfNoWindowsRemain), with: nil, afterDelay: 0)
     }
 

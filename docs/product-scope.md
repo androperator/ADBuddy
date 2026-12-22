@@ -399,7 +399,8 @@ Check SDK discovery when launching outside an interactive shell as well.
   then verify each device reports its own installation outcome. If `aapt2` is
   available and the APK has a launcher activity, verify **Open after install**
   opens the installed app. Also drag an APK onto a usable device row and open
-  the packaged app from Finder using **Open With ADBuddy**.
+  the packaged app from Finder using **Open With ADBuddy**, with its window open,
+  closed, and before launch. Confirm that only one main window appears.
 
 ### Settings
 
