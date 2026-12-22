@@ -126,7 +126,8 @@ final class ADBuddyMCPServer: @unchecked Sendable {
             }
             return toolSuccess(payload)
         } catch {
-            return toolError(error.localizedDescription, code: (error as? EmulatorCreationError)?.code)
+            let failure = error as? EmulatorCreationError
+            return toolError(failure?.agentMessage ?? error.localizedDescription, code: failure?.code)
         }
     }
 

@@ -100,16 +100,22 @@ public struct EmulatorLeaseState: Equatable, Sendable {
 ///
 /// These say only what happened. `EmulatorStore` adds the way to clear a leftover, where ADBuddy offers one.
 public enum EmulatorLeaseMessage {
-    public static func text(code: String?, details: EmulatorHelperErrorDetails) -> String? {
+    /// Only a person may end another task or remove its record. An agent acts on whatever it is told.
+    public enum Audience: Sendable { case person, agent }
+
+    public static func text(
+        code: String?, message: String = "", details: EmulatorHelperErrorDetails, for audience: Audience = .person
+    ) -> String? {
         let name = details.avd ?? (details.phone == nil ? "This emulator" : "This phone")
         let holder = details.holder?.description() ?? "another task"
         switch code {
         case "LEASE_HELD":
-            return details.holder?.isStale == true
-                ? "\(name) was left leased by \(holder)."
-                : "\(name) is in use by \(holder). Wait for that task to finish, or stop it, then try again."
+            if details.holder?.isStale == true {
+                return "\(name) was left leased by \(holder).\(audience == .agent ? " \(agentAdvice)" : "")"
+            }
+            return "\(name) is in use by \(holder). \(audience == .agent ? agentAdvice : "Wait for that task to finish, or stop it, then try again.")"
         case "LEASE_CORRUPT_RECORD":
-            return "A lease record is damaged, so ADBuddy cannot tell whether \(details.avd ?? "this device") is in use.\(deletionAdvice(details))"
+            return "A lease record is damaged, so ADBuddy cannot tell whether \(details.avd ?? "this device") is in use.\(audience == .agent ? " Use another device, and report this file to the user without changing it: \(details.file ?? "unknown")" : deletionAdvice(details))"
         case "LEASE_RESERVED":
             return "\(name) is blocked by a start or change that has not finished."
         case "LEASE_CONFLICTING_RECORDS":
@@ -127,7 +133,8 @@ public enum EmulatorLeaseMessage {
         case "LEASE_ENDPOINT_MISMATCH":
             return "\(name) was started through another ADB server, so ADBuddy cannot check or change it."
         case "ADB_QUERY_FAILED":
-            return "An Android device did not answer, so ADBuddy cannot tell whether this one is in use. Try again in a moment."
+            // Every emulator is identified before any is changed, so another one can be the cause.
+            return details.serial.map { "\($0) did not answer, so ADBuddy cannot tell which emulators are in use.\n\n\(message)" }
         case "LEASE_HELPER_UNAVAILABLE":
             return "The emulator helper could not run, so ADBuddy cannot tell whether another task is using this device. Reinstall ADBuddy, or clear the helper override in Settings → Emulators."
         case "EMULATOR_UNKNOWN_AVD":
@@ -142,6 +149,8 @@ public enum EmulatorLeaseMessage {
             return nil
         }
     }
+
+    private static let agentAdvice = "Use another emulator, or wait until this one is free. Do not stop it."
 
     /// Why a leftover could not be cleared.
     static func clearingText(name: String, error: EmulatorCreationError) -> String {
@@ -169,6 +178,11 @@ public enum EmulatorLeaseMessage {
 }
 
 extension EmulatorCreationError {
+    /// The same failure, worded for a coding agent.
+    public var agentMessage: String {
+        EmulatorLeaseMessage.text(code: code, message: message, details: details, for: .agent) ?? message
+    }
+
     /// The helper may be able to clear what blocked this action. It still refuses to clear a live lease.
     public var offersClear: Bool {
         details.recover || details.holder?.isStale == true

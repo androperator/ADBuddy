@@ -143,6 +143,7 @@ public struct EmulatorCreationError: LocalizedError, Sendable {
 public struct EmulatorHelperErrorDetails: Decodable, Equatable, Sendable {
     public var avd: String?
     public var phone: String?
+    public var serial: String?
     /// The emulator that was being created or deleted, and what the SDK tool reported.
     public var name: String?
     public var stderr: String?
@@ -163,12 +164,13 @@ public struct EmulatorHelperErrorDetails: Decodable, Equatable, Sendable {
         self.holder = holder
     }
 
-    private enum Key: String, CodingKey { case avd, phone, name, stderr, log, file, exited, recover, holder }
+    private enum Key: String, CodingKey { case avd, phone, serial, name, stderr, log, file, exited, recover, holder }
 
     public init(from decoder: Decoder) throws {
         guard let values = try? decoder.container(keyedBy: Key.self) else { return }
         avd = try? values.decode(String.self, forKey: .avd)
         phone = try? values.decode(String.self, forKey: .phone)
+        serial = try? values.decode(String.self, forKey: .serial)
         name = try? values.decode(String.self, forKey: .name)
         stderr = try? values.decode(String.self, forKey: .stderr)
         log = try? values.decode(String.self, forKey: .log)
@@ -229,7 +231,7 @@ public struct EmulatorHelperClient: Sendable {
             let message = failure?.message ?? result.failureDescription ?? "The emulator helper failed. Check Settings → Emulators and retry."
             let details = failure?.details ?? EmulatorHelperErrorDetails()
             throw EmulatorCreationError(
-                EmulatorLeaseMessage.text(code: failure?.code, details: details) ?? message,
+                EmulatorLeaseMessage.text(code: failure?.code, message: message, details: details) ?? message,
                 code: failure?.code, details: details
             )
         }

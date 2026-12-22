@@ -175,7 +175,8 @@ final class EmulatorLeaseTests: XCTestCase {
             XCTAssertFalse(detail.contains("Clear Leftover Lease"), "\(code): \(detail)")
             // The helper names no single file here, and the folder holds every task's lease.
             XCTAssertFalse(detail.contains("delete") || detail.contains(".androperator"), "\(code): \(detail)")
-            XCTAssertFalse(detail.contains("raw message"), detail)
+            // Only a failed query has a cause that ADBuddy cannot put better itself.
+            XCTAssertEqual(detail.contains("raw message"), code == "ADB_QUERY_FAILED", detail)
         }
     }
 
@@ -356,8 +357,9 @@ final class EmulatorLeaseTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.hasPrefix("Pixel is in use by “tests”"), error.localizedDescription)
         }
         XCTAssertEqual(helper.commands, [["start", "Pixel", "--mode", "cold"], ["stop", "--serial", "emulator-5556"]])
-        let code = await errorCode(from: ADBuddyMCPServer(service: service), stopping: "emulator-5556")
-        XCTAssertEqual(code, "LEASE_HELD")
+        let refusal = await toolError(from: ADBuddyMCPServer(service: service), stopping: "emulator-5556")
+        XCTAssertEqual(refusal["code"], "LEASE_HELD")
+        XCTAssertEqual(refusal["error"], "Pixel is in use by “tests”. Use another emulator, or wait until this one is free. Do not stop it.")
         XCTAssertFalse(tools.commands.contains { $0.contains("kill") })
     }
 
@@ -377,6 +379,24 @@ final class EmulatorLeaseTests: XCTestCase {
         let started = try JSONSerialization.jsonObject(with: await freeService.startEmulator(named: "Pixel", mode: .quickBoot)) as? [String: String]
         XCTAssertEqual(started?["serial"], "emulator-5554")
         XCTAssertEqual(tools.launches, [])
+    }
+
+    func testAgentsAreNeverToldToStopATaskOrRemoveItsRecord() {
+        var details = EmulatorHelperErrorDetails(avd: "Pixel", recover: true, holder: .init(purpose: "tests", owner: nil, expiresAt: nil, isStale: true))
+        details.file = "/records/x.json"
+        for code in ["LEASE_HELD", "LEASE_CORRUPT_RECORD", "LEASE_RESERVED", "LEASE_CONFLICTING_RECORDS", "LEASE_NOT_GONE"] {
+            let text = EmulatorCreationError("raw", code: code, details: details).agentMessage
+            XCTAssertFalse(text.contains("or stop it") || text.lowercased().contains("delete") || text.contains("Clear"), "\(code): \(text)")
+        }
+        XCTAssertTrue(EmulatorCreationError("raw", code: "LEASE_CORRUPT_RECORD", details: details).agentMessage.contains("/records/x.json"))
+    }
+
+    func testAFailedQueryNamesTheEmulatorAndKeepsTheCause() {
+        var details = EmulatorHelperErrorDetails()
+        XCTAssertNil(EmulatorLeaseMessage.text(code: "ADB_QUERY_FAILED", message: "adb: cannot bind", details: details))
+        details.serial = "emulator-5556"
+        let text = EmulatorLeaseMessage.text(code: "ADB_QUERY_FAILED", message: "console timed out", details: details)
+        XCTAssertEqual(text, "emulator-5556 did not answer, so ADBuddy cannot tell which emulators are in use.\n\nconsole timed out")
     }
 
     func testAnUnfinishedCreationOrDeletionSaysSo() {
@@ -414,9 +434,9 @@ final class EmulatorLeaseTests: XCTestCase {
     }
 }
 
-private func errorCode(from server: ADBuddyMCPServer, stopping serial: String) async -> String? {
+private func toolError(from server: ADBuddyMCPServer, stopping serial: String) async -> [String: String] {
     let response = await server.callTool(["name": "stop_emulator", "arguments": ["serial": serial]] as [String: Any])
-    return (response["structuredContent"] as? [String: Any])?["code"] as? String
+    return response["structuredContent"] as? [String: String] ?? [:]
 }
 
 private func ok(_ data: String) -> ProcessResult { result(#"{"protocolVersion":1,"ok":true,"data":\#(data)}"#, 0) }
