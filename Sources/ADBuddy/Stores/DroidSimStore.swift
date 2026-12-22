@@ -13,10 +13,10 @@ final class DroidSimStore {
 
     private(set) var isAvailable = false
     private(set) var profiles = [DroidSimService.defaultProfile]
-    private(set) var archive: AndroidPackageArchive?
     private(set) var isOpening = false
+    /// The app most recently opened from the install sheet.
+    private(set) var opening: DroidSimOpening?
     private(set) var feedback: DroidSimFeedback?
-    var isPresentingLauncher = false
 
     init(
         locator: DroidSimLocator = DroidSimLocator(),
@@ -36,38 +36,20 @@ final class DroidSimStore {
         }
     }
 
-    func presentLauncher() {
-        guard let service = service() else {
+    func loadProfiles() async {
+        guard let commandLinePath = locator.commandLinePath() else {
             return
         }
-        archive = nil
-        isPresentingLauncher = true
-        Task { [weak self] in
-            let profiles = await service.profiles()
-            self?.profiles = profiles
-        }
+        profiles = await makeService(commandLinePath).profiles()
     }
 
-    func dismissLauncher() {
+    func open(_ archive: AndroidPackageArchive, profile: String, sdk: AndroidSDK?) async {
         guard !isOpening else {
             return
         }
-        isPresentingLauncher = false
-        archive = nil
-    }
-
-    func chooseArchive(at fileURL: URL) {
-        guard fileURL.isFileURL,
-              fileURL.pathExtension.caseInsensitiveCompare("apk") == .orderedSame,
-              FileManager.default.isReadableFile(atPath: fileURL.path) else {
-            showFeedback(.failure(.invalidArchive))
-            return
-        }
-        archive = AndroidPackageArchive(fileURL: fileURL)
-    }
-
-    func open(profile: String, sdk: AndroidSDK?) async {
-        guard !isOpening, let archive, let service = service() else {
+        opening = DroidSimOpening(profile: profile)
+        guard let service = service() else {
+            opening?.state = .failed(DroidSimFailure.unavailable.detail)
             return
         }
 
@@ -79,6 +61,7 @@ final class DroidSimStore {
             profile: profile,
             aapt2Path: sdk.flatMap(buildToolsLocator.aapt2Path)
         )
+        opening?.instance = instance
 
         let result: DroidSimResult
         if openInstances.insert(instance).inserted {
@@ -105,11 +88,15 @@ final class DroidSimStore {
         }
 
         isOpening = false
-        dismissLauncher()
         switch result {
         case .success:
-            showFeedback(.openRequested(archive.displayName))
+            // The app can already have exited with a failure of its own.
+            if opening?.state == .opening {
+                opening?.state = .opened
+                showFeedback(.openRequested(archive.displayName))
+            }
         case .failure(let failure):
+            opening?.state = .failed(failure.detail)
             showFeedback(.failure(failure))
         }
     }
@@ -151,6 +138,9 @@ final class DroidSimStore {
         openInstances.remove(instance)
         if let failure, !stoppingInstances.contains(instance) {
             AppLogger.droidSim.error("DroidSim app exited: \(failure.detail, privacy: .public)")
+            if opening?.instance == instance {
+                opening?.state = .failed(failure.detail)
+            }
             showFeedback(.failure(failure))
         }
     }

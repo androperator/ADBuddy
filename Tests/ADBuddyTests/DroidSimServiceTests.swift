@@ -203,14 +203,11 @@ final class DroidSimServiceTests: XCTestCase {
         let store = store(runner: runner, launcher: launcher)
         let file = try temporaryAPK()
 
-        store.presentLauncher()
-        store.chooseArchive(at: file)
-        await store.open(profile: "phone", sdk: nil)
+        await store.open(AndroidPackageArchive(fileURL: file), profile: "phone", sdk: nil)
         XCTAssertEqual(store.feedback, .openRequested(file.lastPathComponent))
-        XCTAssertFalse(store.isPresentingLauncher)
+        XCTAssertEqual(store.opening?.state, .opened)
 
-        store.chooseArchive(at: file)
-        await store.open(profile: "phone", sdk: nil)
+        await store.open(AndroidPackageArchive(fileURL: file), profile: "phone", sdk: nil)
         XCTAssertEqual(store.feedback, .failure(.alreadyOpen))
         XCTAssertEqual(launcher.launches.count, 2)
 
@@ -219,9 +216,9 @@ final class DroidSimServiceTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
         XCTAssertEqual(store.feedback, .failure(.openFailed("minSdk too high")))
+        XCTAssertEqual(store.opening?.state, .failed("minSdk too high"))
 
-        store.chooseArchive(at: file)
-        await store.open(profile: "phone", sdk: nil)
+        await store.open(AndroidPackageArchive(fileURL: file), profile: "phone", sdk: nil)
         XCTAssertEqual(launcher.launches.count, 4)
     }
 
@@ -232,24 +229,12 @@ final class DroidSimServiceTests: XCTestCase {
         let store = store(runner: runner, launcher: launcher)
         let file = try temporaryAPK()
 
-        store.chooseArchive(at: file)
-        await store.open(profile: "phone", sdk: nil)
+        await store.open(AndroidPackageArchive(fileURL: file), profile: "phone", sdk: nil)
         XCTAssertEqual(store.feedback, .failure(.alreadyOpen))
 
         await runner.respond(to: "ctl", with: .status(3))
-        store.chooseArchive(at: file)
-        await store.open(profile: "phone", sdk: nil)
+        await store.open(AndroidPackageArchive(fileURL: file), profile: "phone", sdk: nil)
         XCTAssertEqual(launcher.launches.count, 2)
-    }
-
-    @MainActor
-    func testStoreRejectsFilesThatAreNotAPKs() {
-        let store = store(runner: DroidSimProcessRunner([:]), launcher: DroidSimLauncher())
-
-        store.chooseArchive(at: URL(fileURLWithPath: "/tmp/notes.txt"))
-
-        XCTAssertNil(store.archive)
-        XCTAssertEqual(store.feedback, .failure(.invalidArchive))
     }
 
     // MARK: Helpers

@@ -274,8 +274,9 @@ also missing.
 Stopping runs `ctl NAME quit`, then sends SIGTERM to that instance's `adbd`
 process, found through `/bin/ps`; quitting the app alone leaves the unit listed.
 The same lookup cleans up after a closed window, and works for units opened
-before ADBuddy was relaunched. `DroidSimStore` owns the launcher sheet, open
-instances, and feedback. If a window closes while ADBuddy is not running, its
+before ADBuddy was relaunched. `DroidSimStore` owns the available
+profiles, open instances, and feedback; `APKInstallationSheet` offers DroidSim
+beside connected devices. If a window closes while ADBuddy is not running, its
 unit stays listed until it is stopped.
 
 ## Screenshots

@@ -3,7 +3,6 @@ import Foundation
 
 public enum DroidSimFailure: Equatable, Sendable {
     case unavailable
-    case invalidArchive
     case alreadyOpen
     case openFailed(String)
     case notListed(String)
@@ -13,7 +12,7 @@ public enum DroidSimFailure: Equatable, Sendable {
         switch self {
         case .unavailable:
             "DroidSim Is Not Available"
-        case .invalidArchive, .openFailed:
+        case .openFailed:
             "Could Not Open App in DroidSim"
         case .alreadyOpen:
             "App Is Already Open in DroidSim"
@@ -28,8 +27,6 @@ public enum DroidSimFailure: Equatable, Sendable {
         switch self {
         case .unavailable:
             "Set up DroidSim with ~/.android/bin/android-cli, then try again."
-        case .invalidArchive:
-            "Choose a readable .apk file."
         case .alreadyOpen:
             "Stop the open window first, or choose another device profile."
         case .openFailed(let message), .notListed(let message), .stopFailed(let message):

@@ -42,15 +42,7 @@ struct MenuBarContentView: View {
             }
             apkInstallationStore.presentInstaller(for: fileURL)
         }
-        .disabled(!deviceStore.devices.contains(where: \.supportsSystemActions))
-
-        if droidSimStore.isAvailable {
-            Button("Open App in DroidSim…") {
-                AppLogger.menuBar.info("Open App in DroidSim selected from menu bar")
-                presentMainWindow()
-                droidSimStore.presentLauncher()
-            }
-        }
+        .disabled(!droidSimStore.isAvailable && !deviceStore.devices.contains(where: \.supportsSystemActions))
 
         Divider()
 

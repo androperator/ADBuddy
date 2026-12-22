@@ -216,11 +216,11 @@ current product contract; they are not an outstanding implementation plan.
 
 ### DroidSim apps
 
-- Offer **Open App in DroidSim** from the main toolbar and menu bar when
-  DroidSim is already set up on an Apple silicon Mac. Hide it otherwise. Do not
-  download or bundle DroidSim.
-- Choose or drop one APK, select a device profile (including the user's own),
-  and open the app in its own macOS window.
+- Offer DroidSim as a destination in the **Install APK** sheet, beside connected
+  devices, when it is already set up on an Apple silicon Mac. Hide it otherwise.
+  Do not add a separate command for it, and do not download or bundle DroidSim.
+- Let users select a device profile (including their own), and open the app in
+  its own macOS window. Select DroidSim by default only when no device is usable.
 - List each unit once under **Connected Android Devices** with its instance
   name, serial, and Android version. Offer only screenshot, stop, and copy
   device ID there; the remaining device controls do not work in DroidSim.
@@ -282,7 +282,7 @@ current product contract; they are not an outstanding implementation plan.
 - Register APK documents so Finder can offer **Open With ADBuddy** without
   taking over the user's preferred default application.
 - Present one native install sheet that lets users select one or more usable
-  devices and optionally open the app after installation.
+  devices, DroidSim, or both, and optionally open the app after installation.
 - Install each selected device with `adb -s <serial> install -r <path>` using
   a fixed argument array. Do not allow downgrades or uninstall existing apps
   implicitly.
@@ -362,6 +362,7 @@ Check SDK discovery when launching outside an interactive shell as well.
 
 ### DroidSim
 
+- With no usable device, choose **Install APK** and confirm DroidSim is selected.
 - Open an APK with a phone and a tablet profile. Confirm two windows and two
   listed units, a screenshot of each at its own size, and that stopping one
   closes only its window and row.

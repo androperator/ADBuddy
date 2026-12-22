@@ -11,7 +11,7 @@ struct ContentView: View {
 
 
     private var canInstallAPK: Bool {
-        deviceStore.devices.contains(where: \.supportsSystemActions)
+        droidSimStore.isAvailable || deviceStore.devices.contains(where: \.supportsSystemActions)
     }
 
     private var contentWithFeedback: some View {
@@ -102,13 +102,8 @@ struct ContentView: View {
 
     private var contentWithSheets: some View {
         @Bindable var deviceStore = deviceStore
-        @Bindable var droidSimStore = droidSimStore
 
         return contentWithFeedback
-        .sheet(isPresented: $droidSimStore.isPresentingLauncher) {
-            DroidSimLauncherSheet(store: droidSimStore, sdk: deviceStore.resolvedSDK)
-                .interactiveDismissDisabled(droidSimStore.isOpening)
-        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             droidSimStore.refreshAvailability()
         }
@@ -155,8 +150,22 @@ struct ContentView: View {
                     preferredDeviceSerial: apkInstallationStore.preferredDeviceSerial,
                     deviceStates: apkInstallationStore.deviceStates,
                     isInstalling: apkInstallationStore.isInstalling,
+                    droidSimProfiles: droidSimStore.isAvailable ? droidSimStore.profiles : [],
+                    droidSimOpening: droidSimStore.opening,
                     dismiss: apkInstallationStore.dismissInstaller,
-                    install: { devices, openAfterInstall in
+                    install: { devices, droidSimProfile, openAfterInstall in
+                        if let droidSimProfile {
+                            Task {
+                                await droidSimStore.open(
+                                    archive, profile: droidSimProfile, sdk: deviceStore.resolvedSDK
+                                )
+                            }
+                        }
+                        guard !devices.isEmpty else {
+                            // Only DroidSim was chosen. Its window and banner report the outcome.
+                            apkInstallationStore.dismissInstaller()
+                            return
+                        }
                         apkInstallationStore.install(
                             archive: archive,
                             on: devices,
@@ -165,6 +174,7 @@ struct ContentView: View {
                         )
                     }
                 )
+                .task { await droidSimStore.loadProfiles() }
             }
         }
     }
@@ -246,7 +256,7 @@ struct ContentView: View {
                 }
                 .disabled(!canInstallAPK)
                 .help(canInstallAPK
-                    ? "Install APK on Android Device"
+                    ? "Install APK"
                     : "Connect an available Android device to install an APK")
             }
 
@@ -260,16 +270,6 @@ struct ContentView: View {
                         .foregroundStyle(Color.primary)
                 }
                 .help("Create Android Emulator")
-            }
-
-            if droidSimStore.isAvailable {
-                ToolbarItem(placement: .primaryAction) {
-                    Button(action: droidSimStore.presentLauncher) {
-                        Label("Open App in DroidSim", systemImage: "macwindow.badge.plus")
-                            .foregroundStyle(Color.primary)
-                    }
-                    .help("Open App in DroidSim")
-                }
             }
 
             if preferences.isDeepLinkLauncherEnabled {
