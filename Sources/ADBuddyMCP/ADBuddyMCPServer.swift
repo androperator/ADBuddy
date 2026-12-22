@@ -73,7 +73,7 @@ final class ADBuddyMCPServer: @unchecked Sendable {
         ]
     }
 
-    private func callTool(_ parameters: Any?) async -> [String: Any] {
+    func callTool(_ parameters: Any?) async -> [String: Any] {
         guard let values = parameters as? [String: Any],
               let name = values["name"] as? String,
               !name.isEmpty else {
@@ -126,7 +126,7 @@ final class ADBuddyMCPServer: @unchecked Sendable {
             }
             return toolSuccess(payload)
         } catch {
-            return toolError(error.localizedDescription)
+            return toolError(error.localizedDescription, code: (error as? EmulatorCreationError)?.code)
         }
     }
 
@@ -152,8 +152,9 @@ final class ADBuddyMCPServer: @unchecked Sendable {
         ]
     }
 
-    private func toolError(_ message: String) -> [String: Any] {
-        let payload = ["error": message]
+    private func toolError(_ message: String, code: String? = nil) -> [String: Any] {
+        var payload = ["error": message]
+        payload["code"] = code
         return [
             "content": [["type": "text", "text": MCPResponseWriter.jsonString(payload)]],
             "structuredContent": payload,

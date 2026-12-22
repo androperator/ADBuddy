@@ -142,6 +142,7 @@ public struct EmulatorCreationError: LocalizedError, Sendable {
 /// The parts of a helper error that ADBuddy acts on. Fields of an unexpected type read as absent.
 public struct EmulatorHelperErrorDetails: Decodable, Equatable, Sendable {
     public var avd: String?
+    public var phone: String?
     public var log: String?
     /// The record that blocked the action.
     public var file: String?
@@ -159,11 +160,12 @@ public struct EmulatorHelperErrorDetails: Decodable, Equatable, Sendable {
         self.holder = holder
     }
 
-    private enum Key: String, CodingKey { case avd, log, file, exited, recover, holder }
+    private enum Key: String, CodingKey { case avd, phone, log, file, exited, recover, holder }
 
     public init(from decoder: Decoder) throws {
         guard let values = try? decoder.container(keyedBy: Key.self) else { return }
         avd = try? values.decode(String.self, forKey: .avd)
+        phone = try? values.decode(String.self, forKey: .phone)
         log = try? values.decode(String.self, forKey: .log)
         file = try? values.decode(String.self, forKey: .file)
         exited = (try? values.decode(Bool.self, forKey: .exited)) ?? false

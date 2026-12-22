@@ -65,8 +65,9 @@ final class EmulatorStore {
     var leaseRetryDelay: TimeInterval = 30
     /// How long a slow start may keep booting after the helper stops waiting for it.
     var slowStartAllowance: Duration = .seconds(120)
-    /// Emulators whose last action was refused because of something the helper may be able to clear.
-    private(set) var clearableNames: Set<String> = []
+    private var leaseRevision = 0
+    /// Emulators refused because of an unfinished start or change, which can be cleared while it stays unfinished.
+    private var refusedNames: Set<String> = []
     /// Who holds each emulator, by name. A failed reading keeps the last known holders and blocks nothing:
     /// the helper decides every start and stop itself.
     private(set) var leaseStates: [String: EmulatorLeaseState] = [:]
@@ -257,13 +258,15 @@ final class EmulatorStore {
             updateStatus(.stopped, for: virtualDevice)
             guard let failure else { return }
             AppLogger.emulator.error("Guarded Android Emulator start failed: \(helperError?.code ?? "unknown", privacy: .public)")
-            noteRefusal(failure, for: virtualDevice.name)
-            if helperError?.details.exited == true {
-                let cause = Self.launchFailureCause(log)
-                showFeedback(.failure(.launchFailed("\(virtualDevice.name) exited while it was starting.\n\n\(cause)")))
-            } else {
-                showFeedback(.failure(.blocked(failure.localizedDescription)))
+            guard let details = helperError?.details, details.exited else {
+                showFeedback(.failure(.blocked(explain(failure, for: virtualDevice.name))))
+                return
             }
+            let exited = EmulatorCreationError("\(virtualDevice.name) exited while it was starting.", code: helperError?.code, details: details)
+            // The helper keeps the record of a launch that ended this early, so the stock emulator cannot be tried yet.
+            let advice = customized != nil && details.recover
+                ? " If this keeps happening, restore the emulator’s appearance in Settings → Emulators." : ""
+            showFeedback(.failure(.launchFailed("\(explain(exited, for: virtualDevice.name))\(advice)\n\n\(Self.launchFailureCause(log))")))
         }
     }
 
@@ -382,8 +385,7 @@ final class EmulatorStore {
             try await service.delete(name: virtualDevice.name)
             virtualDevices.removeAll { $0.name == virtualDevice.name }
         } catch {
-            noteRefusal(error, for: virtualDevice.name)
-            deletionError = error.localizedDescription
+            deletionError = explain(error, for: virtualDevice.name)
             AppLogger.emulator.error("Emulator deletion failed")
         }
     }
@@ -419,8 +421,8 @@ final class EmulatorStore {
                         try await guarded.stop(serial: device.serial)
                         self?.showFeedback(.stopRequested(virtualDevice))
                     } catch {
-                        self?.noteRefusal(error, for: virtualDevice.name)
-                        self?.stopFailed(virtualDevice, on: device, .blocked(error.localizedDescription))
+                        guard let self else { return }
+                        stopFailed(virtualDevice, on: device, .blocked(explain(error, for: virtualDevice.name)))
                     }
                 }
                 return
@@ -454,29 +456,27 @@ final class EmulatorStore {
         showFeedback(.failure(failure))
     }
 
-    func canClearLease(_ name: String) -> Bool {
-        leaseStates[name]?.canClear == true || clearableNames.contains(name)
-    }
-
-    /// A refusal is newer than the last reading, and may name a leftover that a reading does not show.
-    private func noteRefusal(_ error: Error, for name: String) {
-        guard let error = error as? EmulatorCreationError, error.code != nil else { return }
-        if error.offersClear {
-            clearableNames.insert(name)
-        } else {
-            clearableNames.remove(name)
-        }
-        rereadLeaseStates()
+    /// Takes a refusal's news about the lease, which is newer than the last reading.
+    /// Returns the text to show, with the way to clear a leftover when this emulator now offers it.
+    private func explain(_ error: Error, for name: String) -> String {
+        guard let error = error as? EmulatorCreationError, error.code != nil else { return error.localizedDescription }
+        defer { rereadLeaseStates() }
+        guard error.offersClear, virtualDevices.contains(where: { $0.name == name }) else { return error.message }
+        refusedNames.insert(name)
+        let holder = error.details.holder
+        leaseStates[name] = EmulatorLeaseState(status: holder?.isStale == true ? .stale : .leftover, holder: holder)
+        return "\(error.message) If nothing is using it, choose Clear Leftover Lease from its menu, then try again."
     }
 
     private func rereadLeaseStates() {
         leaseRecords = nil
         leaseRetryDate = .distantPast
+        leaseRevision += 1
         refreshLeaseStates()
     }
 
     func requestClearLease(_ virtualDevice: AndroidVirtualDevice) {
-        guard canClearLease(virtualDevice.name) else { return }
+        guard leaseStates[virtualDevice.name]?.canClear == true else { return }
         clearLeaseConfirmationVirtualDevice = virtualDevice
     }
 
@@ -486,7 +486,10 @@ final class EmulatorStore {
         do {
             // The helper rechecks the record and refuses a live lease.
             try await leases.service(sdk: sdk)?.clearLeftovers(name: virtualDevice.name)
-            clearableNames.remove(virtualDevice.name)
+            refusedNames.remove(virtualDevice.name)
+            leaseStates[virtualDevice.name] = nil
+            // The refusal that led here no longer applies.
+            if feedback?.isSuccess == false { feedback = nil }
             AppLogger.emulator.info("Cleared a leftover emulator lease")
         } catch {
             showFeedback(.failure(.blocked(error.localizedDescription)))
@@ -502,21 +505,27 @@ final class EmulatorStore {
         let records = leases.recordsFingerprint()
         guard records != leaseRecords, leaseRetryDate <= now, !isLoadingLeaseStates, let sdk = resolvedSDK ?? locatedSDK else { return }
         isLoadingLeaseStates = true
+        let revision = leaseRevision
         Task { [weak self, leases] in
-            let states: [String: EmulatorLeaseState]?
+            let reading: GuardedEmulatorService.LeaseReading?
             do {
-                states = try await leases.service(sdk: sdk)?.leaseStates() ?? [:]
+                reading = try await leases.service(sdk: sdk)?.readLeases() ?? .init()
             } catch {
                 AppLogger.emulator.error("Could not read emulator leases: \(error.localizedDescription, privacy: .public)")
-                states = nil
+                reading = nil
             }
             guard let self else { return }
             isLoadingLeaseStates = false
-            guard let states else {
+            // Something changed while this was being read.
+            guard revision == leaseRevision else { return refreshLeaseStates() }
+            guard let reading else {
                 leaseRetryDate = Date().addingTimeInterval(leaseRetryDelay)
                 return
             }
             leaseRecords = records
+            refusedNames.formIntersection(reading.unfinished)
+            var states = reading.states
+            for name in refusedNames { states[name] = EmulatorLeaseState(status: .leftover, holder: nil) }
             if states != leaseStates { leaseStates = states }
         }
     }

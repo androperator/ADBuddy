@@ -337,8 +337,10 @@ private struct EmulatorFeedbackBanner: View {
     let dismiss: () -> Void
 
     private var detailLineLimit: Int? {
-        if case .failure(.launchFailed) = feedback { return nil }
-        return 2
+        switch feedback {
+        case .failure(.launchFailed), .failure(.blocked): nil
+        default: 2
+        }
     }
 
     var body: some View {

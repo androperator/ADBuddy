@@ -97,6 +97,7 @@ final class EmulatorLeaseTests: XCTestCase {
             store.registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
             try await wait { store.feedback?.isSuccess == false }
             XCTAssertEqual(helper.commands.filter { $0.first == "start" }.count, attempts, details)
+            XCTAssertEqual(store.feedback?.detail.contains("choose Clear Leftover Lease") == true, details.contains("recover"), details)
             if attempts == 2 { XCTAssertEqual(helper.emulatorPaths[1], "\(stock.rootPath)/emulator/emulator") }
         }
     }
@@ -149,24 +150,77 @@ final class EmulatorLeaseTests: XCTestCase {
             ("LEASE_HELD", stale, true), ("LEASE_HELD", live, false),
             ("LEASE_CORRUPT_RECORD", #"{"file":"/records/x.json"}"#, false), ("LEASE_LOCK_TIMEOUT", "{}", false),
         ] {
-            let helper = FakeHelper { arguments, _ in arguments.first == "start" ? failed(code, details) : ok(#"{"avds":[]}"#) }
+            let state = code == "LEASE_CORRUPT_RECORD" ? "corrupt" : details == live ? "leased" : details == stale ? "stale" : code == "LEASE_LOCK_TIMEOUT" ? "free" : "reserved"
+            let helper = FakeHelper { arguments, _ in
+                arguments.first == "start" ? failed(code, details)
+                    : ok(#"{"avds":[{"name":"Pixel","aliases":[],"state":"\#(state)","holder":{"recordState":"booting"}}]}"#)
+            }
             let store = makeStore(helper, RecordingTools())
             store.registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
-            try await wait { store.feedback?.isSuccess == false }
+            try await wait { store.feedback?.isSuccess == false && helper.commands.last == ["lease", "status"] }
+            try await Task.sleep(for: .milliseconds(50))
             let detail = store.feedback?.detail ?? ""
-            XCTAssertEqual(store.canClearLease("Pixel"), offered, code)
+            XCTAssertEqual(store.leaseStates["Pixel"]?.canClear == true, offered, code)
             XCTAssertEqual(detail.contains("Clear Leftover Lease"), offered, "\(code): \(detail)")
             if code == "LEASE_CORRUPT_RECORD" { XCTAssertTrue(detail.contains("/records/x.json")) }
         }
     }
 
     func testAFailedClearDoesNotSuggestClearingAgain() async throws {
-        for code in ["LEASE_HELD", "LEASE_RESERVED", "LEASE_NOT_GONE", "LEASE_CORRUPT_RECORD"] {
+        for code in ["LEASE_HELD", "LEASE_RESERVED", "LEASE_NOT_GONE", "LEASE_CORRUPT_RECORD", "LEASE_CONFLICTING_RECORDS", "LEASE_ENDPOINT_MISMATCH", "ADB_QUERY_FAILED"] {
             let helper = FakeHelper { arguments, _ in arguments.contains("recover") ? failed(code, #"{"recover":true}"#) : ok(#"{"avds":[]}"#) }
             let store = makeStore(helper, RecordingTools())
             await store.confirmClearLease(AndroidVirtualDevice(name: "Pixel"))
             let detail = try XCTUnwrap(store.feedback?.detail)
             XCTAssertFalse(detail.contains("Clear Leftover Lease"), "\(code): \(detail)")
+            // The helper names no single file here, and the folder holds every task's lease.
+            XCTAssertFalse(detail.contains("delete") || detail.contains(".androperator"), "\(code): \(detail)")
+            XCTAssertFalse(detail.contains("raw message"), detail)
+        }
+    }
+
+    func testClearIsOfferedOnlyWhileTheRefusedChangeStaysUnfinished() async throws {
+        let live = #"{"avds":[{"name":"Pixel","aliases":[],"state":"leased","holder":{"purpose":"tests"}}]}"#
+        let busy = #"{"avds":[{"name":"Pixel","aliases":[],"state":"reserved","holder":{"recordState":"booting"}}]}"#
+        for (later, status) in [(live, EmulatorLeaseState.Status.leased), (#"{"avds":[]}"#, nil)] {
+            let record = root.appendingPathComponent("devices/leases/later.json")
+            try? FileManager.default.removeItem(at: record)
+            let helper = FakeHelper { arguments, _ in
+                arguments.first == "start" ? failed("LEASE_RESERVED", #"{"avd":"Pixel"}"#)
+                    : ok(FileManager.default.fileExists(atPath: record.path) ? later : busy)
+            }
+            let store = makeStore(helper, RecordingTools())
+            store.registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
+            try await wait { helper.commands.contains(["lease", "status"]) }
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(store.leaseStates["Pixel"]?.canClear, true)
+            try Data().write(to: record)
+            try await wait { store.refreshLeaseStates(); return store.leaseStates["Pixel"]?.canClear != true }
+            XCTAssertEqual(store.leaseStates["Pixel"]?.status, status)
+        }
+    }
+
+    func testClearingDismissesTheRefusalAndAcceptsThatNothingIsLeft() async throws {
+        let helper = FakeHelper { arguments, _ in
+            arguments.first == "start" ? failed("LEASE_RESERVED", #"{"avd":"Pixel"}"#)
+                : arguments.contains("recover") ? failed("LEASE_NOT_FOUND", "{}") : ok(#"{"avds":[]}"#)
+        }
+        let store = makeStore(helper, RecordingTools())
+        store.registerCreatedVirtualDevice(name: "Pixel", startAfterCreation: true)
+        try await wait { store.feedback?.isSuccess == false }
+        await store.confirmClearLease(store.virtualDevices[0])
+        XCTAssertNil(store.feedback)
+        XCTAssertNil(store.leaseStates["Pixel"])
+    }
+
+    func testPhoneAndCreationRefusalsNeverMentionClearing() {
+        let stale = EmulatorLeaseHolder(purpose: "tests", owner: nil, expiresAt: nil, isStale: true)
+        var phone = EmulatorHelperErrorDetails(holder: stale)
+        phone.phone = "serial"
+        XCTAssertEqual(EmulatorLeaseMessage.text(code: "LEASE_HELD", details: phone), "This phone was left leased by “tests”.")
+        for code in ["LEASE_HELD", "LEASE_RESERVED", "LEASE_CONFLICTING_RECORDS", "LEASE_NOT_GONE", "EMULATOR_START_FAILED"] {
+            let text = EmulatorLeaseMessage.text(code: code, details: .init(avd: "New", recover: true, holder: stale))
+            XCTAssertEqual(text?.contains("Clear"), false, code)
         }
     }
 
@@ -294,6 +348,8 @@ final class EmulatorLeaseTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.hasPrefix("Pixel is in use by “tests”"), error.localizedDescription)
         }
         XCTAssertEqual(helper.commands, [["start", "Pixel", "--mode", "cold"], ["stop", "--serial", "emulator-5556"]])
+        let code = await errorCode(from: ADBuddyMCPServer(service: service), stopping: "emulator-5556")
+        XCTAssertEqual(code, "LEASE_HELD")
         XCTAssertFalse(tools.commands.contains { $0.contains("kill") })
     }
 
@@ -322,6 +378,11 @@ final class EmulatorLeaseTests: XCTestCase {
         for _ in 0..<300 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition(), "Timed out", file: file, line: line)
     }
+}
+
+private func errorCode(from server: ADBuddyMCPServer, stopping serial: String) async -> String? {
+    let response = await server.callTool(["name": "stop_emulator", "arguments": ["serial": serial]] as [String: Any])
+    return (response["structuredContent"] as? [String: Any])?["code"] as? String
 }
 
 private func ok(_ data: String) -> ProcessResult { result(#"{"protocolVersion":1,"ok":true,"data":\#(data)}"#, 0) }
