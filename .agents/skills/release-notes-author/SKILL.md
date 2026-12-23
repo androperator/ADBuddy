@@ -50,14 +50,19 @@ version bumps do not show up as changelog-worthy documentation work.
 
 | Path example | Classification result |
 |---|---|
-| `Sources/ADBuddy/Views/DevicesView.swift` | keep: app |
-| `Sources/ADBuddyCore/Device.swift` | keep: app and mcp |
-| `Sources/ADBuddyMCP/Server.swift` | keep: mcp |
-| Deleted `Sources/ADBuddy/Views/OldView.swift` | keep: app |
-| `docs/mcp.md` or `README.md` | keep: docs |
-| `vendor/emulator/manifest.json` | keep: app |
-| `Tests/`, `scripts/`, `.agents/`, `.github/`, or `CHANGELOG.md` alone | drop:infra |
-| `Package.swift` or `VERSION` alone | drop:no-src |
+| `apps/mac/Sources/ADBuddy/Views/DevicesView.swift` | keep: app |
+| `apps/mac/Sources/ADBuddyCore/Device.swift` | keep: app and mcp |
+| `apps/mac/Sources/ADBuddyMCP/Server.swift` | keep: mcp |
+| Deleted `apps/mac/Sources/ADBuddy/Views/OldView.swift` | keep: app |
+| `apps/mac/docs/mcp.md` or `README.md` | keep: docs |
+| `apps/mac/vendor/emulator/manifest.json` | keep: app |
+| `apps/mac/Tests/`, `apps/mac/scripts/`, `scripts/`, `.agents/`, `.github/`, or `CHANGELOG.md` alone | drop:infra |
+| `apps/mac/Package.swift` or `VERSION` alone | drop:no-src |
+
+The same rules apply to the paths used before the Mac app moved to `apps/mac`.
+The move commit itself is classified `keep` because it lists every file as deleted
+and added. It changed nothing for users, so write no bullet for it and record it as
+an intentional omission.
 
 Dedicated `chore(release): bump version to ...` commits are release ceremony
 and are dropped even when they synchronize documentation or MCP metadata.

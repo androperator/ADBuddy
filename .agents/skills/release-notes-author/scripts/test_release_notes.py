@@ -72,6 +72,41 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn("CLASSIFICATION: keep", block)
         self.assertIn("[deleted][src]", block)
 
+    def test_mac_app_paths_classify_like_the_former_root_paths(self):
+        cases = [
+            ("feat: app", "apps/mac/Sources/ADBuddy/Views/View.swift", "keep", "app"),
+            ("fix: shared", "apps/mac/Sources/ADBuddyCore/Device.swift", "keep", "app mcp"),
+            ("feat: tool", "apps/mac/Sources/ADBuddyMCP/Server.swift", "keep", "mcp"),
+            ("fix: icon", "apps/mac/Resources/EmulatorTweaks/icon.png", "keep", "app"),
+            ("chore: helper", "apps/mac/vendor/emulator/manifest.json", "keep", "app"),
+            ("docs: usage", "apps/mac/docs/mcp.md", "keep", "docs"),
+            ("test: fixture", "apps/mac/Tests/ADBuddyTests/Test.swift", "drop:infra", None),
+            ("chore: scripts", "apps/mac/scripts/tool.sh", "drop:infra", None),
+            ("chore: config", "apps/mac/Package.swift", "drop:no-src", "app"),
+        ]
+        for subject, path, classification, surface in cases:
+            with self.subTest(path=path):
+                self.commit(subject, path, subject)
+                block = self.gather().split("=== COMMIT ")[-1]
+                self.assertIn("CLASSIFICATION: " + classification + "\n", block)
+                self.assertIn("  " + path + "  [", block)
+                if surface:
+                    self.assertIn("SURFACES: " + surface + "\n", block)
+                else:
+                    self.assertNotIn("SURFACES:", block)
+
+    def test_range_spanning_the_mac_app_move_keeps_both_layouts(self):
+        self.commit("feat: before", "Sources/ADBuddy/App.swift")
+        (self.repo / "apps/mac").mkdir(parents=True)
+        self.git("mv", "Sources", "apps/mac/Sources")
+        self.git("commit", "-qm", "refactor: move the Mac app")
+        self.commit("fix: after", "apps/mac/Sources/ADBuddy/App.swift", "changed\n")
+        blocks = self.gather().split("=== COMMIT ")[1:]
+        self.assertEqual(len(blocks), 3)
+        for block in blocks:
+            self.assertIn("CLASSIFICATION: keep\n", block)
+            self.assertIn("SURFACES: app\n", block)
+
     def test_release_date_uses_tag_date_or_build_commit_date(self):
         commit = self.commit("feat: build", "Sources/ADBuddy/App.swift")
         env = dict(os.environ, GIT_COMMITTER_DATE="2026-09-15T12:00:00+0000")
