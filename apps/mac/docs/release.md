@@ -35,7 +35,7 @@ The smaller downloads use `ADBuddy-macos-arm64-<version>.zip` and
 helper and Android server resources.
 
 Every app also includes the emulator helper pinned in
-[the root dependency manifest](../bundled-dependencies.json). Packaging verifies
+[the dependency manifest](../bundled-dependencies.json). Packaging verifies
 its checksum and includes the helper LICENSE/NOTICE and provenance. The same
 package serves every architecture; its native lease helper runs only on Apple silicon.
 Release packaging signs that helper in the app with the release identity, Hardened
@@ -57,7 +57,7 @@ source ZIP on the same release and keep them available. See [recording-backend.m
 
 ## Packaging command
 
-`VERSION` is the source of truth for the release version. Use the repository
+`VERSION` at the repository root is the source of truth for the Mac app's release version. Use the repository
 release helper to synchronize the MCP version, document examples, and packaging
 example, then commit the version change before packaging. The current version is
 `1.0.3`.
@@ -93,7 +93,7 @@ This ad-hoc signs the app and skips notarization. Neither `--local` nor
 
 ## Release flow
 
-The repository [release skill](../.agents/skills/release-adbuddy/SKILL.md)
+The repository [release skill](../../../.agents/skills/release-adbuddy/SKILL.md)
 handles a requested release from version preparation through verified publication.
 On resume, it checks completed stages and continues from the first incomplete
 one. Existing tags and uploaded assets are preserved; conflicts require explicit
@@ -103,7 +103,7 @@ scope.
 1. Prepare and commit the synchronized target version using the release skill,
    or verify the already committed version with its helper's `--check`.
 2. Author and commit the target version entry in `CHANGELOG.md` using the
-   [release-notes-author skill](../.agents/skills/release-notes-author/SKILL.md).
+   [release-notes-author skill](../../../.agents/skills/release-notes-author/SKILL.md).
    It gathers the previous release tag through the intended build commit,
    classifies app, MCP, and documentation changes, and lists landed pull requests.
    The GitHub Release body uses this entry from the exact release commit;
@@ -117,7 +117,7 @@ scope.
 7. Verify the artifact with `codesign`, `spctl`, and `stapler`. Public packaging
    also rebuilds the native recorder from the source ZIP in a fresh directory
    and checks that it runs with a modified FFmpeg library. To rerun that check
-   independently, pass the ZIP path to `scripts/verify_recording_sources.sh`.
+   independently, pass the ZIP path to `apps/mac/scripts/verify_recording_sources.sh`.
 8. With explicit publication authorization, tag the validated release commit
    and upload all three final app ZIPs and the matching recording-source ZIP with
    release notes to GitHub Releases. Follow the

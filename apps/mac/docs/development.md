@@ -4,7 +4,7 @@
 
 - macOS 14 or newer;
 - Xcode, its command-line tools, and a Swift toolchain compatible with
-  `Package.swift`;
+  `apps/mac/Package.swift`;
 - CMake, pkg-config, Python 3, and network access for the first bundled recorder
   build; see [recording-backend.md](recording-backend.md);
 - an Android SDK containing `platform-tools/adb` for live-device checks;
@@ -27,7 +27,8 @@ scripts/build_and_run.sh
 This stops the previous local app instance, builds the SwiftPM package, packages
 and ad-hoc signs `dist/ADBuddy.app`, and launches it. Use the packaged app for
 GUI testing so bundle identity and macOS activation match normal app usage.
-The bundle version comes from `VERSION`.
+The bundle version comes from `VERSION` at the repository root. Commands in this
+guide run from the root; `scripts/` there forwards to `apps/mac/scripts/`.
 
 For a launch smoke check:
 
@@ -49,13 +50,13 @@ scripts/test.sh ADBuddyTests.AndroidVirtualDeviceDetailsServiceTests,ADBuddyTest
 ```
 
 The script builds the tests and invokes XCTest directly. With fully configured
-Xcode, ordinary `swift build` and `swift test` are also available. Unit tests use
+Xcode, ordinary `swift build` and `swift test` are also available from `apps/mac`. Unit tests use
 fake process runners and do not require an Android SDK or connected device;
 passing them does not prove live ADB behavior.
 
 ### Pull request checks
 
-[The Tests workflow](../.github/workflows/tests.yml) runs the complete unit suite
+[The Tests workflow](../../../.github/workflows/tests.yml) runs the complete unit suite
 on every pull request update and on pushes to `main`. It uses a standard
 `macos-26` runner with Xcode 26.6 and invokes `scripts/test.sh`. The stable
 check name is `macOS tests`; GitHub branch protection requires this check to
@@ -84,13 +85,14 @@ Each mode rebuilds and packages the app before starting:
 | `scripts/build_and_run.sh --logs` | Launch and stream logs for the ADBuddy process. |
 | `scripts/build_and_run.sh --telemetry` | Launch and stream logs for the `com.androperator.adbuddy` subsystem. |
 
-Contribution and agent workflow rules are in [AGENTS.md](../AGENTS.md).
+Contribution and agent workflow rules are in the [repository guide](../../../AGENTS.md)
+and the [Mac app guide](../AGENTS.md).
 
 ## Emulator creation prototype
 
 Normal packaged launches use the pinned catalog-capable helper inside ADBuddy.
 The helper version, URL and checksum are defined in
-[the root dependency manifest](../bundled-dependencies.json), which is copied
+[the dependency manifest](../bundled-dependencies.json), which is copied
 into the app. No global helper installation is required. Node.js 24+ must be
 installed separately for creation and deletion. See
 [the bundle pin and rebuild instructions](../vendor/emulator/README.md).
@@ -193,7 +195,7 @@ External Node validation (2026-10-10):
 
 Run `scripts/test.sh ADBuddyTests.EmulatorTweaksTests,ADBuddyTests.EmulatorCreationTests`
 and `scripts/build_and_run.sh --verify`. Confirm the packaged archive hash matches
-`bundled-dependencies.json` and `codesign --verify --deep --strict dist/ADBuddy.app`.
+`apps/mac/bundled-dependencies.json` and `codesign --verify --deep --strict dist/ADBuddy.app`.
 
 In Settings → Emulators, verify status and refresh never patch the SDK. Check the
 appearance tag, support/error state, and version/backup information under Details.
@@ -226,10 +228,10 @@ with a fake helper and a temporary lease folder. Tests must never use the real
 
 ## Release dependency signing checks
 
-Run `python3 scripts/test_sign_emulator_helper.py` on macOS to check signing of the
+Run `python3 apps/mac/scripts/test_sign_emulator_helper.py` on macOS to check signing of the
 native lease helper from the pinned archive, using ad-hoc signing.
 
-Run `python3 scripts/test_sign_emulator_tweaks.py` on macOS with Node installed
+Run `python3 apps/mac/scripts/test_sign_emulator_tweaks.py` on macOS with Node installed
 to validate derived tweaks archives using ad-hoc signing. The checks verify
 upstream integrity validation, unchanged non-native payloads, corrupt-archive
 rejection, and preservation of the original archive when signing fails. They do
@@ -238,7 +240,7 @@ not require a certificate or modify the Android SDK.
 ## Android Auto verification
 
 The bundled helper is the published `@androperator/emulator` 0.4.1 npm archive,
-with its integrity and source commit recorded in `bundled-dependencies.json`.
+with its integrity and source commit recorded in `apps/mac/bundled-dependencies.json`.
 
 Run the emulator helper's `npm run build` and `npm test`, then
 `scripts/test.sh ADBuddyTests.DesktopHeadUnitTests,ADBuddyTests.EmulatorCreationTests`

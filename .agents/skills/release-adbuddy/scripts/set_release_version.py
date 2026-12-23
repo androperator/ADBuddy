@@ -26,31 +26,31 @@ class VersionSurface:
 
 VERSION_SURFACES = (
     VersionSurface(
-        "Sources/ADBuddyMCP/ADBuddyMCPServer.swift",
+        "apps/mac/Sources/ADBuddyMCP/ADBuddyMCPServer.swift",
         re.compile(
             r'(?P<prefix>"serverInfo": \["name": "adbuddy", "version": ")'
             r'(?P<version>[^"]+)(?P<suffix>"\],)'
         ),
     ),
     VersionSurface(
-        "docs/release.md",
+        "apps/mac/docs/release.md",
         re.compile(
             r"(?P<prefix>ADBuddy-macos-universal-)"
             r"(?P<version>[0-9][0-9A-Za-z.+-]*)(?P<suffix>\.zip)"
         ),
     ),
     VersionSurface(
-        "docs/release.md",
+        "apps/mac/docs/release.md",
         re.compile(
             r"(?P<prefix>The current version is\n`)(?P<version>[^`]+)(?P<suffix>`\.)"
         ),
     ),
     VersionSurface(
-        "docs/release.md",
+        "apps/mac/docs/release.md",
         re.compile(r'(?P<prefix>^  version ")(?P<version>[^"]+)(?P<suffix>"$)', re.MULTILINE),
     ),
     VersionSurface(
-        "scripts/package_release.sh",
+        "apps/mac/scripts/package_release.sh",
         re.compile(
             r"(?P<prefix>release version in \$VERSION_FILE must look like )"
             r'(?P<version>[0-9][0-9A-Za-z.+-]*)(?P<suffix>")'
