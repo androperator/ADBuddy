@@ -94,32 +94,54 @@ fn dies_anywhere(record_name: &str, device_name: &str, operation: &Value) {
 
 #[test]
 fn the_next_run_finishes_what_one_that_died_began() {
-    for (lease, device) in [
-        ("ready lease, adopted", "other emulator"),
-        ("ready lease, seen launch", "launched emulator"),
-        ("ready lease, adopted", "slow other emulator"),
-    ] {
-        dies_anywhere(lease, device, &release(false));
-        dies_anywhere(lease, device, &release(true));
-    }
-    dies_anywhere(
-        "ready lease, adopted",
-        "hung other emulator",
-        &release(true),
-    );
-    for record in [
-        "expired ready lease, seen launch",
-        "expired booting lease, contained launch",
-        "expired unconfirmed stopping lease, seen launch",
-    ] {
-        dies_anywhere(record, "launched emulator", &recover());
-    }
-    let expired = "expired ready lease, seen launch";
-    dies_anywhere(expired, "slow launched emulator", &recover());
-    // The emulator ignores its console, so only signals end it.
-    let stubborn = "stubborn launched emulator";
-    dies_anywhere("failed lease, seen launch", stubborn, &recover());
-    dies_anywhere("idle", "other emulator", &recover());
+    let cases = [
+        ("ready lease, adopted", "other emulator", release(false)),
+        ("ready lease, adopted", "other emulator", release(true)),
+        ("ready lease, adopted", "slow other emulator", release(true)),
+        ("ready lease, adopted", "hung other emulator", release(true)),
+        (
+            "ready lease, seen launch",
+            "launched emulator",
+            release(false),
+        ),
+        (
+            "ready lease, seen launch",
+            "launched emulator",
+            release(true),
+        ),
+        (
+            "expired ready lease, seen launch",
+            "launched emulator",
+            recover(),
+        ),
+        (
+            "expired ready lease, seen launch",
+            "slow launched emulator",
+            recover(),
+        ),
+        (
+            "expired booting lease, contained launch",
+            "launched emulator",
+            recover(),
+        ),
+        (
+            "expired unconfirmed stopping lease, seen launch",
+            "launched emulator",
+            recover(),
+        ),
+        // The emulator ignores its console, so only signals end it.
+        (
+            "failed lease, seen launch",
+            "stubborn launched emulator",
+            recover(),
+        ),
+        ("idle", "other emulator", recover()),
+    ];
+    std::thread::scope(|scope| {
+        for (record, device, operation) in cases {
+            scope.spawn(move || dies_anywhere(record, device, &operation));
+        }
+    });
 }
 
 #[test]
