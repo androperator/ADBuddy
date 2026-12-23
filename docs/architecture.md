@@ -10,14 +10,18 @@ which parts exist.
 | --- | --- | --- |
 | ADBuddy for Mac | [`apps/mac`](../apps/mac) | Available |
 | MCP server, `adbuddy-mcp` | [`apps/mac/Sources/ADBuddyMCP`](../apps/mac/Sources/ADBuddyMCP) | Available, bundled with the app |
-| Device library and `adbuddy` command (Rust) | `crates/` | Planned |
+| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development, not released. Lists devices and AVDs, takes screenshots |
 | Apple media framing (Swift) and the screen recorder | `helpers/` | Planned; both are inside `apps/mac` today |
+
+The Rust code has two parts. `crates/core` does the device work; it never prints or reads
+arguments. `crates/cli` is the command: options, JSON results, signals and exit codes.
+A `crates/lease` library for device leases is planned.
 
 ## Boundaries
 
-- **`adbuddy`** will own finding devices and the Android SDK, emulator lifecycle,
-  leases that keep agents off each other's devices, capture, recording, installs and
-  settings. It will run on macOS and Linux. Leases, framing and recording will start
+- **`adbuddy`** finds devices, AVDs and `adb`, and takes screenshots, on macOS and
+  Linux. It will also own emulator lifecycle, leases that keep agents off each other's
+  devices, recording, installs and settings. Leases, framing and recording will start
   as macOS features.
 - **The Mac app** owns windows, menus, notifications, the clipboard, Finder, and
   anything else a person sees. It will call `adbuddy` for device work instead of doing
@@ -35,6 +39,7 @@ are Mac app releases. The command-line tool will have its own version and tags.
 
 ## More
 
+- [The `adbuddy` command](cli.md): results, fields and error codes
 - [Mac app architecture](../apps/mac/docs/architecture.md)
 - [Mac app scope](../apps/mac/docs/product-scope.md)
 - [Development guide](../apps/mac/docs/development.md)
