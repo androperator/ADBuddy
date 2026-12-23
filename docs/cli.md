@@ -31,8 +31,8 @@ npm install --global --allow-remote=all \
   "https://github.com/androperator/ADBuddy/releases/download/cli-v$version/adbuddy-$version.tgz"
 ```
 
-- npm 12 blocks packages from URLs unless `--allow-remote=all` is given. With
-  `--allow-remote=root` it reports success but leaves the program out.
+- npm 12 blocks packages from URLs unless `--allow-remote=all` is given, to `npm ci` too.
+  With `--allow-remote=root` it reports success but leaves the program out.
 - npm installs the program for this computer as an optional package, so it also reports
   success if that download fails. Run `adbuddy version` before relying on an install. The
   result is `BINARY_NOT_INSTALLED` if the program is missing.

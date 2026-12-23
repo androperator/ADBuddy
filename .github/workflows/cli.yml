@@ -72,9 +72,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
-      - name: Test packaging
+          node-version: 22.15.0
+      - name: Test packaging with the oldest supported Node
         run: python3 packaging/tests/test_packaging.py
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Test packaging with npm 12
+        run: npx --yes --package npm@12 -- python3 packaging/tests/test_packaging.py
       - name: Get the programs
         uses: actions/download-artifact@v8
         with:

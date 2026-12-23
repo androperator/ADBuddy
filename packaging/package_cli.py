@@ -96,8 +96,13 @@ def without_owner(entry):
 
 
 def npm_pack(folder, manifest, output):
+    """Returns the packed file's name. npm's own report of it differs between versions."""
     (folder / "package.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    return json.loads(run("npm", "pack", "--json", "--ignore-scripts", "--pack-destination", output, cwd=folder))[0]["filename"]
+    run("npm", "pack", "--silent", "--ignore-scripts", "--pack-destination", output, cwd=folder)
+    name = f"{manifest['name'].removeprefix('@').replace('/', '-')}-{manifest['version']}.tgz"
+    if not (output / name).is_file():
+        raise SystemExit(f"npm pack did not write {name}.")
+    return name
 
 
 def main():
@@ -119,10 +124,8 @@ def main():
         raise SystemExit(f"Rust's library notices are missing: {rust_notices}")
     notices_text = notices(metadata)
 
-    output = options.output.resolve()
-    if output.exists():
-        raise SystemExit(f"{output} already exists.")
-    output.mkdir(parents=True)
+    if options.output.exists():
+        raise SystemExit(f"{options.output} already exists.")
     common = {
         "version": version,
         "license": "Apache-2.0",
@@ -131,6 +134,8 @@ def main():
     }
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
+        output = work / "output"
+        output.mkdir()
         downloads = {}
         for target, program in programs.items():
             system, arch = TARGETS[target][:2]
@@ -163,9 +168,10 @@ def main():
             "optionalDependencies": downloads,
         }, output)
 
-    files = sorted(output.iterdir())
-    sums = "".join(f"{hashlib.sha256(file.read_bytes()).hexdigest()}  {file.name}\n" for file in files)
-    (output / "SHA256SUMS").write_text(sums)
+        files = sorted(output.iterdir())
+        sums = "".join(f"{hashlib.sha256(file.read_bytes()).hexdigest()}  {file.name}\n" for file in files)
+        (output / "SHA256SUMS").write_text(sums)
+        shutil.copytree(output, options.output)  # Only once everything worked.
     sys.stdout.write(sums)
 
 

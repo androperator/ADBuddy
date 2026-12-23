@@ -53,8 +53,8 @@ Python 3.10 or later and Node 22.15 or later.
 Only when the user asks. Raise the version in `Cargo.toml` (`0.1.0-dev.2`), run
 `cargo check` to update `Cargo.lock`, and merge that. Then push the tag `cli-v` plus the
 version on that `main` commit. The prerelease workflow tests, packs, publishes and installs
-it. If a job fails, rerun the failed jobs. Never replace the files of a published version;
-publish the next one. Nothing publishes to npm yet.
+it. If a job fails, rerun the failed jobs. Never replace the files of a published version,
+or move or delete its tag; publish the next one. Nothing publishes to npm yet.
 
 ## How a change is built
 
