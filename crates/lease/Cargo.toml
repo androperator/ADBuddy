@@ -1,0 +1,21 @@
+[package]
+name = "adbuddy-lease"
+description = "Leases that keep people and agents off each other's Android devices"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[lints]
+workspace = true
+
+[dependencies]
+adbuddy-core.workspace = true
+libc.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+tempfile.workspace = true

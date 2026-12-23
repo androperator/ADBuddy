@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cli"]
+members = ["crates/core", "crates/lease", "crates/cli"]
 
 [workspace.package]
 version = "0.1.0-dev.1"
@@ -11,10 +11,12 @@ publish = false
 
 [workspace.dependencies]
 adbuddy-core = { path = "crates/core" }
+base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

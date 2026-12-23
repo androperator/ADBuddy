@@ -9,5 +9,6 @@ pub mod error;
 pub mod host;
 pub mod process;
 pub mod screenshot;
+pub mod wire;
 
 pub use error::{Code, Error, Result};

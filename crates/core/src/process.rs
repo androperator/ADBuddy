@@ -5,6 +5,7 @@ use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// How long to keep reading after the program exits while something it started still
@@ -15,6 +16,15 @@ const EXIT_CHECK: Duration = Duration::from_millis(25);
 /// How long to wait for the kernel to end a killed program.
 const KILL_WAIT: Duration = Duration::from_secs(2);
 const STDERR_LIMIT: usize = 64 * 1024;
+
+/// Taken while starting any program, from creating its pipes until it has them.
+///
+/// macOS marks a new pipe close-on-exec in a second step. Without this, a program started
+/// by another thread in between would keep the pipe open for as long as it runs.
+pub fn spawn_lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// Tells every running command to stop. Once requested it stays requested.
 pub struct Cancel {
@@ -93,12 +103,14 @@ pub fn run(command: &mut Command, limits: Limits) -> io::Result<Output> {
     if limits.cancel.is_requested() {
         return Ok(output);
     }
+    let starting = spawn_lock();
     let child = command
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    drop(starting);
     let mut group = Group {
         child,
         finished: false,
@@ -116,12 +128,52 @@ pub fn run(command: &mut Command, limits: Limits) -> io::Result<Output> {
     Ok(output)
 }
 
-/// Why [`write_all`] stopped early.
+/// Why reading or writing stopped early.
 #[derive(Debug)]
-pub enum WriteStopped {
+pub enum Stopped {
     TimedOut,
     Canceled,
     Failed(io::Error),
+}
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Stopped::TimedOut => f.write_str("it took too long"),
+            Stopped::Canceled => f.write_str("it was canceled"),
+            Stopped::Failed(error) => error.fmt(f),
+        }
+    }
+}
+
+/// Waits until `fd` is ready for `events`, such as `POLLIN`.
+pub(crate) fn wait_until_ready(
+    fd: BorrowedFd,
+    events: libc::c_short,
+    deadline: Instant,
+    cancel: Option<&Cancel>,
+) -> std::result::Result<(), Stopped> {
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(Stopped::TimedOut);
+        }
+        let mut fds = [
+            poll_fd(cancel.map_or(-1, |cancel| cancel.reader.as_raw_fd())),
+            libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events,
+                revents: 0,
+            },
+        ];
+        poll(&mut fds, deadline - now).map_err(Stopped::Failed)?;
+        if fds[0].revents != 0 {
+            return Err(Stopped::Canceled);
+        }
+        if fds[1].revents != 0 {
+            return Ok(());
+        }
+    }
 }
 
 /// Writes all of `bytes`, giving up at the deadline or on cancellation even if whoever
@@ -130,28 +182,10 @@ pub fn write_all(
     output: BorrowedFd,
     mut bytes: &[u8],
     deadline: Instant,
-    cancel: &Cancel,
-) -> std::result::Result<(), WriteStopped> {
+    cancel: Option<&Cancel>,
+) -> std::result::Result<(), Stopped> {
     while !bytes.is_empty() {
-        let now = Instant::now();
-        if now >= deadline {
-            return Err(WriteStopped::TimedOut);
-        }
-        let mut fds = [
-            poll_fd(cancel.reader.as_raw_fd()),
-            libc::pollfd {
-                fd: output.as_raw_fd(),
-                events: libc::POLLOUT,
-                revents: 0,
-            },
-        ];
-        poll(&mut fds, deadline - now).map_err(WriteStopped::Failed)?;
-        if fds[0].revents != 0 {
-            return Err(WriteStopped::Canceled);
-        }
-        if fds[1].revents == 0 {
-            continue;
-        }
+        wait_until_ready(output, libc::POLLOUT, deadline, cancel)?;
         // A pipe that is ready has room for this much, so the write cannot block. Making
         // the pipe nonblocking instead would affect every program that shares it.
         let length = bytes.len().min(libc::PIPE_BUF);
@@ -162,7 +196,7 @@ pub fn write_all(
         } else {
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::Interrupted {
-                return Err(WriteStopped::Failed(error));
+                return Err(Stopped::Failed(error));
             }
         }
     }
@@ -447,15 +481,17 @@ mod tests {
 
     #[test]
     fn ends_a_program_that_writes_too_much() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("pid");
         let output = run_with(
-            "echo $$ >&2; exec cat /dev/zero",
+            &format!("echo $$ > '{}'; exec cat /dev/zero", file.display()),
             LONG,
             1000,
             &Cancel::new().unwrap(),
         );
         assert_eq!(output.ending, Ending::TooMuchOutput);
         assert_eq!(output.stdout.len(), 1000);
-        assert!(is_gone(text(&output.stderr)));
+        assert!(is_gone(&std::fs::read_to_string(file).unwrap()));
     }
 
     #[test]

@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "description": "The published tools that share the lease files, for the tests in ../old_engines.rs",
+  "dependencies": {
+    "engine-0.4.0": "npm:@androperator/emulator@0.4.0",
+    "engine-0.4.1": "npm:@androperator/emulator@0.4.1"
+  }
+}
