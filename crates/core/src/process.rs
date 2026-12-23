@@ -1,0 +1,543 @@
+//! Runs a program to completion with output limits, a deadline and cancellation, and
+//! writes output under the same terms.
+
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// How long to keep reading after the program exits while something it started still
+/// holds its output open.
+const DRAIN_LIMIT: Duration = Duration::from_millis(100);
+/// How often to look for an exit while output is open.
+const EXIT_CHECK: Duration = Duration::from_millis(25);
+/// How long to wait for the kernel to end a killed program.
+const KILL_WAIT: Duration = Duration::from_secs(2);
+const STDERR_LIMIT: usize = 64 * 1024;
+
+/// Tells every running command to stop. Once requested it stays requested.
+pub struct Cancel {
+    // The byte written by `request` is never read, so every waiting command sees it.
+    reader: PipeReader,
+    writer: PipeWriter,
+}
+
+impl Cancel {
+    pub fn new() -> io::Result<Self> {
+        let (reader, writer) = io::pipe()?;
+        set_nonblocking(writer.as_raw_fd())?;
+        Ok(Self { reader, writer })
+    }
+
+    pub fn request(&self) {
+        let _ = (&self.writer).write(&[1]);
+    }
+
+    /// For a signal handler, which may only call `write`. Writing one byte is a request.
+    pub fn signal_fd(&self) -> RawFd {
+        self.writer.as_raw_fd()
+    }
+
+    pub fn is_requested(&self) -> bool {
+        let mut fds = [poll_fd(self.reader.as_raw_fd())];
+        poll(&mut fds, Duration::ZERO).is_ok() && fds[0].revents != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    Exited(i32),
+    Signaled(i32),
+    TimedOut,
+    Canceled,
+    TooMuchOutput,
+}
+
+#[derive(Debug)]
+pub struct Output {
+    pub ending: Ending,
+    /// Everything received, whatever the ending.
+    pub stdout: Vec<u8>,
+    /// The first 64 KiB.
+    pub stderr: Vec<u8>,
+    /// How much stderr there was in total.
+    pub stderr_bytes: u64,
+}
+
+impl Output {
+    pub fn succeeded(&self) -> bool {
+        self.ending == Ending::Exited(0)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Limits<'a> {
+    pub deadline: Instant,
+    /// The program is ended if it writes more than this.
+    pub stdout: usize,
+    pub cancel: &'a Cancel,
+}
+
+/// Runs `command` in its own process group with no input.
+///
+/// Whatever the ending, everything left in the group is killed. A program that moved to
+/// its own session, as the adb server does, keeps running.
+pub fn run(command: &mut Command, limits: Limits) -> io::Result<Output> {
+    let mut output = Output {
+        ending: Ending::Canceled,
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        stderr_bytes: 0,
+    };
+    if limits.cancel.is_requested() {
+        return Ok(output);
+    }
+    let child = command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut group = Group {
+        child,
+        finished: false,
+    };
+    let stopped = collect(&mut group.child, limits, &mut output)?;
+    let status = group.finish();
+    output.ending = match (stopped, status) {
+        (Some(ending), _) => ending,
+        (None, Some(status)) => match status.signal() {
+            Some(signal) => Ending::Signaled(signal),
+            None => Ending::Exited(status.code().unwrap_or(-1)),
+        },
+        (None, None) => Ending::TimedOut,
+    };
+    Ok(output)
+}
+
+/// Why [`write_all`] stopped early.
+#[derive(Debug)]
+pub enum WriteStopped {
+    TimedOut,
+    Canceled,
+    Failed(io::Error),
+}
+
+/// Writes all of `bytes`, giving up at the deadline or on cancellation even if whoever
+/// holds the other end of a pipe never reads.
+pub fn write_all(
+    output: BorrowedFd,
+    mut bytes: &[u8],
+    deadline: Instant,
+    cancel: &Cancel,
+) -> std::result::Result<(), WriteStopped> {
+    while !bytes.is_empty() {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(WriteStopped::TimedOut);
+        }
+        let mut fds = [
+            poll_fd(cancel.reader.as_raw_fd()),
+            libc::pollfd {
+                fd: output.as_raw_fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            },
+        ];
+        poll(&mut fds, deadline - now).map_err(WriteStopped::Failed)?;
+        if fds[0].revents != 0 {
+            return Err(WriteStopped::Canceled);
+        }
+        if fds[1].revents == 0 {
+            continue;
+        }
+        // A pipe that is ready has room for this much, so the write cannot block. Making
+        // the pipe nonblocking instead would affect every program that shares it.
+        let length = bytes.len().min(libc::PIPE_BUF);
+        // SAFETY: the pointer and length describe the start of `bytes`.
+        let written = unsafe { libc::write(output.as_raw_fd(), bytes.as_ptr().cast(), length) };
+        if written >= 0 {
+            bytes = &bytes[written as usize..];
+        } else {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(WriteStopped::Failed(error));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Kills the group even when `run` returns early with an error.
+struct Group {
+    child: Child,
+    finished: bool,
+}
+
+impl Group {
+    fn finish(&mut self) -> Option<std::process::ExitStatus> {
+        self.finished = true;
+        // The leader has not been reaped, so its ID still belongs to this group. Killing
+        // after reaping could hit an unrelated group that was given the same ID.
+        // SAFETY: `kill` takes no pointers.
+        unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
+        let give_up = Instant::now() + KILL_WAIT;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) if Instant::now() < give_up => {
+                    std::thread::sleep(Duration::from_millis(2))
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.finish();
+        }
+    }
+}
+
+/// Reads until the program exits. Returns why it has to be stopped, if it does.
+fn collect(child: &mut Child, limits: Limits, output: &mut Output) -> io::Result<Option<Ending>> {
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    for fd in [
+        stdout.as_ref().map(AsRawFd::as_raw_fd),
+        stderr.as_ref().map(AsRawFd::as_raw_fd),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        set_nonblocking(fd)?;
+    }
+    let mut drain_until: Option<Instant> = None;
+    loop {
+        let now = Instant::now();
+        if drain_until.is_none() && has_exited(child)? {
+            drain_until = Some(now + DRAIN_LIMIT);
+        }
+        let open = stdout.is_some() || stderr.is_some();
+        if let Some(until) = drain_until
+            && (!open || now >= until)
+        {
+            return Ok(None);
+        }
+        if now >= limits.deadline {
+            return Ok(Some(Ending::TimedOut));
+        }
+
+        // With the output closed the exit is moments away, so look again sooner.
+        let check = if open {
+            EXIT_CHECK
+        } else {
+            Duration::from_millis(1)
+        };
+        let wait = check.min(limits.deadline - now);
+        let mut fds = [
+            poll_fd(limits.cancel.reader.as_raw_fd()),
+            poll_fd(stdout.as_ref().map_or(-1, AsRawFd::as_raw_fd)),
+            poll_fd(stderr.as_ref().map_or(-1, AsRawFd::as_raw_fd)),
+        ];
+        poll(&mut fds, wait)?;
+        if fds[1].revents != 0
+            && let Some(pipe) = &mut stdout
+        {
+            match read_some(pipe)? {
+                Chunk::Data(bytes) => {
+                    let room = limits.stdout - output.stdout.len();
+                    output.stdout.extend(&bytes[..bytes.len().min(room)]);
+                    if bytes.len() > room {
+                        return Ok(Some(Ending::TooMuchOutput));
+                    }
+                }
+                Chunk::Closed => stdout = None,
+                Chunk::Nothing => {}
+            }
+        }
+        if fds[2].revents != 0
+            && let Some(pipe) = &mut stderr
+        {
+            match read_some(pipe)? {
+                Chunk::Data(bytes) => {
+                    output.stderr_bytes += bytes.len() as u64;
+                    let room = STDERR_LIMIT - output.stderr.len();
+                    output.stderr.extend(&bytes[..bytes.len().min(room)]);
+                }
+                Chunk::Closed => stderr = None,
+                Chunk::Nothing => {}
+            }
+        }
+        // Checked last, so that output which has already arrived is kept.
+        if fds[0].revents != 0 {
+            return Ok(Some(Ending::Canceled));
+        }
+    }
+}
+
+enum Chunk {
+    Data(Vec<u8>),
+    Closed,
+    Nothing,
+}
+
+fn read_some(pipe: &mut impl Read) -> io::Result<Chunk> {
+    let mut buffer = vec![0; 64 * 1024];
+    match pipe.read(&mut buffer) {
+        Ok(0) => Ok(Chunk::Closed),
+        Ok(count) => {
+            buffer.truncate(count);
+            Ok(Chunk::Data(buffer))
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(Chunk::Nothing)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether the program has exited, leaving it unreaped.
+fn has_exited(child: &Child) -> io::Result<bool> {
+    loop {
+        // SAFETY: an all-zero `siginfo_t` is valid, and `waitid` only writes to it.
+        let (result, pid) = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let result = libc::waitid(
+                libc::P_PID,
+                child.id() as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            );
+            (result, info.si_pid())
+        };
+        if result == 0 {
+            return Ok(pid != 0);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+fn poll_fd(fd: RawFd) -> libc::pollfd {
+    libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    }
+}
+
+/// Waits for any descriptor. Being interrupted by a signal counts as nothing ready.
+fn poll(fds: &mut [libc::pollfd], wait: Duration) -> io::Result<()> {
+    let milliseconds = wait.as_micros().div_ceil(1000) as i32;
+    // SAFETY: the pointer and length describe `fds`, which outlives the call.
+    let result = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, milliseconds) };
+    if result < 0 {
+        let error = io::Error::last_os_error();
+        for fd in fds {
+            fd.revents = 0;
+        }
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+fn set_nonblocking(fd: RawFd) -> io::Result<()> {
+    // SAFETY: callers pass a descriptor they own and keep open during this call.
+    let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+    // SAFETY: `fcntl` with these commands takes no pointers.
+    unsafe {
+        let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
+        if flags < 0 || libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    fn run_with(script: &str, timeout: Duration, stdout: usize, cancel: &Cancel) -> Output {
+        run(
+            &mut shell(script),
+            Limits {
+                deadline: Instant::now() + timeout,
+                stdout,
+                cancel,
+            },
+        )
+        .unwrap()
+    }
+
+    fn run_script(script: &str, timeout: Duration) -> Output {
+        run_with(script, timeout, 1 << 20, &Cancel::new().unwrap())
+    }
+
+    const LONG: Duration = Duration::from_secs(20);
+
+    /// Whether a process is running. One that has exited but is not yet reaped by its new
+    /// parent still answers `kill`, so give it a moment.
+    fn is_gone(pid: &str) -> bool {
+        let pid: i32 = pid.trim().parse().unwrap();
+        for _ in 0..200 {
+            // SAFETY: signal 0 only checks that the process exists.
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    fn text(bytes: &[u8]) -> &str {
+        std::str::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn reports_output_and_exit_code() {
+        let output = run_script("echo out; echo err >&2; exit 3", LONG);
+        assert_eq!(output.ending, Ending::Exited(3));
+        assert_eq!(output.stdout, b"out\n");
+        assert_eq!(output.stderr, b"err\n");
+    }
+
+    #[test]
+    fn reports_a_signal() {
+        let output = run_script("kill -9 $$", LONG);
+        assert_eq!(output.ending, Ending::Signaled(9));
+    }
+
+    #[test]
+    fn gives_the_program_no_input() {
+        assert!(run_script("cat", LONG).succeeded());
+    }
+
+    #[test]
+    fn reads_more_than_a_pipe_holds_from_both_streams() {
+        let output = run_script(
+            "head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2",
+            LONG,
+        );
+        assert!(output.succeeded());
+        assert_eq!(output.stdout.len(), 300_000);
+        assert_eq!(output.stderr.len(), STDERR_LIMIT);
+        assert_eq!(output.stderr_bytes, 300_000);
+    }
+
+    #[test]
+    fn ends_a_program_that_writes_too_much() {
+        let output = run_with(
+            "echo $$ >&2; exec cat /dev/zero",
+            LONG,
+            1000,
+            &Cancel::new().unwrap(),
+        );
+        assert_eq!(output.ending, Ending::TooMuchOutput);
+        assert_eq!(output.stdout.len(), 1000);
+        assert!(is_gone(text(&output.stderr)));
+    }
+
+    #[test]
+    fn exactly_the_limit_is_allowed() {
+        let output = run_with("printf 12345", LONG, 5, &Cancel::new().unwrap());
+        assert!(output.succeeded());
+        assert_eq!(output.stdout, b"12345");
+    }
+
+    #[test]
+    fn deadline_kills_the_whole_group_and_keeps_output() {
+        let output = run_script(
+            "trap '' TERM; sleep 60 & echo $!; wait",
+            Duration::from_secs(2),
+        );
+        assert_eq!(output.ending, Ending::TimedOut);
+        assert!(is_gone(text(&output.stdout)));
+    }
+
+    #[test]
+    fn deadline_applies_after_output_closes() {
+        let output = run_script(
+            "exec >/dev/null 2>&1; exec sleep 60",
+            Duration::from_millis(300),
+        );
+        assert_eq!(output.ending, Ending::TimedOut);
+    }
+
+    #[test]
+    fn a_leftover_child_neither_delays_the_result_nor_survives() {
+        let start = Instant::now();
+        let output = run_script("sleep 60 & echo $!", LONG);
+        assert!(output.succeeded());
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "waited for the child"
+        );
+        assert!(is_gone(text(&output.stdout)));
+    }
+
+    #[test]
+    fn a_program_in_its_own_session_survives() {
+        // The adb server does this when a command starts it.
+        let output = run_script(
+            "perl -MPOSIX -e 'if (my $p = fork) { waitpid($p, 1); sleep 1; print $p; exit } \
+             setsid; open STDOUT, \">/dev/null\"; open STDERR, \">/dev/null\"; exec \"sleep\", \"60\"'",
+            LONG,
+        );
+        let pid: i32 = text(&output.stdout).parse().unwrap();
+        // SAFETY: signals the `sleep` this test started.
+        let killed = unsafe { libc::kill(pid, libc::SIGKILL) };
+        assert_eq!(killed, 0, "it did not survive");
+    }
+
+    #[test]
+    fn cancel_ends_every_running_command() {
+        let cancel = Cancel::new().unwrap();
+        std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..3)
+                .map(|_| scope.spawn(|| run_with("echo $$; exec sleep 60", LONG, 100, &cancel)))
+                .collect();
+            std::thread::sleep(Duration::from_millis(300));
+            cancel.request();
+            for run in runs {
+                let output = run.join().unwrap();
+                assert_eq!(output.ending, Ending::Canceled);
+                assert!(output.stdout.is_empty() || is_gone(text(&output.stdout)));
+            }
+        });
+        let late = run_with("echo ran", LONG, 100, &cancel);
+        assert_eq!(late.ending, Ending::Canceled);
+        assert!(late.stdout.is_empty(), "started after cancellation");
+    }
+
+    #[test]
+    fn a_missing_program_is_an_error() {
+        let cancel = Cancel::new().unwrap();
+        let limits = Limits {
+            deadline: Instant::now() + LONG,
+            stdout: 1,
+            cancel: &cancel,
+        };
+        assert!(run(&mut Command::new("/no/such/program"), limits).is_err());
+    }
+}

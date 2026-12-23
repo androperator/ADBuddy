@@ -6,18 +6,23 @@ ADBuddy gives people and coding agents one dependable way to work with Android
 devices from a computer. The project is becoming a command-line tool and library,
 `adbuddy`, that other tools build on. ADBuddy for Mac will be a native app on top of it.
 
-Today only the Mac app and its bundled MCP server exist. Read
+People can use the Mac app and its bundled MCP server today. The command-line tool is
+in development and has not been released. Read
 [docs/architecture.md](docs/architecture.md) for the layout, what is planned, and
 which part owns what. Do not describe planned parts as available.
 
 ## Where to work
 
+- **Command-line tool:** `crates`. Keep device work in `crates/core`, which never prints,
+  and options, JSON and signals in `crates/cli`. [docs/cli.md](docs/cli.md) is the
+  contract: update it with any change to a command, field or error code.
 - **Mac app, MCP server, packaging:** `apps/mac`. Read
   [apps/mac/AGENTS.md](apps/mac/AGENTS.md) before changing anything there,
   including its documentation.
 - **Release tooling:** `.agents/skills`. The release skills and `VERSION` cover the
   Mac app.
-- **Root `scripts/`:** short forwarders to the Mac app's scripts. Keep logic out of them.
+- **Root `scripts/`:** `check_cli.sh`, and short forwarders to the Mac app's scripts.
+  Keep logic out of the forwarders.
 
 ## Language and platform
 
@@ -27,6 +32,17 @@ which part owns what. Do not describe planned parts as available.
   exists there. Until then, extend the Mac app's existing services.
 - When the Mac app switches a feature to the command-line tool, delete the app's own
   version in the same pull request.
+
+## Checking the command-line tool
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+Tests run the real program against a stand-in for `adb` and never touch a device. CI
+also covers Intel Macs and both kinds of Linux.
 
 ## How a change is built
 

@@ -1,0 +1,1095 @@
+//! Runs the real program against a stand-in for adb.
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_adbuddy");
+const PHONE: &str = "PHONE1 device usb:1-1 product:p model:Pixel_9 device:tokay transport_id:7";
+
+/// A temporary home folder with a fake adb in it.
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new(scenario: &str) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("out")).unwrap();
+        let fixture = Self {
+            root: root.canonicalize().unwrap(),
+        };
+        fixture.add_adb("adb");
+        fs::write(fixture.path("scenario"), scenario).unwrap();
+        fixture
+    }
+
+    /// A fake adb that lists `devices` and otherwise runs `scenario`.
+    fn listing(devices: &[&str], scenario: &str) -> Self {
+        let list = devices.join("\n");
+        Self::new(&format!(
+            "if [ \"$1\" = devices ]; then cat <<'END'\nList of devices attached\n{list}\n\nEND\nexit; fi\n{scenario}"
+        ))
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+
+    fn write(&self, name: &str, contents: impl AsRef<[u8]>) {
+        fs::create_dir_all(self.path(name).parent().unwrap()).unwrap();
+        fs::write(self.path(name), contents).unwrap();
+    }
+
+    fn add_adb(&self, name: &str) {
+        fs::create_dir_all(self.path(name).parent().unwrap()).unwrap();
+        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/adb");
+        symlink(real, self.path(name)).unwrap();
+    }
+
+    /// The program with nothing inherited from whoever runs the tests.
+    fn bare(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(PROGRAM);
+        command
+            .args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &self.root)
+            .current_dir(&self.root)
+            .stdin(Stdio::null());
+        // A shell starts background jobs with Ctrl-C ignored, which programs inherit.
+        // SAFETY: `signal` may be called between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                for number in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                    libc::signal(number, libc::SIG_DFL);
+                }
+                Ok(())
+            });
+        }
+        command
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.bare(args);
+        command.env("ADB_PATH", self.path("adb"));
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Reply {
+        Reply::from(self.command(args).output().unwrap())
+    }
+
+    fn lines(&self, name: &str) -> Vec<String> {
+        let text = fs::read_to_string(self.path(name)).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    /// Files in the output folder.
+    fn outputs(&self) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(self.path("out"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn wait_for(&self, name: &str) -> String {
+        let give_up = Instant::now() + Duration::from_secs(20);
+        loop {
+            match fs::read_to_string(self.path(name)) {
+                Ok(text) if text.ends_with('\n') => return text.trim().to_owned(),
+                _ if Instant::now() > give_up => panic!("{name} was never written"),
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(self.path("locked"), fs::Permissions::from_mode(0o755));
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[derive(Debug)]
+struct Reply {
+    exit: Option<i32>,
+    json: Value,
+}
+
+impl From<Output> for Reply {
+    fn from(output: Output) -> Self {
+        assert_eq!(output.status.signal(), None);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "",
+            "wrote to stderr"
+        );
+        Self {
+            exit: output.status.code(),
+            json: one_object(&output.stdout),
+        }
+    }
+}
+
+fn one_object(bytes: &[u8]) -> Value {
+    let text = std::str::from_utf8(bytes).unwrap();
+    assert_eq!(text.matches('\n').count(), 1, "not one line: {text}");
+    let json: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(json["protocolVersion"], 1);
+    json
+}
+
+impl Reply {
+    #[track_caller]
+    fn data(&self) -> &Value {
+        assert_eq!(
+            (self.exit, &self.json["ok"]),
+            (Some(0), &json!(true)),
+            "{self:?}"
+        );
+        &self.json["data"]
+    }
+
+    #[track_caller]
+    fn error(&self, code: &str) -> &Value {
+        assert_eq!(
+            (self.exit, &self.json["ok"]),
+            (Some(1), &json!(false)),
+            "{self:?}"
+        );
+        assert_eq!(self.json["error"]["code"], code, "{self:?}");
+        &self.json["error"]
+    }
+}
+
+fn is_gone(pid: &str) -> bool {
+    let pid: i32 = pid.parse().unwrap();
+    (0..300).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) != 0 }
+    })
+}
+
+fn signal(child: &Child, signal: i32) {
+    // SAFETY: the child has not been waited for, so its ID is still its own.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+}
+
+/// A complete 2 × 3 image. The checksums are not real; nothing here decodes it.
+fn png() -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend(b"\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x03\x08\x06\0\0\0crc!");
+    bytes.extend(b"\0\0\0\x04IDATdatacrc!");
+    bytes.extend(b"\0\0\0\0IENDcrc!");
+    bytes
+}
+
+/// One connected phone whose `screencap` runs `scenario`, with the image in `image.png`.
+fn phone(scenario: &str) -> Fixture {
+    let fixture = Fixture::listing(&[PHONE], scenario);
+    fixture.write("image.png", png());
+    fixture
+}
+
+const SEND_IMAGE: &str = "cat \"$folder/image.png\"";
+const SAVE: [&str; 3] = ["screenshot", "--output", "out/shot.png"];
+
+// Contract
+
+#[test]
+fn reports_wrong_usage_as_json() {
+    let fixture = Fixture::new("");
+    for args in [
+        &[][..],
+        &["nope"],
+        &["devices", "--nope"],
+        &["devices", "--timeout", "5"],
+        &["devices", "--adb", "a", "--sdk", "b"],
+        &["screenshot"],
+        &["screenshot", "--output", "a", "--display", "x; reboot"],
+    ] {
+        let reply = fixture.run(args);
+        assert_eq!(reply.exit, Some(2), "{args:?}");
+        assert_eq!(reply.json["error"]["code"], "USAGE", "{args:?}");
+        assert_ne!(reply.json["error"]["message"], "", "{args:?}");
+    }
+    assert!(fixture.lines("calls").is_empty(), "ran adb");
+}
+
+#[test]
+fn describes_itself() {
+    let fixture = Fixture::new("");
+    let version = fixture.run(&["version"]);
+    assert_eq!(version.data()["version"], env!("CARGO_PKG_VERSION"));
+    let capabilities = fixture.run(&["capabilities"]);
+    assert_eq!(
+        capabilities.data()["commands"],
+        json!(["devices", "avds", "screenshot", "version", "capabilities"])
+    );
+    assert_eq!(capabilities.data()["leases"]["available"], false);
+    let help = fixture.command(&["--help"]).output().unwrap();
+    assert!(help.status.success() && help.stdout.starts_with(b"Work with"));
+}
+
+#[test]
+fn an_undelivered_answer_is_a_failure() {
+    let fixture = Fixture::new("");
+    let mut command = fixture.command(&["version"]);
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = command.stdout(writer).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stderr, b"");
+}
+
+// Finding adb
+
+#[test]
+fn finds_adb_in_order() {
+    let fixture = Fixture::listing(&[], "");
+    for place in [
+        "option/adb",
+        "sdk/platform-tools/adb",
+        "variable/adb",
+        "home/platform-tools/adb",
+        "root/platform-tools/adb",
+        "path/adb",
+        "Library/Android/sdk/platform-tools/adb",
+    ] {
+        fixture.add_adb(place);
+        let folder = fixture.path(place);
+        fs::copy(
+            fixture.path("scenario"),
+            folder.parent().unwrap().join("scenario"),
+        )
+        .unwrap();
+    }
+    let in_fixture = |name: &str| fixture.path(name).into_os_string();
+    let mut path = in_fixture("path");
+    path.push(":/usr/bin:/bin");
+    let mut variables = vec![
+        ("ADB_PATH", in_fixture("variable/adb")),
+        ("ANDROID_HOME", in_fixture("home")),
+        ("ANDROID_SDK_ROOT", in_fixture("root")),
+        ("PATH", path),
+    ];
+    let run = |options: &[&str], variables: &[(&str, std::ffi::OsString)]| {
+        let mut command = fixture.bare(&[&["devices"], options].concat());
+        command.envs(variables.iter().cloned());
+        let reply = Reply::from(command.output().unwrap());
+        let adb = &reply.data()["adb"];
+        let path = Path::new(adb["path"].as_str().unwrap());
+        let place = path.strip_prefix(&fixture.root).unwrap();
+        (
+            adb["source"].as_str().unwrap().to_owned(),
+            place.to_str().unwrap().to_owned(),
+        )
+    };
+    let found = |source: &str, place: &str| (source.to_owned(), place.to_owned());
+
+    assert_eq!(
+        run(&["--adb", "option/adb"], &variables),
+        found("--adb", "option/adb")
+    );
+    assert_eq!(
+        run(&["--sdk", "sdk"], &variables),
+        found("--sdk", "sdk/platform-tools/adb")
+    );
+    for (source, place) in [
+        ("ADB_PATH", "variable/adb"),
+        ("ANDROID_HOME", "home/platform-tools/adb"),
+        ("ANDROID_SDK_ROOT", "root/platform-tools/adb"),
+        ("PATH", "path/adb"),
+    ] {
+        assert_eq!(run(&[], &variables), found(source, place));
+        variables.remove(0);
+    }
+    // As when a Mac app is opened from Finder.
+    assert_eq!(
+        run(&[], &[]),
+        found("standardLocation", "Library/Android/sdk/platform-tools/adb")
+    );
+}
+
+#[test]
+fn never_replaces_an_explicit_choice() {
+    let fixture = Fixture::listing(&[], "");
+    fixture.add_adb("good/platform-tools/adb");
+    fixture.write("plain", "not a program");
+    symlink(PROGRAM, fixture.path("ourselves")).unwrap();
+    for (path, problem) in [
+        ("missing", "does not exist"),
+        ("plain", "is not a program"),
+        ("out", "is not a program"),
+        ("ourselves", "is adbuddy itself"),
+        ("", "blank"),
+    ] {
+        let mut command = fixture.bare(&["devices"]);
+        command.env("ANDROID_HOME", fixture.path("good"));
+        command.env(
+            "ADB_PATH",
+            if path.is_empty() {
+                PathBuf::new()
+            } else {
+                fixture.path(path)
+            },
+        );
+        let reply = Reply::from(command.output().unwrap());
+        let message = reply.error("ADB_INVALID")["message"].as_str().unwrap();
+        assert!(message.contains(problem), "{path}: {message}");
+    }
+    // A blank folder must not mean the current one.
+    fixture.add_adb("platform-tools/adb");
+    fixture.write("platform-tools/scenario", "echo List of devices attached");
+    for sdk in ["nowhere", " "] {
+        fixture.run(&["devices", "--sdk", sdk]).error("ADB_INVALID");
+    }
+}
+
+#[test]
+fn skips_unusable_places_and_ourselves() {
+    let fixture = Fixture::listing(&[], "");
+    fs::create_dir(fixture.path("guard")).unwrap();
+    symlink(PROGRAM, fixture.path("guard/adb")).unwrap();
+    let path = format!("guard:{0}/guard:{0}", fixture.root.display());
+    let output = fixture
+        .bare(&["devices"])
+        .env("ANDROID_HOME", " ")
+        .env("ANDROID_SDK_ROOT", fixture.path("nowhere"))
+        .env("PATH", path + ":/usr/bin:/bin")
+        .output()
+        .unwrap();
+    let reply = Reply::from(output);
+    assert_eq!(reply.data()["adb"]["source"], "PATH");
+    assert_eq!(
+        reply.data()["adb"]["path"],
+        fixture.path("adb").to_str().unwrap()
+    );
+}
+
+#[test]
+fn says_where_it_looked_for_adb() {
+    let fixture = Fixture::new("");
+    let mut command = fixture.bare(&["devices"]);
+    command.env("PATH", fixture.path("empty"));
+    let reply = Reply::from(command.output().unwrap());
+    let searched = reply.error("ADB_NOT_FOUND")["details"]["searched"].clone();
+    let expected = [
+        "empty/adb",
+        "Library/Android/sdk/platform-tools/adb",
+        "Android/Sdk/platform-tools/adb",
+    ]
+    .map(|place| fixture.path(place).to_str().unwrap().to_owned());
+    assert_eq!(searched, json!(expected));
+}
+
+// Devices
+
+const EMULATOR: &str =
+    "emulator-5554 device product:s model:sdk_gphone device:emu64a transport_id:4";
+
+#[test]
+fn lists_devices_with_their_identity() {
+    let fixture = Fixture::listing(
+        &[
+            PHONE,
+            EMULATOR,
+            "emulator-5585 device model:x device:droidsim transport_id:9",
+            "PHONE2 unauthorized usb:1-2 transport_id:11",
+        ],
+        r#"case "$*" in
+        "-s emulator-5554 emu avd name") printf 'Pixel_9\r\nOK\r\n';;
+        "-s emulator-5554 emu avd path") printf '%s\r\nOK\r\n' "$folder/link.avd";;
+        "-s emulator-5585 shell getprop ro.droidsim.instance") echo my-app;;
+        *) exit 9;;
+        esac"#,
+    );
+    fs::create_dir(fixture.path("real.avd")).unwrap();
+    symlink(fixture.path("real.avd"), fixture.path("link.avd")).unwrap();
+    let reply = fixture.run(&["devices"]);
+    let devices = &reply.data()["devices"];
+    assert_eq!(
+        devices[0],
+        json!({
+            "serial": "PHONE1", "state": "device", "adbState": "device", "kind": "physical",
+            "name": "Pixel 9", "model": "Pixel_9", "product": "p", "device": "tokay",
+            "transportId": "7", "avd": null, "droidsim": null, "identityError": null,
+        })
+    );
+    assert_eq!(devices[1]["name"], "Pixel_9");
+    assert_eq!(devices[1]["kind"], "emulator");
+    assert_eq!(
+        devices[1]["avd"],
+        json!({ "name": "Pixel_9", "path": fixture.path("real.avd") })
+    );
+    assert_eq!(devices[2]["kind"], "droidsim");
+    assert_eq!(devices[2]["droidsim"], json!({ "instance": "my-app" }));
+    assert_eq!(devices[3]["state"], "unauthorized");
+    assert_eq!(devices.as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn nothing_connected_is_not_an_error() {
+    let reply = Fixture::listing(&[], "").run(&["devices"]);
+    assert_eq!(reply.data()["devices"], json!([]));
+    assert!(reply.json["hint"].is_string());
+}
+
+#[test]
+fn a_stuck_emulator_does_not_hide_the_others() {
+    let other = EMULATOR.replace("5554", "5556");
+    let fixture = Fixture::listing(
+        &[EMULATOR, &other],
+        r#"case "$*" in
+        *5554*) exec sleep 60;;
+        *name) printf 'Tablet\nOK\n';;
+        *path) printf '/avds/Tablet.avd\nOK\n';;
+        esac"#,
+    );
+    let start = Instant::now();
+    let reply = fixture.run(&["devices", "--timeout", "50s"]);
+    assert!(start.elapsed() < Duration::from_secs(40), "waited for it");
+    let devices = &reply.data()["devices"];
+    assert_eq!(devices[0]["avd"], Value::Null);
+    assert_eq!(devices[0]["name"], "emulator-5554");
+    assert!(devices[0]["identityError"].is_string());
+    assert_eq!(devices[1]["avd"]["name"], "Tablet");
+}
+
+#[test]
+fn reports_adb_failures() {
+    let reply = Fixture::new("echo 'cannot connect to daemon' >&2; exit 1").run(&["devices"]);
+    let error = reply.error("ADB_FAILED");
+    assert_eq!(error["details"]["adbOutput"], "cannot connect to daemon");
+    assert_eq!(error["details"]["exitCode"], 1);
+
+    let start = Instant::now();
+    let fixture = Fixture::new("echo $$ >\"$folder/pid\"; exec sleep 60");
+    fixture
+        .run(&["devices", "--timeout", "1s"])
+        .error("TIMEOUT");
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(is_gone(&fixture.wait_for("pid")));
+}
+
+#[test]
+fn stops_cleanly_when_asked() {
+    for number in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        let fixture =
+            Fixture::new("trap '' INT TERM HUP; echo $$ >\"$folder/pid\"; sleep 60; sleep 60");
+        let child = fixture
+            .command(&["devices", "--timeout", "50s"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = fixture.wait_for("pid");
+        signal(&child, number);
+        Reply::from(child.wait_with_output().unwrap()).error("CANCELED");
+        assert!(is_gone(&pid));
+    }
+}
+
+#[test]
+fn works_when_started_with_child_signals_ignored() {
+    let fixture = Fixture::listing(&[PHONE], "");
+    let mut command = fixture.command(&["devices"]);
+    // SAFETY: `signal` may be called between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    Reply::from(command.output().unwrap()).data();
+}
+
+#[test]
+fn keeps_an_ignored_hangup_ignored() {
+    let fixture = Fixture::listing(
+        &[EMULATOR],
+        "echo $$ >\"$folder/pid\"; sleep 1; printf 'Tablet\\nOK\\n'",
+    );
+    let mut command = Command::new("/usr/bin/nohup");
+    command
+        .args([PROGRAM, "devices"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("ADB_PATH", fixture.path("adb"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let child = command.spawn().unwrap();
+    fixture.wait_for("pid");
+    signal(&child, libc::SIGHUP);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(one_object(&output.stdout)["ok"], true);
+}
+
+// AVDs
+
+#[test]
+fn lists_avds_and_says_what_is_wrong_with_broken_ones() {
+    let fixture = Fixture::new("");
+    let avd = |name: &str, pointer: &str, config: &str| {
+        fixture.write(&format!(".android/avd/{name}.ini"), pointer);
+        fixture.write(&format!(".android/avd/{name}.avd/config.ini"), config);
+    };
+    let home = fixture.path(".android/avd");
+    avd(
+        "Fold",
+        &format!(
+            "path = {}/Fold.avd\npath.rel=avd/Fold.avd\ntarget=android-35\n",
+            home.display()
+        ),
+        "# comment\nPlayStore.enabled = no\nabi.type=arm64-v8a\nhw.device.name=pixel_fold\nimage.sysdir.1 = system-images/android-37.2/google_apis_playstore/arm64-v8a/\n",
+    );
+    avd(
+        "Beta",
+        "path=/moved/Beta.avd\npath.rel=avd/Beta.avd\n",
+        "image.sysdir.1=system-images/android-Baklava/google_apis/x86_64/\n",
+    );
+    avd("Old", "target=android-25\n", "tag.id=google_apis\n");
+    avd("Empty", "", "");
+    let sdk = "share/android-commandlinetools/system-images/android-35/google_apis/arm64-v8a/";
+    avd("PrefixA", "", &format!("image.sysdir.1={sdk}\n"));
+    avd(
+        "PrefixB",
+        "",
+        "image.sysdir.1=/opt/android-sdk/system-images/android-30/default/x86_64\n",
+    );
+    avd(
+        "PrefixC",
+        "target=android-34\n",
+        "image.sysdir.1=/opt/android-images/mine/\n",
+    );
+    avd(
+        "Extension",
+        "",
+        "image.sysdir.1=system-images/android-35-ext15/google_apis/arm64-v8a/\n",
+    );
+    fixture.write(".android/avd/Gone.ini", "path=/moved/Gone.avd\n");
+    fs::create_dir(home.join("NoConfig.avd")).unwrap();
+    fixture.write(".android/avd/NoConfig.ini", "");
+    fs::create_dir(home.join("NoPointer.avd")).unwrap();
+    fixture.write(
+        ".android/avd/Alias.ini",
+        format!("path={}/Fold.avd\n", home.display()),
+    );
+
+    // Needs no adb.
+    let reply = Reply::from(fixture.bare(&["avds"]).output().unwrap());
+    let data = reply.data();
+    assert_eq!(
+        data["avdHome"],
+        json!({ "path": home, "source": "standardLocation", "exists": true })
+    );
+    let avds = data["avds"].as_array().unwrap();
+    let find = |name: &str| avds.iter().find(|avd| avd["name"] == name).unwrap();
+    let names: Vec<_> = avds
+        .iter()
+        .map(|avd| avd["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Alias",
+            "Beta",
+            "Empty",
+            "Extension",
+            "Fold",
+            "Gone",
+            "NoConfig",
+            "Old",
+            "PrefixA",
+            "PrefixB",
+            "PrefixC"
+        ]
+    );
+    assert_eq!(
+        *find("Fold"),
+        json!({
+            "name": "Fold", "path": home.join("Fold.avd"), "apiLevel": "37.2",
+            "abi": "arm64-v8a", "playStore": true, "deviceProfile": "pixel_fold",
+            "systemImage": "system-images;android-37.2;google_apis_playstore;arm64-v8a",
+            "problem": null,
+        })
+    );
+    assert_eq!(find("Alias")["path"], find("Fold")["path"]);
+    assert_eq!(find("Beta")["apiLevel"], "Baklava");
+    assert_eq!(find("Beta")["path"], json!(home.join("Beta.avd")));
+    assert_eq!(find("Beta")["playStore"], false);
+    assert_eq!(find("Old")["apiLevel"], "25");
+    assert_eq!(find("Old")["problem"], Value::Null);
+    assert_eq!(find("Empty")["problem"], "missingConfig");
+    assert_eq!(find("NoConfig")["problem"], "missingConfig");
+    assert_eq!(find("Gone")["problem"], "missingFolder");
+    // Not known, rather than known to be missing.
+    assert_eq!(find("Gone")["playStore"], Value::Null);
+    assert_eq!(find("Empty")["playStore"], Value::Null);
+    assert_eq!(find("Extension")["apiLevel"], "35");
+    // The setting can start with the SDK's own folder, whose name can look like a level.
+    let image =
+        |name: &str| [&find(name)["apiLevel"], &find(name)["systemImage"]].map(Value::clone);
+    assert_eq!(
+        image("PrefixA"),
+        ["35", "system-images;android-35;google_apis;arm64-v8a"].map(Value::from)
+    );
+    assert_eq!(
+        image("PrefixB"),
+        ["30", "system-images;android-30;default;x86_64"].map(Value::from)
+    );
+    assert_eq!(image("PrefixC"), [json!("34"), Value::Null]);
+}
+
+#[test]
+fn chooses_the_avd_folder() {
+    let fixture = Fixture::new("");
+    let run = |variables: &[(&str, &str)]| {
+        let mut command = fixture.bare(&["avds"]);
+        for (name, folder) in variables {
+            command.env(name, fixture.path(folder));
+        }
+        Reply::from(command.output().unwrap())
+    };
+    let user = ("ANDROID_USER_HOME", "user");
+    let reply = run(&[user, ("ANDROID_AVD_HOME", "avds")]);
+    assert_eq!(
+        reply.data()["avdHome"],
+        json!({ "path": fixture.path("avds"), "source": "ANDROID_AVD_HOME", "exists": false })
+    );
+    assert_eq!(reply.data()["avds"], json!([]));
+    assert!(reply.json["hint"].is_string());
+    let reply = run(&[user]);
+    assert_eq!(
+        reply.data()["avdHome"]["path"],
+        json!(fixture.path("user/avd"))
+    );
+    fixture.write("file", "");
+    run(&[("ANDROID_AVD_HOME", "file")]).error("AVD_HOME_UNREADABLE");
+}
+
+#[test]
+fn an_unreadable_avd_folder_is_not_an_empty_one() {
+    // SAFETY: takes no arguments.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // Root can read everything.
+    }
+    let fixture = Fixture::new("");
+    fs::create_dir(fixture.path("locked")).unwrap();
+    fs::set_permissions(fixture.path("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+    let mut command = fixture.bare(&["avds"]);
+    command.env("ANDROID_AVD_HOME", fixture.path("locked"));
+    Reply::from(command.output().unwrap()).error("AVD_HOME_UNREADABLE");
+}
+
+// Screenshots
+
+#[test]
+fn saves_a_screenshot() {
+    let fixture = phone(&format!("echo SECRET1 >&2; {SEND_IMAGE}"));
+    let reply = fixture.run(&SAVE);
+    assert_eq!(
+        *reply.data(),
+        json!({
+            "device": { "serial": "PHONE1", "kind": "physical" },
+            "output": fixture.path("out/shot.png"), "display": null,
+            "width": 2, "height": 3, "bytes": png().len(), "diagnosticBytes": 8,
+        })
+    );
+    assert_eq!(fs::read(fixture.path("out/shot.png")).unwrap(), png());
+    assert_eq!(fixture.outputs(), ["shot.png"]);
+    assert_eq!(
+        fixture.lines("calls"),
+        ["devices -l", "-t 7 shell -T screencap -p"]
+    );
+    // An ordinary file, unlike an incomplete one.
+    fixture.write("out/ordinary", "");
+    let mode = |name: &str| fixture.path(name).metadata().unwrap().permissions().mode();
+    assert_eq!(mode("out/shot.png"), mode("out/ordinary"));
+}
+
+#[test]
+fn captures_the_display_asked_for() {
+    let fixture = phone(SEND_IMAGE);
+    // Larger than many JSON readers can hold as a number.
+    let display = "4619827677550801152";
+    let reply = fixture.run(&[&SAVE[..], &["--display", display]].concat());
+    assert_eq!(reply.data()["display"], display);
+    assert_eq!(
+        fixture.lines("calls")[1],
+        format!("-t 7 shell -T screencap -p -d {display}")
+    );
+}
+
+#[test]
+fn chooses_the_device() {
+    let second = "PHONE2 device model:B transport_id:8";
+    let locked = "PHONE3 unauthorized transport_id:9";
+    let run = |devices: &[&str], option: Option<&str>, variable: Option<&str>| {
+        let fixture = Fixture::listing(devices, SEND_IMAGE);
+        fixture.write("image.png", png());
+        let mut args = SAVE.to_vec();
+        args.extend(option.iter().flat_map(|serial| ["--device", serial]));
+        let mut command = fixture.command(&args);
+        if let Some(serial) = variable {
+            command.env("ANDROID_SERIAL", serial);
+        }
+        let reply = Reply::from(command.output().unwrap());
+        assert!(fixture.lines("serials").iter().all(|line| line == "unset"));
+        reply
+    };
+    let chosen = |reply: Reply| reply.data()["device"]["serial"].clone();
+
+    assert_eq!(chosen(run(&[PHONE, locked], None, None)), "PHONE1");
+    assert_eq!(
+        chosen(run(&[PHONE, second], None, Some("PHONE2"))),
+        "PHONE2"
+    );
+    assert_eq!(
+        chosen(run(&[PHONE, second], Some("PHONE1"), Some("PHONE2"))),
+        "PHONE1"
+    );
+    let reply = run(&[PHONE, second, locked], None, None);
+    assert_eq!(
+        reply.error("DEVICE_AMBIGUOUS")["details"]["ready"],
+        json!(["PHONE1", "PHONE2"])
+    );
+    let reply = run(&[locked], None, None);
+    assert_eq!(
+        reply.error("NO_DEVICE")["details"]["connected"],
+        json!(["PHONE3"])
+    );
+    run(&[], None, None).error("NO_DEVICE");
+    run(&[PHONE], Some("PHONE2"), None).error("DEVICE_NOT_FOUND");
+    let reply = run(&[PHONE, locked], Some("PHONE3"), None);
+    assert_eq!(
+        reply.error("DEVICE_NOT_READY")["details"]["state"],
+        "unauthorized"
+    );
+    let sim = "emulator-5585 device device:droidsim transport_id:9";
+    run(&[sim], None, None).error("UNSUPPORTED_DEVICE");
+}
+
+#[test]
+fn keeps_incomplete_images_apart_and_private() {
+    let whole = png();
+    for (scenario, code) in [
+        ("head -c 30 \"$folder/image.png\"", "INVALID_IMAGE"),
+        ("cat \"$folder/image.png\"; echo extra", "INVALID_IMAGE"),
+        (
+            "cat \"$folder/image.png\"; echo SECRET1 >&2; exit 1",
+            "CAPTURE_FAILED",
+        ),
+        ("cat \"$folder/image.png\"; kill -9 $$", "CAPTURE_FAILED"),
+        ("cat \"$folder/image.png\"; exec sleep 60", "TIMEOUT"),
+    ] {
+        let fixture = phone(scenario);
+        // Long enough to receive the image on a busy computer.
+        let timeout = if code == "TIMEOUT" { "5s" } else { "50s" };
+        let reply = fixture.run(&[&SAVE[..], &["--timeout", timeout]].concat());
+        let details = &reply.error(code)["details"];
+        assert!(!reply.json.to_string().contains("SECRET1"));
+        let partial = PathBuf::from(details["partialPath"].as_str().unwrap());
+        assert_eq!(partial.parent(), Some(&*fixture.path("out")));
+        assert_eq!(partial.extension().unwrap(), "partial");
+        assert_eq!(
+            partial.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let bytes = fs::read(&partial).unwrap();
+        assert_eq!(details["receivedBytes"], bytes.len());
+        assert!(bytes.starts_with(&whole) || whole.starts_with(&bytes));
+        assert_eq!(fixture.outputs().len(), 1, "{:?}", fixture.outputs());
+    }
+}
+
+#[test]
+fn leaves_nothing_behind_when_nothing_was_received() {
+    for (scenario, code) in [
+        ("exit 1", "CAPTURE_FAILED"),
+        ("true", "INVALID_IMAGE"),
+        (
+            "echo \"error: target doesn't support PTY args -Tt\" >&2; exit 1",
+            "UNSUPPORTED_DEVICE",
+        ),
+        (
+            "echo \"error: no device with transport id '7'\" >&2; exit 1",
+            "DEVICE_NOT_READY",
+        ),
+    ] {
+        let fixture = phone(scenario);
+        fixture.run(&SAVE).error(code);
+        assert!(fixture.outputs().is_empty(), "{scenario}");
+    }
+}
+
+#[test]
+fn keeps_what_it_received_when_interrupted() {
+    let fixture = phone(&format!(
+        "{SEND_IMAGE}; echo $$ >\"$folder/pid\"; exec sleep 60"
+    ));
+    let child = fixture
+        .command(&SAVE)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = fixture.wait_for("pid");
+    std::thread::sleep(Duration::from_millis(200));
+    signal(&child, libc::SIGTERM);
+    let reply = Reply::from(child.wait_with_output().unwrap());
+    let partial = reply.error("CANCELED")["details"]["partialPath"].clone();
+    assert_eq!(fs::read(partial.as_str().unwrap()).unwrap(), png());
+    assert!(is_gone(&pid));
+}
+
+#[test]
+fn never_replaces_a_file_unless_asked() {
+    let fixture = phone(SEND_IMAGE);
+    fixture.write("out/shot.png", "mine");
+    fixture.run(&SAVE).error("OUTPUT_EXISTS");
+    assert!(fixture.lines("calls").is_empty(), "captured for nothing");
+    assert_eq!(fs::read(fixture.path("out/shot.png")).unwrap(), b"mine");
+    fixture.run(&[&SAVE[..], &["--overwrite"]].concat()).data();
+    assert_eq!(fs::read(fixture.path("out/shot.png")).unwrap(), png());
+
+    // Something else saves there during the capture.
+    let fixture = phone(&format!(
+        "echo mine >\"$folder/out/shot.png\"; {SEND_IMAGE}"
+    ));
+    let reply = fixture.run(&SAVE);
+    let details = &reply.error("OUTPUT_EXISTS")["details"];
+    assert_eq!(fs::read(fixture.path("out/shot.png")).unwrap(), b"mine\n");
+    let partial = details["partialPath"].as_str().unwrap();
+    assert_eq!(fs::read(partial).unwrap(), png());
+    assert_eq!(fixture.outputs().len(), 2);
+}
+
+#[test]
+fn refuses_an_impossible_output_before_capturing() {
+    let fixture = phone(SEND_IMAGE);
+    for output in ["nowhere/shot.png", "out", "/", "new/"] {
+        fixture
+            .run(&["screenshot", "--output", output])
+            .error("OUTPUT_FAILED");
+    }
+    assert!(fixture.lines("calls").is_empty());
+}
+
+#[test]
+fn writes_only_a_whole_image_to_stdout() {
+    let args = ["screenshot", "--stdout"];
+    let output = phone(SEND_IMAGE).command(&args).output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, png());
+    let reply = one_object(&output.stderr);
+    assert_eq!(reply["data"]["output"], Value::Null);
+    assert_eq!(reply["data"]["width"], 2);
+
+    let fixture = phone(&format!("{SEND_IMAGE}; exit 1"));
+    let output = fixture.command(&args).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"");
+    let reply = one_object(&output.stderr);
+    assert_eq!(reply["error"]["code"], "CAPTURE_FAILED");
+    assert_eq!(reply["error"]["details"]["receivedBytes"], png().len());
+
+    for wrong in [["--output", "a"], ["--timeout", "0s"]] {
+        let output = fixture
+            .command(&[&args[..], &wrong].concat())
+            .output()
+            .unwrap();
+        assert_eq!((output.status.code(), output.stdout), (Some(2), vec![]));
+        assert_eq!(one_object(&output.stderr)["error"]["code"], "USAGE");
+    }
+}
+
+/// An image larger than any pipe holds.
+fn large_png() -> Vec<u8> {
+    let small = png();
+    let (start, end) = small.split_at(small.len() - 12);
+    let mut bytes = start.to_vec();
+    bytes.extend(500_000u32.to_be_bytes());
+    bytes.extend(b"IDAT");
+    bytes.extend(vec![7; 500_000]);
+    bytes.extend(b"crc!");
+    bytes.extend(end);
+    bytes
+}
+
+#[test]
+fn an_unread_image_does_not_hang() {
+    let run = |timeout: &str, number: Option<i32>| {
+        let fixture = phone(&format!("{SEND_IMAGE}; touch \"$folder/sent\""));
+        fixture.write("image.png", large_png());
+        // Nothing reads from this pipe.
+        let (reader, writer) = std::io::pipe().unwrap();
+        let mut child = fixture
+            .command(&["screenshot", "--stdout", "--timeout", timeout])
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if let Some(number) = number {
+            while !fixture.path("sent").exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            signal(&child, number);
+        }
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > give_up {
+                child.kill().unwrap();
+                panic!("still running");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let output = child.wait_with_output().unwrap();
+        drop(reader);
+        assert_eq!(output.status.code(), Some(1));
+        one_object(&output.stderr)["error"]["code"].clone()
+    };
+    assert_eq!(run("4s", None), "TIMEOUT");
+    assert_eq!(run("50s", Some(libc::SIGTERM)), "CANCELED");
+    assert_eq!(run("50s", Some(libc::SIGINT)), "CANCELED");
+}
+
+#[test]
+fn writes_a_large_image_to_stdout() {
+    let fixture = phone(SEND_IMAGE);
+    fixture.write("image.png", large_png());
+    let output = fixture
+        .command(&["screenshot", "--stdout"])
+        .output()
+        .unwrap();
+    assert_eq!(output.stdout, large_png());
+    let file = fs::File::create(fixture.path("out/redirected.png")).unwrap();
+    let status = fixture
+        .command(&["screenshot", "--stdout"])
+        .stdout(file)
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        fs::read(fixture.path("out/redirected.png")).unwrap(),
+        large_png()
+    );
+}
+
+#[test]
+fn refuses_a_serial_that_two_devices_share() {
+    let twins = [
+        "0123456789ABCDEF device model:A transport_id:1",
+        "0123456789ABCDEF device model:B transport_id:2",
+    ];
+    let fixture = Fixture::listing(&twins, SEND_IMAGE);
+    fixture.write("image.png", png());
+    let reply = fixture.run(&[&SAVE[..], &["--device", "0123456789ABCDEF"]].concat());
+    let error = reply.error("DEVICE_AMBIGUOUS");
+    assert_eq!(error["details"]["transportIds"], json!(["1", "2"]));
+    assert_eq!(fixture.lines("calls"), ["devices -l"]);
+}
+
+#[test]
+fn names_that_are_not_text_still_give_an_answer() {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::OsStr::from_bytes(b"/nowhere/\xff");
+    let fixture = Fixture::listing(&[], "");
+    let mut command = fixture.bare(&["avds"]);
+    command.env("ANDROID_AVD_HOME", name);
+    let reply = Reply::from(command.output().unwrap());
+    assert_eq!(reply.data()["avdHome"]["path"], "/nowhere/\u{fffd}");
+    let mut command = fixture.bare(&["devices"]);
+    command.env("ADB_PATH", name);
+    Reply::from(command.output().unwrap()).error("ADB_INVALID");
+
+    // Macs do not allow such file names.
+    if cfg!(target_os = "linux") {
+        let folder = fixture.root.join(std::ffi::OsStr::from_bytes(b"\xff"));
+        fs::create_dir(&folder).unwrap();
+        symlink(fixture.path("adb"), folder.join("adb")).unwrap();
+        fs::copy(fixture.path("scenario"), folder.join("scenario")).unwrap();
+        let mut command = fixture.bare(&["devices"]);
+        command.env("ADB_PATH", folder.join("adb"));
+        Reply::from(command.output().unwrap()).data();
+    }
+}
+
+#[test]
+fn refuses_a_program_that_is_not_adb() {
+    Fixture::new("echo hello")
+        .run(&["devices"])
+        .error("ADB_FAILED");
+}
+
+// Documentation
+
+#[test]
+fn documents_every_command_and_error_code() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let guide = fs::read_to_string(root.join("docs/cli.md")).unwrap();
+    let rows = |heading: &str| -> Vec<String> {
+        let section = guide.split(heading).nth(1).unwrap();
+        section
+            .lines()
+            .skip_while(|line| !line.starts_with("| ---"))
+            .skip(1)
+            .take_while(|line| line.starts_with('|'))
+            .map(|line| line.split('`').nth(1).unwrap().to_owned())
+            .collect()
+    };
+    let commands: Vec<_> = rows("# The `adbuddy` command")
+        .iter()
+        .map(|row| row.split(' ').nth(1).unwrap().to_owned())
+        .collect();
+    let capabilities = Fixture::new("").run(&["capabilities"]);
+    assert_eq!(capabilities.data()["commands"], json!(commands));
+
+    let source = fs::read_to_string(root.join("crates/core/src/error.rs")).unwrap();
+    let codes: Vec<_> = source
+        .split("pub enum Code {")
+        .nth(1)
+        .unwrap()
+        .split('}')
+        .next()
+        .unwrap()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .map(|name| {
+            let mut code = String::new();
+            for letter in name.trim_end_matches(',').chars() {
+                if letter.is_uppercase() && !code.is_empty() {
+                    code.push('_');
+                }
+                code.push(letter.to_ascii_uppercase());
+            }
+            code
+        })
+        .collect();
+    let mut documented = rows("## Error codes");
+    let mut defined = codes;
+    documented.sort();
+    defined.sort();
+    assert_eq!(documented, defined);
+}

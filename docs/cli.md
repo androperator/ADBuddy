@@ -1,0 +1,166 @@
+# The `adbuddy` command
+
+`adbuddy` finds Android devices and captures their screens, for scripts and coding
+agents. It runs on macOS and Linux.
+
+It is under development and has not been released. To try it, install
+[Rust](https://rustup.rs) and run `cargo build --release` in this repository. The
+program is `target/release/adbuddy`.
+
+| Command | What it does |
+| --- | --- |
+| `adbuddy devices` | Lists connected phones and emulators |
+| `adbuddy avds` | Lists configured Android Virtual Devices |
+| `adbuddy screenshot --output FILE` | Saves one screen as a PNG |
+| `adbuddy version` | Shows which `adbuddy` this is |
+| `adbuddy capabilities` | Shows what this `adbuddy` can do |
+
+None of these commands changes a device. Run one with `--help` for its options.
+
+## Results
+
+Every command prints one JSON object on one line.
+
+```json
+{"protocolVersion":1,"ok":true,"data":{}}
+```
+
+```json
+{"protocolVersion":1,"ok":false,"error":{"code":"NO_DEVICE","message":"No device is ready.","hint":"Run adbuddy devices to see what is connected.","details":{"connected":[]}}}
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | It worked |
+| 1 | The operation failed |
+| 2 | The command itself was wrong (`USAGE`) |
+
+- Make decisions from `code` and `details`. `message` and `hint` are for reading, and
+  their wording can change. `hint` and `details` are left out when there is nothing to say.
+- In `data`, a value that is not known is `null`. It is never left out.
+- A success can have a `hint` too, beside `data`, such as when nothing is connected.
+- New fields can appear at any time. `protocolVersion` goes up only when a field is
+  removed or changes meaning.
+- `screenshot --stdout` puts the image on stdout, so its JSON goes to stderr.
+- Ctrl-C, SIGTERM and SIGHUP end any `adb` it started, and the result is `CANCELED`.
+  A signal that was already ignored when it started stays ignored, as with `nohup` or a
+  shell script's background jobs. SIGTERM works in those.
+
+## Finding `adb`
+
+The first of these is used:
+
+1. `--adb FILE`
+2. `--sdk FOLDER`
+3. `ADB_PATH`
+4. `ANDROID_HOME`
+5. `ANDROID_SDK_ROOT`
+6. `adb` on the `PATH`
+7. `~/Library/Android/sdk`, then `~/Android/Sdk`
+
+If one of the first three is set but cannot be used, the result is `ADB_INVALID`; no
+other `adb` is tried. The rest are skipped if they hold no `adb`.
+
+An app opened from Finder does not have your shell's variables, so it should pass
+`--adb` or `--sdk`. Use one `adb` version on a computer: a different version can
+restart the shared `adb` server and interrupt other tools.
+
+## `devices`
+
+`data.adb` says which `adb` was used and where it was found. Each entry of
+`data.devices` has:
+
+| Field | Meaning |
+| --- | --- |
+| `serial` | The name `adb -s` takes |
+| `state` | `device` (ready), `unauthorized`, `authorizing`, `offline`, `connecting`, `bootloader`, `recovery`, `rescue`, `sideload`, `host`, `detached`, `noPermissions` or `unknown` |
+| `adbState` | The state in `adb`'s own words |
+| `kind` | `physical`, `emulator` or `droidsim` |
+| `name` | A name for people: the AVD, DroidSim instance or model, else the serial |
+| `model`, `product`, `device` | As `adb` reports them |
+| `transportId` | This connection's number, as text. It is only valid until the `adb` server restarts |
+| `avd` | `{name, path}` of the AVD an emulator runs |
+| `droidsim` | `{instance}` of a DroidSim unit |
+| `identityError` | Why `avd` or `droidsim` is missing |
+
+No connected devices is a success with an empty list. An emulator that was added with
+`adb connect` is reported as `physical`, because `adb` does not say what it is.
+
+## `avds`
+
+Reads the AVD files directly, so it needs neither `adb` nor the emulator.
+`data.avdHome` is `{path, source, exists}`: `ANDROID_AVD_HOME`, else
+`ANDROID_USER_HOME/avd`, else `~/.android/avd`. Each entry of `data.avds` has:
+
+| Field | Meaning |
+| --- | --- |
+| `name` | The AVD's name |
+| `path` | Its content folder, with symbolic links resolved |
+| `apiLevel` | Text, because it can be `37.2` or a preview name such as `Baklava` |
+| `abi`, `deviceProfile` | From its settings |
+| `systemImage` | The SDK package of its system image, or `null` if it is not in an SDK's `system-images` folder |
+| `playStore` | Whether its system image includes the Play Store or its settings turn it on. `null` if its settings are missing |
+| `problem` | `missingFolder`, `missingConfig` or `unreadable`, else `null` |
+
+To find a running emulator's AVD, match `devices[].avd.path` with `avds[].path`. Two
+AVDs can name the same folder; then compare names too. A running emulator can also use
+an AVD that is not listed, such as one managed by Gradle.
+
+The list can differ from `emulator -list-avds`. The emulator ignores
+`ANDROID_USER_HOME`, also reads `ANDROID_SDK_HOME`, and uses the default folder when
+`ANDROID_AVD_HOME` names one that does not exist.
+
+## `screenshot`
+
+```sh
+adbuddy screenshot --output screen.png
+adbuddy screenshot --device emulator-5554 --stdout > screen.png
+```
+
+Without `--device`, `ANDROID_SERIAL` is used, else the only device that is ready. If
+several are ready, or several share the serial you named, the result is
+`DEVICE_AMBIGUOUS`.
+
+- `data` has `device` (`{serial, kind}`), `output`, `display`, `width`, `height`, `bytes` and
+  `diagnosticBytes`. The last is how much text the device wrote besides the image.
+  That text can be private, so it is never repeated.
+- The file appears complete or not at all. On a disk without hard links, such as exFAT,
+  an empty file holds the name for a moment first. An existing file is replaced only with
+  `--overwrite`. If it is a symbolic link, the link itself is replaced.
+- If a capture fails part-way, what arrived is kept beside the output as a hidden
+  `.partial` file only you can read, named by `details.partialPath`. It is not a
+  screenshot.
+- With `--stdout`, nothing is written until the image is complete. Check the exit code:
+  the image is cut short if you stop reading or the time runs out.
+- `--display ID` picks a physical display by the ID that
+  `adb shell dumpsys SurfaceFlinger --display-id` shows.
+- It needs Android 7 or later. DroidSim is not supported yet.
+- The image is checked for completeness, not for content. A dark screen is a valid image.
+
+## `version` and `capabilities`
+
+- `version`: `version`, `commit` (`null` unless it was set when building) and
+  `platform` (`{os, arch}`).
+- `capabilities`: `platform`, `commands`, and `leases` (`{available, reason}`), which
+  this version does not have.
+
+## Error codes
+
+| Code | Meaning |
+| --- | --- |
+| `USAGE` | The command or an option is wrong |
+| `ADB_NOT_FOUND` | No `adb` in any of the places in `details.searched` |
+| `ADB_INVALID` | The `adb` or SDK you named cannot be used |
+| `ADB_FAILED` | `adb` could not run or reported a failure |
+| `TIMEOUT` | It took longer than `--timeout` (10 seconds for `devices`, 30 for `screenshot`) |
+| `CANCELED` | It was interrupted |
+| `NO_DEVICE` | No device is ready |
+| `DEVICE_NOT_FOUND` | The device you named is not connected |
+| `DEVICE_AMBIGUOUS` | Several devices are ready, or share the serial you named |
+| `DEVICE_NOT_READY` | The device is connected but cannot be used, or disconnected |
+| `UNSUPPORTED_DEVICE` | The device cannot do this |
+| `AVD_HOME_UNREADABLE` | The AVD folder is there but cannot be read |
+| `CAPTURE_FAILED` | The device could not capture its screen |
+| `INVALID_IMAGE` | What arrived is not one complete PNG |
+| `OUTPUT_EXISTS` | The output file is already there |
+| `OUTPUT_FAILED` | The image could not be saved |
