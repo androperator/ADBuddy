@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -47,6 +48,77 @@ jobs:
       - name: Test
         run: cargo test --locked
       - name: Build
+        env:
+          ADBUDDY_COMMIT: ${{ github.sha }}
         run: cargo build --locked --release
       - name: Run on a clean system
         run: scripts/check_cli.sh "target/$CARGO_BUILD_TARGET/release/adbuddy"
+      - name: Keep the program for packing
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/adbuddy
+          if-no-files-found: error
+
+  pack:
+    name: Pack the CLI
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.15.0
+      - name: Test packaging with the oldest supported Node
+        run: python3 packaging/tests/test_packaging.py
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Test packaging with npm 12
+        run: npx --yes --package npm@12 -- python3 packaging/tests/test_packaging.py
+      - name: Get the programs
+        uses: actions/download-artifact@v8
+        with:
+          pattern: "*-{apple,unknown}-*"
+          path: programs
+      - name: Pack
+        run: packaging/package_cli.py --binaries programs --output packed --base-url http://127.0.0.1:8931
+      - name: Practice publishing to npm
+        run: for file in ./packed/*.tgz; do npm publish --dry-run --tag dev "$file"; done
+      - name: Keep the packages for the install check
+        uses: actions/upload-artifact@v7
+        with:
+          name: packed
+          path: packed
+          if-no-files-found: error
+
+  install:
+    name: Install the CLI (${{ matrix.runner }})
+    needs: pack
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, ubuntu-24.04]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Get the packages
+        uses: actions/download-artifact@v8
+        with:
+          name: packed
+          path: packed
+      - name: Install every way with npm 11
+        run: packaging/check_install.py packed --npm 11
+      - name: Install every way with npm 12
+        run: packaging/check_install.py packed --npm 12

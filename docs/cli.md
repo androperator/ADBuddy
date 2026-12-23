@@ -3,9 +3,7 @@
 `adbuddy` finds Android devices and captures their screens, for scripts and coding
 agents. It runs on macOS and Linux.
 
-It is under development and has not been released. To try it, install
-[Rust](https://rustup.rs) and run `cargo build --release` in this repository. The
-program is `target/release/adbuddy`.
+It is under development. Its commands can still change between development builds.
 
 | Command | What it does |
 | --- | --- |
@@ -16,6 +14,36 @@ program is `target/release/adbuddy`.
 | `adbuddy capabilities` | Shows what this `adbuddy` can do |
 
 None of these commands changes a device. Run one with `--help` for its options.
+
+## Installing
+
+To build it, install [Rust](https://rustup.rs) and run `cargo build --release` in this
+repository. The program is `target/release/adbuddy`.
+
+Development builds, once there are any, are
+[prereleases on GitHub](https://github.com/androperator/ADBuddy/releases) tagged
+`cli-v` and their version. They are not on npm or Homebrew. To install one with npm,
+which needs Node 22.15 or later:
+
+```sh
+version=0.1.0-dev.1
+npm install --global --allow-remote=all \
+  "https://github.com/androperator/ADBuddy/releases/download/cli-v$version/adbuddy-$version.tgz"
+```
+
+- npm 12 blocks packages from URLs unless `--allow-remote=all` is given, to `npm ci` too.
+  With `--allow-remote=root` it reports success but leaves the program out.
+- npm installs the program for this computer as an optional package, so it also reports
+  success if that download fails. Run `adbuddy version` before relying on an install. The
+  result is `BINARY_NOT_INSTALLED` if the program is missing.
+- In a project, add that URL as a dependency. The lockfile then pins the programs for all
+  systems by checksum, whichever system it was made on.
+- In Node, `binaryPath()` from the `adbuddy` package gives the program's path. Running
+  that directly avoids starting Node each time.
+
+Without Node, take `adbuddy-VERSION-TARGET.tar.gz` from the same page. `SHA256SUMS` has the
+checksums. The Mac programs need macOS 14 or later and are not notarized, so download them
+with `curl`: macOS blocks a copy that a browser downloaded.
 
 ## Results
 
@@ -44,7 +72,8 @@ Every command prints one JSON object on one line.
 - `screenshot --stdout` puts the image on stdout, so its JSON goes to stderr.
 - Ctrl-C, SIGTERM and SIGHUP end any `adb` it started, and the result is `CANCELED`.
   A signal that was already ignored when it started stays ignored, as with `nohup` or a
-  shell script's background jobs. SIGTERM works in those.
+  shell script's background jobs. SIGTERM works in those. Node resets signals, so this does
+  not hold for the `adbuddy` that npm puts on the `PATH`; use `binaryPath()` there.
 
 ## Finding `adb`
 
@@ -164,3 +193,6 @@ several are ready, or several share the serial you named, the result is
 | `INVALID_IMAGE` | What arrived is not one complete PNG |
 | `OUTPUT_EXISTS` | The output file is already there |
 | `OUTPUT_FAILED` | The image could not be saved |
+
+The `adbuddy` that npm installs can also report `BINARY_NOT_INSTALLED`; see
+[Installing](#installing).

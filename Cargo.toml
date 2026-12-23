@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core", "crates/cli"]
 
 [workspace.package]
-version = "0.1.0-dev"
+version = "0.1.0-dev.1"
 edition = "2024"
 rust-version = "1.92"
 repository = "https://github.com/androperator/ADBuddy"
@@ -26,3 +26,7 @@ undocumented_unsafe_blocks = "deny"
 lto = true
 codegen-units = 1
 strip = true
+
+# Recent macOS versions refuse to load compiler plugins that were stripped.
+[profile.release.build-override]
+strip = false

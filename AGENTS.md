@@ -16,7 +16,8 @@ which part owns what. Do not describe planned parts as available.
 - **Command-line tool:** `crates`. Keep device work in `crates/core`, which never prints,
   and options, JSON and signals in `crates/cli`. [docs/cli.md](docs/cli.md) is the
   contract: update it with any change to a command, field or error code.
-- **Mac app, MCP server, packaging:** `apps/mac`. Read
+- **Its npm packages and downloads:** `packaging`. `Cargo.toml` holds the version.
+- **Mac app, MCP server, app packaging:** `apps/mac`. Read
   [apps/mac/AGENTS.md](apps/mac/AGENTS.md) before changing anything there,
   including its documentation.
 - **Release tooling:** `.agents/skills`. The release skills and `VERSION` cover the
@@ -42,7 +43,18 @@ cargo test
 ```
 
 Tests run the real program against a stand-in for `adb` and never touch a device. CI
-also covers Intel Macs and both kinds of Linux.
+also covers Intel Macs and both kinds of Linux, and installs the packages it builds.
+
+After changing `packaging`, run `python3 packaging/tests/test_packaging.py`. It needs
+Python 3.10 or later and Node 22.15 or later.
+
+## Publishing a development build
+
+Only when the user asks. Raise the version in `Cargo.toml` (`0.1.0-dev.2`), run
+`cargo check` to update `Cargo.lock`, and merge that. Then push the tag `cli-v` plus the
+version on that `main` commit. The prerelease workflow tests, packs, publishes and installs
+it. If a job fails, rerun the failed jobs. Never replace the files of a published version,
+or move or delete its tag; publish the next one. Nothing publishes to npm yet.
 
 ## How a change is built
 

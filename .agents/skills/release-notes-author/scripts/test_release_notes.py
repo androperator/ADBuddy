@@ -52,6 +52,7 @@ class ReleaseNotesTests(unittest.TestCase):
             ("feat: tool", "Sources/ADBuddyMCP/Server.swift", "keep", "mcp"),
             ("docs: usage", "docs/mcp.md", "keep", "docs"),
             ("chore: helper", "vendor/emulator/manifest.json", "keep", "app"),
+            ("feat(cli): command", "docs/cli.md", "drop:infra", None),
             ("test: fixture", "Tests/ADBuddyTests/Test.swift", "drop:infra", None),
             ("chore: scripts", "scripts/tool.sh", "drop:infra", None),
             ("chore: config", "Package.swift", "drop:no-src", "app"),
