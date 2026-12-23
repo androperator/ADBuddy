@@ -16,6 +16,8 @@ which part owns what. Do not describe planned parts as available.
 - **Command-line tool:** `crates`. Keep device work in `crates/core`, which never prints,
   and options, JSON and signals in `crates/cli`. [docs/cli.md](docs/cli.md) is the
   contract: update it with any change to a command, field or error code.
+- **Device leases:** `crates/lease`, for macOS. Other tools share its files, so read
+  [docs/architecture.md](docs/architecture.md) before changing a record or the lock.
 - **Its npm packages and downloads:** `packaging`. `Cargo.toml` holds the version.
 - **Mac app, MCP server, app packaging:** `apps/mac`. Read
   [apps/mac/AGENTS.md](apps/mac/AGENTS.md) before changing anything there,
@@ -28,6 +30,8 @@ which part owns what. Do not describe planned parts as available.
 ## Language and platform
 
 - Write portable device behavior in Rust. It must build on macOS and Linux.
+- Start every program through `adbuddy_core::process::run` or a lease launch, never
+  `Command` alone. Both take turns, so that one program cannot inherit another's pipes.
 - Use Swift for the Mac app and for work that needs Apple's media frameworks.
 - New device behavior belongs in the command-line tool once the part it depends on
   exists there. Until then, extend the Mac app's existing services.
@@ -42,7 +46,15 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Tests run the real program against a stand-in for `adb` and never touch a device. CI
+On an Apple silicon Mac, run this once first. It gets the published tools that the lease
+tests run beside:
+
+```sh
+npm ci --ignore-scripts --prefix crates/lease/tests/old-engines
+```
+
+Tests run the real program against a stand-in for `adb` and never touch a device. Lease
+tests use temporary folders, never the account's own `~/.androperator/devices`. CI
 also covers Intel Macs and both kinds of Linux, and installs the packages it builds.
 
 After changing `packaging`, run `python3 packaging/tests/test_packaging.py`. It needs

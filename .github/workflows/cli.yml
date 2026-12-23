@@ -45,6 +45,13 @@ jobs:
         run: cargo fmt --check
       - name: Lint
         run: cargo clippy --locked --all-targets -- -D warnings
+      - uses: actions/setup-node@v7
+        if: matrix.target == 'aarch64-apple-darwin'
+        with:
+          node-version: 24
+      - name: Get the published tools that share the lease files
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: npm ci --ignore-scripts --prefix crates/lease/tests/old-engines
       - name: Test
         run: cargo test --locked
       - name: Build

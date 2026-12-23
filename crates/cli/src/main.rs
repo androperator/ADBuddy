@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use adbuddy_core::adb::{Adb, Choice, Session};
 use adbuddy_core::host::Host;
-use adbuddy_core::process::{self, Cancel, WriteStopped};
+use adbuddy_core::process::{self, Cancel, Stopped};
 use adbuddy_core::screenshot::{self, Target};
 use adbuddy_core::{Code, Error, Result, avds, devices};
 use clap::Parser;
@@ -132,14 +132,14 @@ fn take_screenshot(args: &ScreenshotArgs) -> Result<Value> {
                 std::io::stdout().as_fd(),
                 &image.png,
                 session.deadline,
-                session.cancel,
+                Some(session.cancel),
             )
             .map_err(|stopped| match stopped {
-                WriteStopped::Canceled => Error::new(Code::Canceled, "Canceled."),
-                WriteStopped::TimedOut => {
+                Stopped::Canceled => Error::new(Code::Canceled, "Canceled."),
+                Stopped::TimedOut => {
                     Error::new(Code::Timeout, "Nothing read the image from stdout in time.")
                 }
-                WriteStopped::Failed(error) => Error::new(
+                Stopped::Failed(error) => Error::new(
                     Code::OutputFailed,
                     format!("Could not write the image: {error}"),
                 ),

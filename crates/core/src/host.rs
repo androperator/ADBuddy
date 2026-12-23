@@ -1,7 +1,8 @@
 //! What this process inherited: environment, home folder and its own program file.
 
 use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CStr, OsStr, OsString};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -38,6 +39,30 @@ impl Host {
             _ => false,
         }
     }
+}
+
+/// The account's home folder, whatever `HOME` says. Every tool on the account has to agree
+/// where leases are, including one that runs with a different `HOME`.
+pub fn account_home() -> Option<PathBuf> {
+    let mut buffer = vec![0; 16 * 1024];
+    let mut found = std::ptr::null_mut();
+    // SAFETY: an all-zero `passwd` is valid. `getpwuid_r` fills it with pointers into
+    // `buffer`, and both outlive every use of `entry`.
+    let home = unsafe {
+        let mut entry: libc::passwd = std::mem::zeroed();
+        let result = libc::getpwuid_r(
+            libc::getuid(),
+            &mut entry,
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut found,
+        );
+        if result != 0 || found.is_null() || entry.pw_dir.is_null() {
+            return None;
+        }
+        CStr::from_ptr(entry.pw_dir).to_bytes().to_vec()
+    };
+    Some(PathBuf::from(OsString::from_vec(home))).filter(|home| home.is_absolute())
 }
 
 pub fn is_blank(value: &OsStr) -> bool {

@@ -4,7 +4,7 @@ use std::os::fd::AsFd;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use adbuddy_core::process::{self, Cancel};
+use adbuddy_core::process;
 use adbuddy_core::{Code, Error};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -89,13 +89,10 @@ fn print(stream: Stream, reply: &Reply, exit: ExitCode) -> ExitCode {
     line.push(b'\n');
     // The work is over and its programs have ended, so this is the only thing left that
     // could wait forever.
-    let Ok(never) = Cancel::new() else {
-        return ExitCode::FAILURE;
-    };
     let deadline = Instant::now() + PRINT_LIMIT;
     let written = match stream {
-        Stream::Stdout => process::write_all(std::io::stdout().as_fd(), &line, deadline, &never),
-        Stream::Stderr => process::write_all(std::io::stderr().as_fd(), &line, deadline, &never),
+        Stream::Stdout => process::write_all(std::io::stdout().as_fd(), &line, deadline, None),
+        Stream::Stderr => process::write_all(std::io::stderr().as_fd(), &line, deadline, None),
     };
     // Whoever asked did not get the answer.
     written.map_or(ExitCode::FAILURE, |()| exit)

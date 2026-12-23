@@ -1,0 +1,176 @@
+//! Uses leases from a process of its own, so that the tests can stop or kill it at a
+//! chosen moment. It is not part of any release.
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    mac::main();
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::io::Read;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use adbuddy_lease::launch::{Journal, Outcome, Program};
+    use adbuddy_lease::records::LaunchProcess;
+    use adbuddy_lease::store::{LOCK_WAIT, Store};
+    use adbuddy_lease::{Error, Result};
+    use serde_json::json;
+
+    pub fn main() {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        match args.as_slice() {
+            ["hold", root] => {
+                let store = Store::new(root);
+                let _section = store.lock(LOCK_WAIT, None).unwrap();
+                println!("locked");
+                wait_for_stdin_to_close();
+            }
+            ["count", root, file, times] => count(root, file, times.parse().unwrap()),
+            ["launch", root, log, stop, program, rest @ ..] => launch(
+                root,
+                stop,
+                &Program {
+                    path: PathBuf::from(program),
+                    args: rest.iter().map(|arg| arg.into()).collect(),
+                    env: vec![("DRIVER_TEST".into(), "from the launch".into())],
+                    log: PathBuf::from(log),
+                },
+            ),
+            ["inspect", file] => inspect(file),
+            _ => panic!("unknown command: {args:?}"),
+        }
+    }
+
+    fn wait_for_stdin_to_close() {
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+    }
+
+    /// Adds one to the number in a file, holding the lock each time.
+    fn count(root: &str, file: &str, times: usize) {
+        for _ in 0..times {
+            let store = Store::new(root);
+            let _section = store.lock(LOCK_WAIT, None).unwrap();
+            let seen: usize = std::fs::read_to_string(file).unwrap().parse().unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+            std::fs::write(file, (seen + 1).to_string()).unwrap();
+        }
+    }
+
+    /// Reports each step, and stops for good at the one named `stop`.
+    struct Steps<'a> {
+        stop: &'a str,
+    }
+
+    impl Steps<'_> {
+        fn at(&self, step: &str) {
+            println!("{step}");
+            if self.stop == step {
+                wait_for_stdin_to_close();
+            }
+        }
+    }
+
+    impl Journal for Steps<'_> {
+        fn identified(&mut self, process: LaunchProcess) -> Result<()> {
+            let identity = process.identity;
+            println!(
+                "{}",
+                json!({
+                    "pid": identity.pid,
+                    "pgid": process.pgid,
+                    "startSec": identity.start_sec,
+                    "startUsec": identity.start_usec,
+                })
+            );
+            self.at("identified");
+            if self.stop == "refuse" {
+                return Err(Error::LaunchFailed("refused by the test".into()));
+            }
+            Ok(())
+        }
+
+        fn granted(&mut self) -> Result<()> {
+            self.at("granted");
+            Ok(())
+        }
+    }
+
+    fn launch(root: &str, stop: &str, program: &Program) {
+        // What a program must not inherit.
+        // SAFETY: nothing in this process depends on these signals, and `blocked` is set
+        // before it is read.
+        unsafe {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            libc::signal(libc::SIGUSR1, libc::SIG_IGN);
+            let mut blocked = std::mem::zeroed();
+            libc::sigemptyset(&mut blocked);
+            libc::sigaddset(&mut blocked, libc::SIGTERM);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &blocked, std::ptr::null_mut());
+            libc::dup2(2, 77);
+        }
+        let store = Store::new(root);
+        let section = store.lock(LOCK_WAIT, None).unwrap();
+        let outcome = section.launch(program, &mut Steps { stop });
+        drop(section);
+        match outcome {
+            Ok(Outcome::PossiblyLaunched(mut launched)) => {
+                println!("launched");
+                if stop == "collect" {
+                    while !launched.has_ended() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    println!("ended");
+                }
+                wait_for_stdin_to_close();
+            }
+            Ok(Outcome::ExecFailed(error)) => println!("exec failed {:?}", error.raw_os_error()),
+            Err(error) => println!("failed: {error}"),
+        }
+    }
+
+    /// Writes down what this program was given, then runs until it is killed.
+    fn inspect(file: &str) {
+        // SAFETY: each call only reads this process's own state into locals.
+        let seen = unsafe {
+            let fds: Vec<i32> = (0..1024)
+                .filter(|fd| libc::fcntl(*fd, libc::F_GETFD) != -1)
+                .collect();
+            let mut mask = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut mask);
+            let blocked: Vec<i32> = (1..32)
+                .filter(|signal| libc::sigismember(&mask, *signal) == 1)
+                .collect();
+            // Rust itself ignores SIGPIPE at startup.
+            let changed: Vec<i32> = (1..32)
+                .filter(|signal| *signal != libc::SIGPIPE)
+                .filter(|signal| {
+                    let mut action: libc::sigaction = std::mem::zeroed();
+                    libc::sigaction(*signal, std::ptr::null(), &mut action);
+                    action.sa_sigaction == libc::SIG_IGN
+                })
+                .collect();
+            json!({
+                "pid": libc::getpid(),
+                "pgid": libc::getpgrp(),
+                "sid": libc::getsid(0),
+                "fds": fds,
+                "blocked": blocked,
+                "ignored": changed,
+                "env": std::env::var("DRIVER_TEST").ok(),
+            })
+        };
+        println!("to the log");
+        let partial = format!("{file}.partial");
+        std::fs::write(&partial, seen.to_string()).unwrap();
+        std::fs::rename(partial, file).unwrap();
+        loop {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+}

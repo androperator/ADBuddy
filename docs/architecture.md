@@ -13,9 +13,14 @@ which parts exist.
 | `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development, not released. Lists devices and AVDs, takes screenshots |
 | Apple media framing (Swift) and the screen recorder | `helpers/` | Planned; both are inside `apps/mac` today |
 
-The Rust code has two parts. `crates/core` does the device work; it never prints or reads
-arguments. `crates/cli` is the command: options, JSON results, signals and exit codes.
-A `crates/lease` library for device leases is planned.
+The Rust code has three parts. `crates/core` does the device work; it never prints or
+reads arguments. `crates/cli` is the command: options, JSON results, signals and exit
+codes. `crates/lease` is the start of device leases: the shared lock and records, and
+starting a program that is on record before it runs. The command does not use it yet.
+
+The lease files are shared with `@androperator/emulator` 0.4, so their fields, folder
+and lock cannot change while anyone still uses that. The tests in `crates/lease` run
+both against the same files.
 
 ## Boundaries
 
