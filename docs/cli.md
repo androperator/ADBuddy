@@ -178,7 +178,6 @@ several are ready, or several share the serial you named, the result is
 | Code | Meaning |
 | --- | --- |
 | `USAGE` | The command or an option is wrong |
-| `BINARY_NOT_INSTALLED` | npm did not install the program for this computer |
 | `ADB_NOT_FOUND` | No `adb` in any of the places in `details.searched` |
 | `ADB_INVALID` | The `adb` or SDK you named cannot be used |
 | `ADB_FAILED` | `adb` could not run or reported a failure |
@@ -194,3 +193,6 @@ several are ready, or several share the serial you named, the result is
 | `INVALID_IMAGE` | What arrived is not one complete PNG |
 | `OUTPUT_EXISTS` | The output file is already there |
 | `OUTPUT_FAILED` | The image could not be saved |
+
+The `adbuddy` that npm installs can also report `BINARY_NOT_INSTALLED`; see
+[Installing](#installing).
