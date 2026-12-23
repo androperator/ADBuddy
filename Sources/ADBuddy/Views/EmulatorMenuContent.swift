@@ -2,6 +2,7 @@ import SwiftUI
 
 struct EmulatorMenuContent: View {
     @Environment(EmulatorStore.self) private var emulatorStore
+    let presentMainWindow: @MainActor () -> Void
 
     var body: some View {
         switch emulatorStore.status {
@@ -12,9 +13,16 @@ struct EmulatorMenuContent: View {
                 Text("No Android Virtual Devices")
             } else {
                 ForEach(emulatorStore.virtualDevices) { virtualDevice in
-                    Button(virtualDevice.name) {
+                    let leaseState = emulatorStore.leaseStates[virtualDevice.name]
+                    Button {
                         AppLogger.emulator.info("Android Emulator selected from launcher menu")
-                        emulatorStore.start(virtualDevice)
+                        // Only the main window can say why an emulator did not start.
+                        emulatorStore.start(virtualDevice, onFailure: presentMainWindow)
+                    } label: {
+                        Text(verbatim: virtualDevice.name)
+                        if let leaseState {
+                            Text(verbatim: leaseState.label())
+                        }
                     }
                 }
             }

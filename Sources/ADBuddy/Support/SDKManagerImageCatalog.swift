@@ -1,3 +1,4 @@
+import ADBuddyCore
 import Foundation
 
 enum SDKManagerImageCatalog {

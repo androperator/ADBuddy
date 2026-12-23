@@ -16,7 +16,7 @@ struct ADBuddyApp: App {
         let preferences = AppPreferences()
         _preferences = State(initialValue: preferences)
         _deviceStore = State(initialValue: DeviceStore(preferences: preferences))
-        _emulatorStore = State(initialValue: EmulatorStore())
+        _emulatorStore = State(initialValue: EmulatorStore(leases: .system))
         _apkInstallationStore = State(initialValue: APKInstallationStore())
         AppLogger.lifecycle.info("ADBuddy launch requested")
     }

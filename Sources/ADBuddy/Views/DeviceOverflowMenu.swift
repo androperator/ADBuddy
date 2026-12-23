@@ -7,6 +7,7 @@ struct DeviceOverflowMenu: View {
     let requestUninstallForegroundApp: () -> Void
     let openAndroidAuto: () -> Void
     let performDeviceSetting: (AndroidDeviceSettingAction) -> Void
+    let requestClearLease: (() -> Void)?
 
     var body: some View {
         Menu {
@@ -24,6 +25,11 @@ struct DeviceOverflowMenu: View {
                 DeviceSettingsMenuContent(perform: performDeviceSetting)
             }
             .disabled(isPerformingDeviceSetting)
+
+            if let requestClearLease {
+                Divider()
+                Button("Clear Leftover Lease…", action: requestClearLease)
+            }
         } label: {
             OverflowMenuLabel()
         }
@@ -37,10 +43,14 @@ struct EmulatorOverflowMenu: View {
     let coldBoot: () -> Void
     let requestWipeDataAndStart: () -> Void
     let requestDelete: () -> Void
+    let requestClearLease: (() -> Void)?
 
     var body: some View {
         Menu {
             Button("Cold Boot", action: coldBoot)
+            if let requestClearLease {
+                Button("Clear Leftover Lease…", action: requestClearLease)
+            }
 
             Divider()
 

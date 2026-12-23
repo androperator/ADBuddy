@@ -1,3 +1,4 @@
+import ADBuddyCore
 import Foundation
 
 struct AndroidAutoDeviceSetup: Equatable, Sendable {

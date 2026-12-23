@@ -5,7 +5,7 @@ final class ADBuddyMCPServer: @unchecked Sendable {
     private let service: ADBuddyMCPService
     private let responseWriter = MCPResponseWriter()
 
-    init(service: ADBuddyMCPService = ADBuddyMCPService()) {
+    init(service: ADBuddyMCPService = ADBuddyMCPService(leases: .system)) {
         self.service = service
     }
 
@@ -73,7 +73,7 @@ final class ADBuddyMCPServer: @unchecked Sendable {
         ]
     }
 
-    private func callTool(_ parameters: Any?) async -> [String: Any] {
+    func callTool(_ parameters: Any?) async -> [String: Any] {
         guard let values = parameters as? [String: Any],
               let name = values["name"] as? String,
               !name.isEmpty else {
@@ -126,7 +126,8 @@ final class ADBuddyMCPServer: @unchecked Sendable {
             }
             return toolSuccess(payload)
         } catch {
-            return toolError(error.localizedDescription)
+            let failure = error as? EmulatorCreationError
+            return toolError(failure?.agentMessage ?? error.localizedDescription, code: failure?.code)
         }
     }
 
@@ -152,8 +153,9 @@ final class ADBuddyMCPServer: @unchecked Sendable {
         ]
     }
 
-    private func toolError(_ message: String) -> [String: Any] {
-        let payload = ["error": message]
+    private func toolError(_ message: String, code: String? = nil) -> [String: Any] {
+        var payload = ["error": message]
+        payload["code"] = code
         return [
             "content": [["type": "text", "text": MCPResponseWriter.jsonString(payload)]],
             "structuredContent": payload,
@@ -172,10 +174,10 @@ final class ADBuddyMCPServer: @unchecked Sendable {
 private extension ADBuddyMCPServer {
     static var toolDefinitions: [[String: Any]] { [
         ["name": "list_devices", "description": "List Android devices currently visible to ADB.", "inputSchema": emptyObjectSchema],
-        ["name": "list_emulators", "description": "List installed Android Virtual Devices and their running state.", "inputSchema": emptyObjectSchema],
+        ["name": "list_emulators", "description": "List installed Android Virtual Devices and their running state. A running emulator may belong to someone else or to another task: call start_emulator before using one, and use only what it lets you use.", "inputSchema": emptyObjectSchema],
         [
             "name": "start_emulator",
-            "description": "Open an installed Android Emulator in its normal standalone macOS window.",
+            "description": "Open an installed Android Emulator in its normal standalone macOS window. On Apple silicon with shared emulator leases in use, this waits until Android has finished starting, which can take several minutes, returns the serial, adds a note if the emulator was already running, and refuses an emulator that another task holds.",
             "inputSchema": objectSchema(
                 properties: [
                     "name": stringSchema,
@@ -186,7 +188,7 @@ private extension ADBuddyMCPServer {
         ],
         [
             "name": "stop_emulator",
-            "description": "Stop a running Android Emulator by its ADB serial.",
+            "description": "Stop a running Android Emulator by its ADB serial. Refuses an emulator that another task holds; choose another emulator or wait for that task to finish.",
             "inputSchema": objectSchema(properties: ["serial": stringSchema], required: ["serial"]),
         ],
         [

@@ -37,6 +37,7 @@ public enum AndroidEmulatorFailure: Equatable, Sendable {
     case emulatorNotFound
     case commandFailed(String)
     case launchFailed(String)
+    case blocked(String)
 
     public var title: String {
         switch self {
@@ -48,6 +49,8 @@ public enum AndroidEmulatorFailure: Equatable, Sendable {
             "Could Not List Android Emulators"
         case .launchFailed:
             "Could Not Open Android Emulator"
+        case .blocked:
+            "Emulator Is Not Available"
         }
     }
 
@@ -57,7 +60,7 @@ public enum AndroidEmulatorFailure: Equatable, Sendable {
             failure.detail
         case .emulatorNotFound:
             "Install the Android Emulator package in the Android SDK."
-        case .commandFailed(let message), .launchFailed(let message):
+        case .commandFailed(let message), .launchFailed(let message), .blocked(let message):
             message
         }
     }

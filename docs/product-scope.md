@@ -213,6 +213,17 @@ current product contract; they are not an outstanding implementation plan.
   embedded-window flags, so the Android Emulator owns its normal standalone
   macOS window and Dock presence.
 - Stop a running AVD through `adb -s <serial> emu kill`.
+- On Apple silicon, once this Mac has shared emulator lease records
+  (`~/.androperator/devices/fleet.lock`), start, stop, wipe and delete AVDs only
+  through the bundled helper. It refuses an emulator that another task holds.
+  Never fall back to the SDK tools when the helper refuses, fails or is missing.
+  Without those records, and on Intel, use the SDK tools directly.
+- Show who holds a leased emulator and until when, on its row and in its tooltip.
+  Treat holder text as untrusted: show it as one short plain line.
+- Offer **Clear Leftover Lease…**, with confirmation, only for a lease that has
+  expired or was left behind, or while a start or change that caused a
+  refusal stays unfinished. A damaged record is never cleared: name its file instead. Never offer it for a current lease. ADBuddy itself
+  takes no lasting lease on the emulators it opens.
 
 ### Foreground app actions
 
@@ -289,6 +300,8 @@ current product contract; they are not an outstanding implementation plan.
 - Keep the server local-only. Do not add HTTP, SSE, or a network listener.
 - Allow Quick Boot and Cold Boot AVD launch plus stopping by serial. Do not
   expose destructive wipe-data startup through MCP.
+- Apply the same lease rules as the app: refuse to start or stop an emulator that
+  another task holds. Do not expose clearing leases through MCP.
 
 ### Logcat
 
@@ -401,8 +414,8 @@ prebuilding abstractions for these possible extensions.
 
 ## Emulator helper distribution
 
-Emulator creation catalogs and confirmed deletion use ADBuddy's pinned bundled
-helper with external Node.js 24+. Settings supports explicit helper-package/compiled-CLI
+Emulator creation catalogs, confirmed deletion, and lease-checked starts and stops
+use ADBuddy's pinned bundled helper with external Node.js 24+. Settings supports explicit helper-package/compiled-CLI
 and Node executable overrides for local development, and displays the checked
 helper version and paths. Invalid or incompatible overrides report actionable
 errors without fallback. Normal launches never discover a sibling checkout or

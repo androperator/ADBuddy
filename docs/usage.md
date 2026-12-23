@@ -79,6 +79,13 @@ Running emulators have a stop button; double-click one to reveal its window.
 Wipe Data and Start requires confirmation because it removes installed apps
 and settings. Advanced AVD configuration and snapshot management are not included.
 
+If coding agents on this Mac reserve emulators with `@androperator/emulator` or
+Androperator, ADBuddy shows who is using each one and until when. On Apple silicon
+it will not start, stop, wipe or delete an emulator that another task is using. In
+that case, starting and stopping also need Node.js 24 or newer. If a task ended
+without giving its emulator back, choose **Clear Leftover Lease…** from the
+emulator's menu.
+
 ## Android Auto
 
 Choose **Create Android Emulator** in the main toolbar, then select

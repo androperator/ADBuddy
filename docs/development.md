@@ -109,7 +109,8 @@ Android SDK tools, images, accepted licenses and SDK-compatible Java remain
 external. Existing SDK, Android user home, AVD home and Java discovery apply.
 Packaging does not download or include Node, build or read the sibling helper
 checkout. SDK tools, images and Java remain external. The rest of ADBuddy does
-not require Node; creation and deletion show actionable errors when it is absent
+not require Node, except starting and stopping emulators while shared leases are in
+use; those, creation and deletion show actionable errors when it is absent
 or incompatible. A dedicated Node setup UI is deferred.
 
 Run focused checks with:
@@ -208,7 +209,16 @@ Restore via the app and compare the SDK executable with the original vendor hash
 and signature. Reapply only with explicit consent. Keep backup generations and
 unrelated running devices intact.
 
+## Emulator leases
+
+`ADBuddyTests.EmulatorLeaseTests` covers starts, stops, refusals and holder labels
+with a fake helper and a temporary lease folder. Tests must never use the real
+`~/.androperator/devices`. For a live check, use an emulator you hold a lease on.
+
 ## Release dependency signing checks
+
+Run `python3 scripts/test_sign_emulator_helper.py` on macOS to check signing of the
+native lease helper from the pinned archive, using ad-hoc signing.
 
 Run `python3 scripts/test_sign_emulator_tweaks.py` on macOS with Node installed
 to validate derived tweaks archives using ad-hoc signing. The checks verify
@@ -218,7 +228,7 @@ not require a certificate or modify the Android SDK.
 
 ## Android Auto verification
 
-The bundled helper is the published `@androperator/emulator` 0.3.0 npm archive,
+The bundled helper is the published `@androperator/emulator` 0.4.1 npm archive,
 with its integrity and source commit recorded in `bundled-dependencies.json`.
 
 Run the emulator helper's `npm run build` and `npm test`, then
