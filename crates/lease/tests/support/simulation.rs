@@ -7,7 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -83,10 +83,9 @@ impl Simulation {
     /// Whoever comes next has to find that this was being stopped, or they might give it
     /// to someone. So this must be on disk, and the lock held, before anything is sent.
     fn check_stop_is_on_record(&self, is_target: impl Fn(&Value) -> bool) {
-        assert!(matches!(
-            self.store.lock(Duration::ZERO, None),
-            Err(Error::LockTimeout { .. })
-        ));
+        // Asked of the kernel, because `Store::lock` also finds out who holds it.
+        let lock = File::open(self.store.root().join("fleet.lock")).unwrap();
+        assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
         let records = self.store.read().unwrap().valid;
         assert!(records.iter().any(|stored| {
             let record = stored.record.to_json();
