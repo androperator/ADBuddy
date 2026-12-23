@@ -1,14 +1,18 @@
 //! The JSON object every command ends with.
 
-use std::io::Write;
+use std::os::fd::AsFd;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
+use adbuddy_core::process::{self, Cancel};
 use adbuddy_core::{Code, Error};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 /// Raised only when a field is removed or changes meaning.
 const PROTOCOL_VERSION: u32 = 1;
+/// How long to wait for someone to read the answer.
+const PRINT_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy)]
 pub enum Stream {
@@ -83,12 +87,15 @@ fn print(stream: Stream, reply: &Reply, exit: ExitCode) -> ExitCode {
         return ExitCode::FAILURE;
     };
     line.push(b'\n');
+    // The work is over and its programs have ended, so this is the only thing left that
+    // could wait forever.
+    let Ok(never) = Cancel::new() else {
+        return ExitCode::FAILURE;
+    };
+    let deadline = Instant::now() + PRINT_LIMIT;
     let written = match stream {
-        Stream::Stdout => {
-            let mut stdout = std::io::stdout().lock();
-            stdout.write_all(&line).and_then(|()| stdout.flush())
-        }
-        Stream::Stderr => std::io::stderr().lock().write_all(&line),
+        Stream::Stdout => process::write_all(std::io::stdout().as_fd(), &line, deadline, &never),
+        Stream::Stderr => process::write_all(std::io::stderr().as_fd(), &line, deadline, &never),
     };
     // Whoever asked did not get the answer.
     written.map_or(ExitCode::FAILURE, |()| exit)
@@ -105,7 +112,10 @@ fn hint(code: Code) -> Option<&'static str> {
         Code::Timeout => {
             "Run adbuddy devices to see whether the device still answers. Use --timeout to wait longer."
         }
-        Code::NoDevice | Code::DeviceNotFound => "Run adbuddy devices to see what is connected.",
+        Code::NoDevice => "Run adbuddy devices to see what is connected.",
+        Code::DeviceNotFound => {
+            "Run adbuddy devices to see what is connected. Without --device, the serial comes from ANDROID_SERIAL."
+        }
         Code::DeviceAmbiguous => {
             "Name one with --device. If they share a serial, disconnect all but one."
         }

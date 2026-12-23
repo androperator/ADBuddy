@@ -1,6 +1,6 @@
 //! Finds and runs `adb`.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -62,6 +62,9 @@ impl Adb {
             return explicit(path, AdbSource::AdbOption, host);
         }
         if let Some(sdk) = &choice.sdk {
+            if is_blank(sdk.as_os_str()) {
+                return Err(Error::new(Code::AdbInvalid, "--sdk is blank."));
+            }
             return explicit(&in_sdk(sdk), AdbSource::SdkOption, host);
         }
         if let Some(path) = host.vars.get("ADB_PATH") {
@@ -183,13 +186,6 @@ fn explicit(path: &Path, source: AdbSource, host: &Host) -> Result<Adb> {
 }
 
 fn in_sdk(sdk: &Path) -> PathBuf {
-    let trimmed: OsString = sdk.to_string_lossy().trim().into();
-    // Only trim names that are ordinary text; others are used exactly as given.
-    let sdk = if sdk.to_str().is_some() {
-        Path::new(&trimmed)
-    } else {
-        sdk
-    };
     sdk.join("platform-tools/adb")
 }
 

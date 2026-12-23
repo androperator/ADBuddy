@@ -2,6 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -230,6 +231,7 @@ pub struct Target {
 
 impl Target {
     pub fn new(path: &Path, overwrite: bool) -> Result<Self> {
+        let names_folder = path.as_os_str().as_bytes().ends_with(b"/");
         let path = std::path::absolute(path).map_err(|error| output_error(path, &error))?;
         let folder = match (path.parent(), path.file_name()) {
             (Some(folder), Some(_)) if folder.is_dir() => folder.to_owned(),
@@ -241,7 +243,7 @@ impl Target {
                 .with("output", path.to_string_lossy()));
             }
         };
-        if path.is_dir() {
+        if names_folder || path.is_dir() {
             return Err(Error::new(
                 Code::OutputFailed,
                 format!("{} is a folder.", path.display()),

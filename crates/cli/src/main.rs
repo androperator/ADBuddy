@@ -18,6 +18,7 @@ use args::{AdbOptions, Cli, Command, ScreenshotArgs};
 use reply::{Stream, fail, succeed};
 
 fn main() -> ExitCode {
+    signals::notice_finished_children();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) if !error.use_stderr() => {

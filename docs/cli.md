@@ -43,7 +43,6 @@ Every command prints one JSON object on one line.
   removed or changes meaning.
 - `screenshot --stdout` puts the image on stdout, so its JSON goes to stderr.
 - Ctrl-C, SIGTERM and SIGHUP end any `adb` it started, and the result is `CANCELED`.
-  A second one ends `adbuddy` at once, without a result.
   A signal that was already ignored when it started stays ignored, as with `nohup` or a
   shell script's background jobs. SIGTERM works in those.
 
@@ -98,7 +97,8 @@ Reads the AVD files directly, so it needs neither `adb` nor the emulator.
 | `name` | The AVD's name |
 | `path` | Its content folder, with symbolic links resolved |
 | `apiLevel` | Text, because it can be `37.2` or a preview name such as `Baklava` |
-| `abi`, `deviceProfile`, `systemImage` | From its settings |
+| `abi`, `deviceProfile` | From its settings |
+| `systemImage` | The SDK package of its system image, or `null` if it is not in an SDK's `system-images` folder |
 | `playStore` | Whether its system image includes the Play Store or its settings turn it on. `null` if its settings are missing |
 | `problem` | `missingFolder`, `missingConfig` or `unreadable`, else `null` |
 
@@ -124,7 +124,8 @@ several are ready, or several share the serial you named, the result is
 - `data` has `device` (`{serial, kind}`), `output`, `display`, `width`, `height`, `bytes` and
   `diagnosticBytes`. The last is how much text the device wrote besides the image.
   That text can be private, so it is never repeated.
-- The file appears complete or not at all. An existing file is replaced only with
+- The file appears complete or not at all. On a disk without hard links, such as exFAT,
+  an empty file holds the name for a moment first. An existing file is replaced only with
   `--overwrite`. If it is a symbolic link, the link itself is replaced.
 - If a capture fails part-way, what arrived is kept beside the output as a hidden
   `.partial` file only you can read, named by `details.partialPath`. It is not a

@@ -1,7 +1,7 @@
 //! What this process inherited: environment, home folder and its own program file.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -40,6 +40,6 @@ impl Host {
     }
 }
 
-pub fn is_blank(value: &OsString) -> bool {
+pub fn is_blank(value: &OsStr) -> bool {
     value.to_string_lossy().trim().is_empty()
 }

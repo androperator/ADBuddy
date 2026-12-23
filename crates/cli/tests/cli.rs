@@ -355,9 +355,12 @@ fn never_replaces_an_explicit_choice() {
         let message = reply.error("ADB_INVALID")["message"].as_str().unwrap();
         assert!(message.contains(problem), "{path}: {message}");
     }
-    fixture
-        .run(&["devices", "--sdk", "nowhere"])
-        .error("ADB_INVALID");
+    // A blank folder must not mean the current one.
+    fixture.add_adb("platform-tools/adb");
+    fixture.write("platform-tools/scenario", "echo List of devices attached");
+    for sdk in ["nowhere", " "] {
+        fixture.run(&["devices", "--sdk", sdk]).error("ADB_INVALID");
+    }
 }
 
 #[test]
@@ -505,6 +508,20 @@ fn stops_cleanly_when_asked() {
 }
 
 #[test]
+fn works_when_started_with_child_signals_ignored() {
+    let fixture = Fixture::listing(&[PHONE], "");
+    let mut command = fixture.command(&["devices"]);
+    // SAFETY: `signal` may be called between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    Reply::from(command.output().unwrap()).data();
+}
+
+#[test]
 fn keeps_an_ignored_hangup_ignored() {
     let fixture = Fixture::listing(
         &[EMULATOR],
@@ -551,6 +568,18 @@ fn lists_avds_and_says_what_is_wrong_with_broken_ones() {
     );
     avd("Old", "target=android-25\n", "tag.id=google_apis\n");
     avd("Empty", "", "");
+    let sdk = "share/android-commandlinetools/system-images/android-35/google_apis/arm64-v8a/";
+    avd("PrefixA", "", &format!("image.sysdir.1={sdk}\n"));
+    avd(
+        "PrefixB",
+        "",
+        "image.sysdir.1=/opt/android-sdk/system-images/android-30/default/x86_64\n",
+    );
+    avd(
+        "PrefixC",
+        "target=android-34\n",
+        "image.sysdir.1=/opt/android-images/mine/\n",
+    );
     avd(
         "Extension",
         "",
@@ -588,7 +617,10 @@ fn lists_avds_and_says_what_is_wrong_with_broken_ones() {
             "Fold",
             "Gone",
             "NoConfig",
-            "Old"
+            "Old",
+            "PrefixA",
+            "PrefixB",
+            "PrefixC"
         ]
     );
     assert_eq!(
@@ -613,6 +645,18 @@ fn lists_avds_and_says_what_is_wrong_with_broken_ones() {
     assert_eq!(find("Gone")["playStore"], Value::Null);
     assert_eq!(find("Empty")["playStore"], Value::Null);
     assert_eq!(find("Extension")["apiLevel"], "35");
+    // The setting can start with the SDK's own folder, whose name can look like a level.
+    let image =
+        |name: &str| [&find(name)["apiLevel"], &find(name)["systemImage"]].map(Value::clone);
+    assert_eq!(
+        image("PrefixA"),
+        ["35", "system-images;android-35;google_apis;arm64-v8a"].map(Value::from)
+    );
+    assert_eq!(
+        image("PrefixB"),
+        ["30", "system-images;android-30;default;x86_64"].map(Value::from)
+    );
+    assert_eq!(image("PrefixC"), [json!("34"), Value::Null]);
 }
 
 #[test]
@@ -842,7 +886,7 @@ fn never_replaces_a_file_unless_asked() {
 #[test]
 fn refuses_an_impossible_output_before_capturing() {
     let fixture = phone(SEND_IMAGE);
-    for output in ["nowhere/shot.png", "out", "/"] {
+    for output in ["nowhere/shot.png", "out", "/", "new/"] {
         fixture
             .run(&["screenshot", "--output", output])
             .error("OUTPUT_FAILED");

@@ -173,16 +173,16 @@ fn read(home: &Path, name: &str) -> Avd {
     }
 
     let value = |key: &str| config.get(key).filter(|value| !value.is_empty()).cloned();
-    avd.system_image =
-        value("image.sysdir.1").map(|folder| folder.trim_end_matches('/').replace('/', ";"));
+    // The setting can start with the SDK's folder. The package is the part after that.
+    avd.system_image = value("image.sysdir.1").and_then(|folder| {
+        let parts: Vec<_> = folder.split('/').filter(|part| !part.is_empty()).collect();
+        let start = parts.iter().rposition(|part| *part == "system-images")?;
+        Some(parts[start..].join(";"))
+    });
     avd.api_level = avd
         .system_image
         .as_deref()
-        .and_then(|image| {
-            image
-                .split(';')
-                .find_map(|part| part.strip_prefix("android-"))
-        })
+        .and_then(|image| image.split(';').nth(1)?.strip_prefix("android-"))
         .or_else(|| pointer.get("target")?.strip_prefix("android-"))
         // An extension level, as in `android-35-ext15`, is not part of the API level.
         .map(|level| level.split("-ext").next().unwrap_or(level).to_owned());
