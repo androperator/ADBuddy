@@ -21,6 +21,7 @@ pub enum HomeSource {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AvdHome {
+    #[serde(serialize_with = "crate::error::path_text")]
     pub path: PathBuf,
     pub source: HomeSource,
     pub exists: bool,
@@ -44,11 +45,12 @@ pub struct Avd {
     pub name: String,
     /// The content folder, with symbolic links resolved when it exists. A running
     /// emulator's `avd.path` is the same path. Two AVDs can name one folder.
+    #[serde(serialize_with = "crate::error::path_text")]
     pub path: PathBuf,
     /// Text, because previews and minor versions are not whole numbers.
     pub api_level: Option<String>,
     pub abi: Option<String>,
-    pub play_store: bool,
+    pub play_store: Option<bool>,
     pub device_profile: Option<String>,
     /// The SDK package of the system image.
     pub system_image: Option<String>,
@@ -122,7 +124,7 @@ fn read(home: &Path, name: &str) -> Avd {
         path: home.join(format!("{name}.avd")),
         api_level: None,
         abi: None,
-        play_store: false,
+        play_store: None,
         device_profile: None,
         system_image: None,
         problem: None,
@@ -167,6 +169,7 @@ fn read(home: &Path, name: &str) -> Avd {
     avd.path = folder;
     if config.is_empty() {
         avd.problem = Some(Problem::MissingConfig);
+        return avd;
     }
 
     let value = |key: &str| config.get(key).filter(|value| !value.is_empty()).cloned();
@@ -181,16 +184,17 @@ fn read(home: &Path, name: &str) -> Avd {
                 .find_map(|part| part.strip_prefix("android-"))
         })
         .or_else(|| pointer.get("target")?.strip_prefix("android-"))
-        .map(str::to_owned);
+        // An extension level, as in `android-35-ext15`, is not part of the API level.
+        .map(|level| level.split("-ext").next().unwrap_or(level).to_owned());
     avd.abi = value("abi.type");
     avd.device_profile = value("hw.device.name");
     let enabled = value("PlayStore.enabled")
         .is_some_and(|value| ["true", "yes"].contains(&value.to_ascii_lowercase().as_str()));
-    avd.play_store = enabled
-        || [value("tag.id"), value("tag.ids"), avd.system_image.clone()]
-            .iter()
-            .flatten()
-            .any(|text| text.contains("playstore"));
+    let includes_store = [value("tag.id"), value("tag.ids"), avd.system_image.clone()]
+        .iter()
+        .flatten()
+        .any(|text| text.contains("playstore"));
+    avd.play_store = Some(enabled || includes_store);
     avd
 }
 

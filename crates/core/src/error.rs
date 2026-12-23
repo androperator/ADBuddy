@@ -1,4 +1,6 @@
-use serde::Serialize;
+use std::path::Path;
+
+use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -47,6 +49,14 @@ impl Error {
         self.details.insert(key.into(), value.into());
         self
     }
+}
+
+/// Writes a path as text. File names need not be text, and serde refuses those.
+pub(crate) fn path_text<S: Serializer>(
+    path: &Path,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_str(&path.to_string_lossy())
 }
 
 impl std::fmt::Display for Error {

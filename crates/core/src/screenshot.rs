@@ -6,7 +6,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::adb::{self, Adb, Session};
 use crate::devices::{self, Device, Kind};
@@ -35,13 +35,32 @@ pub struct CaptureError {
 pub fn choose_device(devices: Vec<Device>, serial: Option<&str>) -> Result<Device> {
     let device = if let Some(serial) = serial {
         let connected = serials(&devices);
-        devices
+        let mut named: Vec<_> = devices
             .into_iter()
-            .find(|device| device.serial == serial)
-            .ok_or_else(|| {
-                Error::new(Code::DeviceNotFound, format!("{serial} is not connected."))
-                    .with("connected", connected)
-            })?
+            .filter(|device| device.serial == serial)
+            .collect();
+        match named.len() {
+            1 => named.remove(0),
+            0 => {
+                return Err(Error::new(
+                    Code::DeviceNotFound,
+                    format!("{serial} is not connected."),
+                )
+                .with("connected", connected));
+            }
+            // Some makers give every phone the same serial.
+            _ => {
+                let ids: Vec<_> = named
+                    .iter()
+                    .map(|device| json!(device.transport_id))
+                    .collect();
+                return Err(Error::new(
+                    Code::DeviceAmbiguous,
+                    format!("More than one connected device has the serial {serial}."),
+                )
+                .with("transportIds", ids));
+            }
+        }
     } else {
         let connected = serials(&devices);
         let mut ready: Vec<_> = devices.into_iter().filter(Device::is_ready).collect();

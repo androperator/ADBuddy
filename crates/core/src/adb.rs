@@ -35,6 +35,7 @@ pub enum AdbSource {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Adb {
+    #[serde(serialize_with = "crate::error::path_text")]
     pub path: PathBuf,
     pub source: AdbSource,
 }

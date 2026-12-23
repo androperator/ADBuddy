@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::adb::{Adb, Session};
-use crate::{Code, Result};
+use crate::{Code, Error, Result};
 
 /// One emulator that does not answer must not hold up the list for longer than this.
 const IDENTITY_LIMIT: Duration = Duration::from_secs(2);
@@ -57,6 +57,7 @@ pub enum Kind {
 pub struct RunningAvd {
     pub name: String,
     /// The AVD's content folder, with symbolic links resolved.
+    #[serde(serialize_with = "crate::error::path_text")]
     pub path: PathBuf,
 }
 
@@ -95,7 +96,11 @@ impl Device {
 
 /// Lists devices without asking them anything.
 pub fn list(adb: &Adb, session: Session) -> Result<Vec<Device>> {
-    Ok(parse(&adb.text(&["devices", "-l"], session)?))
+    let reply = adb.text(&["devices", "-l"], session)?;
+    parse(&reply).ok_or_else(|| {
+        Error::new(Code::AdbFailed, "adb did not return a list of devices.")
+            .with("adb", adb.path.to_string_lossy())
+    })
 }
 
 /// Lists devices and asks each emulator which AVD it runs.
@@ -173,13 +178,11 @@ fn console_value(reply: &str) -> std::result::Result<String, String> {
     }
 }
 
-fn parse(output: &str) -> Vec<Device> {
-    output
-        .lines()
-        .skip_while(|line| line.trim() != "List of devices attached")
-        .skip(1)
-        .filter_map(parse_line)
-        .collect()
+/// `None` if there is no list, which is not the same as an empty one.
+fn parse(output: &str) -> Option<Vec<Device>> {
+    let mut lines = output.lines();
+    lines.find(|line| line.trim() == "List of devices attached")?;
+    Some(lines.filter_map(parse_line).collect())
 }
 
 /// Reads `SERIAL STATE [usb:…] [key:value …] [transport_id:N]`.
@@ -195,12 +198,16 @@ fn parse_line(line: &str) -> Option<Device> {
     };
     let (serial, adb_state, state, properties) = split_state(line)?;
 
-    let property = |key: &str| {
-        properties
-            .split_whitespace()
-            .find_map(|word| word.strip_prefix(key)?.strip_prefix(':'))
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
+    // Values can contain spaces, so each one runs up to the next name adb uses.
+    let property = |name: &str| {
+        let start = properties.find(&format!(" {name}:"))? + name.len() + 2;
+        let value = &properties[start..];
+        let end = [" product:", " model:", " device:"]
+            .iter()
+            .filter_map(|next| value.find(next))
+            .min()
+            .unwrap_or(value.len());
+        Some(value[..end].trim().to_owned()).filter(|value| !value.is_empty())
     };
     let (model, product, device) = (property("model"), property("product"), property("device"));
     let kind = if !serial.starts_with("emulator-") {
@@ -251,7 +258,7 @@ fn split_state(line: &str) -> Option<(&str, &str, State, &str)> {
     for (at, word) in words.skip(1) {
         let properties = &line[at + word.len()..];
         if let Some((_, state)) = STATES.iter().find(|(name, _)| *name == word)
-            && properties.split_whitespace().all(is_property)
+            && properties.split_whitespace().next().is_none_or(is_property)
         {
             return Some((line[..at].trim(), word, *state, properties));
         }
@@ -265,8 +272,8 @@ fn split_state(line: &str) -> Option<(&str, &str, State, &str)> {
         .map_or(rest.len(), |word| {
             word.as_ptr() as usize - rest.as_ptr() as usize
         });
-    let (state, properties) = rest.split_at(end);
-    Some((serial, state.trim(), State::Unknown, properties))
+    let state = rest[..end].trim_end();
+    Some((serial, state, State::Unknown, &rest[state.len()..]))
 }
 
 #[cfg(test)]
@@ -274,7 +281,7 @@ mod tests {
     use super::*;
 
     fn one(line: &str) -> Device {
-        let mut devices = parse(&format!("List of devices attached\n{line}\n\n"));
+        let mut devices = parse(&format!("List of devices attached\n{line}\n\n")).unwrap();
         assert_eq!(devices.len(), 1, "{line}");
         devices.remove(0)
     }
@@ -346,19 +353,32 @@ mod tests {
     }
 
     #[test]
+    fn keeps_property_values_with_spaces() {
+        let device =
+            one("S1 device usb:1-1 product:My Tab model:My_Tab device:tab 2 transport_id:1");
+        assert_eq!(device.state, State::Device);
+        assert_eq!(device.product.as_deref(), Some("My Tab"));
+        assert_eq!(device.model.as_deref(), Some("My_Tab"));
+        assert_eq!(device.device.as_deref(), Some("tab 2"));
+        let device = one("S1 device product: model:M device: transport_id:1");
+        assert_eq!((device.product, device.device), (None, None));
+    }
+
+    #[test]
     fn keeps_an_unknown_state() {
-        let device = one("SERIAL warming up usb:1-2 transport_id:7");
+        let device = one("SERIAL warming up product:p transport_id:7");
         assert_eq!(device.serial, "SERIAL");
         assert_eq!(device.state, State::Unknown);
         assert_eq!(device.adb_state, "warming up");
+        assert_eq!(device.product.as_deref(), Some("p"));
     }
 
     #[test]
     fn ignores_text_before_the_list_and_an_empty_list() {
         let started = "* daemon not running; starting now at tcp:5037\n* daemon started successfully\nList of devices attached\n";
-        assert!(parse(started).is_empty());
-        assert_eq!(parse(&format!("{started}A\tdevice\n")).len(), 1);
-        assert!(parse("").is_empty());
+        assert_eq!(parse(started), Some(vec![]));
+        assert_eq!(parse(&format!("{started}A\tdevice\n")).unwrap().len(), 1);
+        assert_eq!(parse(""), None);
     }
 
     #[test]

@@ -2,13 +2,13 @@ mod args;
 mod reply;
 mod signals;
 
-use std::io::Write;
+use std::os::fd::AsFd;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use adbuddy_core::adb::{Adb, Choice, Session};
 use adbuddy_core::host::Host;
-use adbuddy_core::process::Cancel;
+use adbuddy_core::process::{self, Cancel, WriteStopped};
 use adbuddy_core::screenshot::{self, Target};
 use adbuddy_core::{Code, Error, Result, avds, devices};
 use clap::Parser;
@@ -28,7 +28,8 @@ fn main() -> ExitCode {
             };
         }
         Err(error) => {
-            let raw_output = std::env::args_os().any(|argument| argument == "--stdout");
+            let has = |name: &str| std::env::args_os().any(|argument| argument == name);
+            let raw_output = has("screenshot") && has("--stdout");
             let stream = Stream::for_results(raw_output);
             return fail(stream, &Error::new(Code::Usage, args::describe(&error)));
         }
@@ -126,18 +127,22 @@ fn take_screenshot(args: &ScreenshotArgs) -> Result<Value> {
             Some(target) => target
                 .save(&image.png)
                 .map_err(|error| keep(error, &image.png))?,
-            None => {
-                let mut stdout = std::io::stdout().lock();
-                stdout
-                    .write_all(&image.png)
-                    .and_then(|()| stdout.flush())
-                    .map_err(|error| {
-                        Error::new(
-                            Code::OutputFailed,
-                            format!("Could not write the image: {error}"),
-                        )
-                    })?;
-            }
+            None => process::write_all(
+                std::io::stdout().as_fd(),
+                &image.png,
+                session.deadline,
+                session.cancel,
+            )
+            .map_err(|stopped| match stopped {
+                WriteStopped::Canceled => Error::new(Code::Canceled, "Canceled."),
+                WriteStopped::TimedOut => {
+                    Error::new(Code::Timeout, "Nothing read the image from stdout in time.")
+                }
+                WriteStopped::Failed(error) => Error::new(
+                    Code::OutputFailed,
+                    format!("Could not write the image: {error}"),
+                ),
+            })?,
         }
         Ok(json!({
             "device": { "serial": device.serial, "kind": device.kind },

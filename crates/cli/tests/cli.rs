@@ -551,6 +551,11 @@ fn lists_avds_and_says_what_is_wrong_with_broken_ones() {
     );
     avd("Old", "target=android-25\n", "tag.id=google_apis\n");
     avd("Empty", "", "");
+    avd(
+        "Extension",
+        "",
+        "image.sysdir.1=system-images/android-35-ext15/google_apis/arm64-v8a/\n",
+    );
     fixture.write(".android/avd/Gone.ini", "path=/moved/Gone.avd\n");
     fs::create_dir(home.join("NoConfig.avd")).unwrap();
     fixture.write(".android/avd/NoConfig.ini", "");
@@ -575,7 +580,16 @@ fn lists_avds_and_says_what_is_wrong_with_broken_ones() {
         .collect();
     assert_eq!(
         names,
-        ["Alias", "Beta", "Empty", "Fold", "Gone", "NoConfig", "Old"]
+        [
+            "Alias",
+            "Beta",
+            "Empty",
+            "Extension",
+            "Fold",
+            "Gone",
+            "NoConfig",
+            "Old"
+        ]
     );
     assert_eq!(
         *find("Fold"),
@@ -595,6 +609,10 @@ fn lists_avds_and_says_what_is_wrong_with_broken_ones() {
     assert_eq!(find("Empty")["problem"], "missingConfig");
     assert_eq!(find("NoConfig")["problem"], "missingConfig");
     assert_eq!(find("Gone")["problem"], "missingFolder");
+    // Not known, rather than known to be missing.
+    assert_eq!(find("Gone")["playStore"], Value::Null);
+    assert_eq!(find("Empty")["playStore"], Value::Null);
+    assert_eq!(find("Extension")["apiLevel"], "35");
 }
 
 #[test]
@@ -858,6 +876,126 @@ fn writes_only_a_whole_image_to_stdout() {
         assert_eq!((output.status.code(), output.stdout), (Some(2), vec![]));
         assert_eq!(one_object(&output.stderr)["error"]["code"], "USAGE");
     }
+}
+
+/// An image larger than any pipe holds.
+fn large_png() -> Vec<u8> {
+    let small = png();
+    let (start, end) = small.split_at(small.len() - 12);
+    let mut bytes = start.to_vec();
+    bytes.extend(500_000u32.to_be_bytes());
+    bytes.extend(b"IDAT");
+    bytes.extend(vec![7; 500_000]);
+    bytes.extend(b"crc!");
+    bytes.extend(end);
+    bytes
+}
+
+#[test]
+fn an_unread_image_does_not_hang() {
+    let run = |timeout: &str, number: Option<i32>| {
+        let fixture = phone(&format!("{SEND_IMAGE}; touch \"$folder/sent\""));
+        fixture.write("image.png", large_png());
+        // Nothing reads from this pipe.
+        let (reader, writer) = std::io::pipe().unwrap();
+        let mut child = fixture
+            .command(&["screenshot", "--stdout", "--timeout", timeout])
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if let Some(number) = number {
+            while !fixture.path("sent").exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            signal(&child, number);
+        }
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > give_up {
+                child.kill().unwrap();
+                panic!("still running");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let output = child.wait_with_output().unwrap();
+        drop(reader);
+        assert_eq!(output.status.code(), Some(1));
+        one_object(&output.stderr)["error"]["code"].clone()
+    };
+    assert_eq!(run("4s", None), "TIMEOUT");
+    assert_eq!(run("50s", Some(libc::SIGTERM)), "CANCELED");
+    assert_eq!(run("50s", Some(libc::SIGINT)), "CANCELED");
+}
+
+#[test]
+fn writes_a_large_image_to_stdout() {
+    let fixture = phone(SEND_IMAGE);
+    fixture.write("image.png", large_png());
+    let output = fixture
+        .command(&["screenshot", "--stdout"])
+        .output()
+        .unwrap();
+    assert_eq!(output.stdout, large_png());
+    let file = fs::File::create(fixture.path("out/redirected.png")).unwrap();
+    let status = fixture
+        .command(&["screenshot", "--stdout"])
+        .stdout(file)
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        fs::read(fixture.path("out/redirected.png")).unwrap(),
+        large_png()
+    );
+}
+
+#[test]
+fn refuses_a_serial_that_two_devices_share() {
+    let twins = [
+        "0123456789ABCDEF device model:A transport_id:1",
+        "0123456789ABCDEF device model:B transport_id:2",
+    ];
+    let fixture = Fixture::listing(&twins, SEND_IMAGE);
+    fixture.write("image.png", png());
+    let reply = fixture.run(&[&SAVE[..], &["--device", "0123456789ABCDEF"]].concat());
+    let error = reply.error("DEVICE_AMBIGUOUS");
+    assert_eq!(error["details"]["transportIds"], json!(["1", "2"]));
+    assert_eq!(fixture.lines("calls"), ["devices -l"]);
+}
+
+#[test]
+fn names_that_are_not_text_still_give_an_answer() {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::OsStr::from_bytes(b"/nowhere/\xff");
+    let fixture = Fixture::listing(&[], "");
+    let mut command = fixture.bare(&["avds"]);
+    command.env("ANDROID_AVD_HOME", name);
+    let reply = Reply::from(command.output().unwrap());
+    assert_eq!(reply.data()["avdHome"]["path"], "/nowhere/\u{fffd}");
+    let mut command = fixture.bare(&["devices"]);
+    command.env("ADB_PATH", name);
+    Reply::from(command.output().unwrap()).error("ADB_INVALID");
+
+    // Macs do not allow such file names.
+    if cfg!(target_os = "linux") {
+        let folder = fixture.root.join(std::ffi::OsStr::from_bytes(b"\xff"));
+        fs::create_dir(&folder).unwrap();
+        symlink(fixture.path("adb"), folder.join("adb")).unwrap();
+        fs::copy(fixture.path("scenario"), folder.join("scenario")).unwrap();
+        let mut command = fixture.bare(&["devices"]);
+        command.env("ADB_PATH", folder.join("adb"));
+        Reply::from(command.output().unwrap()).data();
+    }
+}
+
+#[test]
+fn refuses_a_program_that_is_not_adb() {
+    Fixture::new("echo hello")
+        .run(&["devices"])
+        .error("ADB_FAILED");
 }
 
 // Documentation

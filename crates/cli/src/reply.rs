@@ -106,7 +106,9 @@ fn hint(code: Code) -> Option<&'static str> {
             "Run adbuddy devices to see whether the device still answers. Use --timeout to wait longer."
         }
         Code::NoDevice | Code::DeviceNotFound => "Run adbuddy devices to see what is connected.",
-        Code::DeviceAmbiguous => "Name one with --device.",
+        Code::DeviceAmbiguous => {
+            "Name one with --device. If they share a serial, disconnect all but one."
+        }
         Code::DeviceNotReady => {
             "Run adbuddy devices to see its state. If it is unauthorized, accept the prompt on the device."
         }

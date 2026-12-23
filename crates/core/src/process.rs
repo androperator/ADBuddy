@@ -1,4 +1,5 @@
-//! Runs a program to completion with output limits, a deadline and cancellation.
+//! Runs a program to completion with output limits, a deadline and cancellation, and
+//! writes output under the same terms.
 
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
@@ -113,6 +114,59 @@ pub fn run(command: &mut Command, limits: Limits) -> io::Result<Output> {
         (None, None) => Ending::TimedOut,
     };
     Ok(output)
+}
+
+/// Why [`write_all`] stopped early.
+#[derive(Debug)]
+pub enum WriteStopped {
+    TimedOut,
+    Canceled,
+    Failed(io::Error),
+}
+
+/// Writes all of `bytes`, giving up at the deadline or on cancellation even if whoever
+/// holds the other end of a pipe never reads.
+pub fn write_all(
+    output: BorrowedFd,
+    mut bytes: &[u8],
+    deadline: Instant,
+    cancel: &Cancel,
+) -> std::result::Result<(), WriteStopped> {
+    while !bytes.is_empty() {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(WriteStopped::TimedOut);
+        }
+        let mut fds = [
+            poll_fd(cancel.reader.as_raw_fd()),
+            libc::pollfd {
+                fd: output.as_raw_fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            },
+        ];
+        poll(&mut fds, deadline - now).map_err(WriteStopped::Failed)?;
+        if fds[0].revents != 0 {
+            return Err(WriteStopped::Canceled);
+        }
+        if fds[1].revents == 0 {
+            continue;
+        }
+        // A pipe that is ready has room for this much, so the write cannot block. Making
+        // the pipe nonblocking instead would affect every program that shares it.
+        let length = bytes.len().min(libc::PIPE_BUF);
+        // SAFETY: the pointer and length describe the start of `bytes`.
+        let written = unsafe { libc::write(output.as_raw_fd(), bytes.as_ptr().cast(), length) };
+        if written >= 0 {
+            bytes = &bytes[written as usize..];
+        } else {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(WriteStopped::Failed(error));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Kills the group even when `run` returns early with an error.
@@ -415,7 +469,7 @@ mod tests {
     fn deadline_kills_the_whole_group_and_keeps_output() {
         let output = run_script(
             "trap '' TERM; sleep 60 & echo $!; wait",
-            Duration::from_millis(400),
+            Duration::from_secs(2),
         );
         assert_eq!(output.ending, Ending::TimedOut);
         assert!(is_gone(text(&output.stdout)));

@@ -38,10 +38,12 @@ Every command prints one JSON object on one line.
 - Make decisions from `code` and `details`. `message` and `hint` are for reading, and
   their wording can change. `hint` and `details` are left out when there is nothing to say.
 - In `data`, a value that is not known is `null`. It is never left out.
+- A success can have a `hint` too, beside `data`, such as when nothing is connected.
 - New fields can appear at any time. `protocolVersion` goes up only when a field is
   removed or changes meaning.
 - `screenshot --stdout` puts the image on stdout, so its JSON goes to stderr.
 - Ctrl-C, SIGTERM and SIGHUP end any `adb` it started, and the result is `CANCELED`.
+  A second one ends `adbuddy` at once, without a result.
   A signal that was already ignored when it started stays ignored, as with `nohup` or a
   shell script's background jobs. SIGTERM works in those.
 
@@ -97,7 +99,7 @@ Reads the AVD files directly, so it needs neither `adb` nor the emulator.
 | `path` | Its content folder, with symbolic links resolved |
 | `apiLevel` | Text, because it can be `37.2` or a preview name such as `Baklava` |
 | `abi`, `deviceProfile`, `systemImage` | From its settings |
-| `playStore` | Whether its system image includes the Play Store or its settings turn it on |
+| `playStore` | Whether its system image includes the Play Store or its settings turn it on. `null` if its settings are missing |
 | `problem` | `missingFolder`, `missingConfig` or `unreadable`, else `null` |
 
 To find a running emulator's AVD, match `devices[].avd.path` with `avds[].path`. Two
@@ -116,20 +118,30 @@ adbuddy screenshot --device emulator-5554 --stdout > screen.png
 ```
 
 Without `--device`, `ANDROID_SERIAL` is used, else the only device that is ready. If
-several are ready, the result is `DEVICE_AMBIGUOUS` and lists them.
+several are ready, or several share the serial you named, the result is
+`DEVICE_AMBIGUOUS`.
 
 - `data` has `device` (`{serial, kind}`), `output`, `display`, `width`, `height`, `bytes` and
   `diagnosticBytes`. The last is how much text the device wrote besides the image.
   That text can be private, so it is never repeated.
 - The file appears complete or not at all. An existing file is replaced only with
-  `--overwrite`.
+  `--overwrite`. If it is a symbolic link, the link itself is replaced.
 - If a capture fails part-way, what arrived is kept beside the output as a hidden
   `.partial` file only you can read, named by `details.partialPath`. It is not a
   screenshot.
+- With `--stdout`, nothing is written until the image is complete. Check the exit code:
+  the image is cut short if you stop reading or the time runs out.
 - `--display ID` picks a physical display by the ID that
   `adb shell dumpsys SurfaceFlinger --display-id` shows.
 - It needs Android 7 or later. DroidSim is not supported yet.
 - The image is checked for completeness, not for content. A dark screen is a valid image.
+
+## `version` and `capabilities`
+
+- `version`: `version`, `commit` (`null` unless it was set when building) and
+  `platform` (`{os, arch}`).
+- `capabilities`: `platform`, `commands`, and `leases` (`{available, reason}`), which
+  this version does not have.
 
 ## Error codes
 
@@ -143,7 +155,7 @@ several are ready, the result is `DEVICE_AMBIGUOUS` and lists them.
 | `CANCELED` | It was interrupted |
 | `NO_DEVICE` | No device is ready |
 | `DEVICE_NOT_FOUND` | The device you named is not connected |
-| `DEVICE_AMBIGUOUS` | Several devices are ready, so name one |
+| `DEVICE_AMBIGUOUS` | Several devices are ready, or share the serial you named |
 | `DEVICE_NOT_READY` | The device is connected but cannot be used, or disconnected |
 | `UNSUPPORTED_DEVICE` | The device cannot do this |
 | `AVD_HOME_UNREADABLE` | The AVD folder is there but cannot be read |
