@@ -28,7 +28,9 @@ This stops the previous local app instance, builds the SwiftPM package, packages
 and ad-hoc signs `dist/ADBuddy.app`, and launches it. Use the packaged app for
 GUI testing so bundle identity and macOS activation match normal app usage.
 The bundle version comes from `VERSION` at the repository root. Commands in this
-guide run from the root; `scripts/` there forwards to `apps/mac/scripts/`.
+guide run from the root, where `scripts/` forwards `build_and_run.sh`, `test.sh` and
+`package_release.sh` to `apps/mac/scripts/`. Other `scripts/` paths in the Mac
+documentation are relative to `apps/mac`.
 
 For a launch smoke check:
 

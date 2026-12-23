@@ -25,8 +25,8 @@ which parts exist.
 - **UI automation** is out of scope. Tools that read screens and tap controls can use
   `adbuddy` to find, reserve and capture devices.
 
-Features move one at a time. Until a feature moves, the Mac app's own service is its
-only implementation. The pull request that moves it deletes the Swift version.
+Features move one at a time. The command-line tool can gain a feature before the app
+uses it. The pull request that switches the app over also deletes the app's own version.
 
 ## Versions
 

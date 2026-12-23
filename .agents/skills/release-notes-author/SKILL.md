@@ -95,7 +95,8 @@ Commits that share the same `PR:` number must be merged into one bullet group. O
 
 Multi-surface commits appear in each relevant section, but the framing must fit the surface. For App, describe the GUI or shared service outcome. For MCP, describe the agent-facing outcome only when the change affects the helper. For Documentation, describe the documentation change. Shared core commits are marked for both runtime surfaces; omit a redundant MCP bullet when the diff proves the change is GUI-only, and account for that decision explicitly.
 
-Every `keep` commit must produce at least one bullet. No silent omissions.
+Every `keep` commit must produce at least one bullet, except the `apps/mac` move
+commit described above. No silent omissions.
 
 Within each surface section, order bullets as Added, then Changed, then Fixed, then Removed.
 

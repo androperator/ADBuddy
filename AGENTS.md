@@ -25,12 +25,12 @@ which part owns what. Do not describe planned parts as available.
 - Use Swift for the Mac app and for work that needs Apple's media frameworks.
 - New device behavior belongs in the command-line tool once the part it depends on
   exists there. Until then, extend the Mac app's existing services.
-- When a feature moves, delete the version it replaces in the same pull request.
-  Do not keep two implementations.
+- When the Mac app switches a feature to the command-line tool, delete the app's own
+  version in the same pull request.
 
 ## How a change is built
 
-1. **Design.** Before writing code, have a separate read-only agent challenge the
+1. **Design.** Before writing code for a non-trivial change, have a separate read-only agent challenge the
    approach. Give it the goal, the relevant files and the alternatives considered.
 2. **Build.** Write tests that fail for the right reason first, then the change, in
    small commits. A pure move needs proof that behavior is unchanged instead.
