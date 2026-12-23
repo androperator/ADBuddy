@@ -481,15 +481,17 @@ mod tests {
 
     #[test]
     fn ends_a_program_that_writes_too_much() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("pid");
         let output = run_with(
-            "echo $$ >&2; exec cat /dev/zero",
+            &format!("echo $$ > '{}'; exec cat /dev/zero", file.display()),
             LONG,
             1000,
             &Cancel::new().unwrap(),
         );
         assert_eq!(output.ending, Ending::TooMuchOutput);
         assert_eq!(output.stdout.len(), 1000);
-        assert!(is_gone(text(&output.stderr)));
+        assert!(is_gone(&std::fs::read_to_string(file).unwrap()));
     }
 
     #[test]

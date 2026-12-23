@@ -427,6 +427,28 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_without_end_is_refused() {
+        let port = serve(|mut stream| {
+            read_request(&mut stream);
+            stream.write_all(b"OKAY").unwrap();
+            read_request(&mut stream);
+            stream.write_all(b"OKAY\x01\xff\xff\xff\xff").unwrap();
+            let _ = stream.read_to_end(&mut Vec::new());
+        });
+        let result = shell(port, "emulator-5554", "yes", Instant::now() + LONG, None);
+        assert!(reason(result).contains("too much"));
+
+        let port = serve(|mut stream| while stream.write_all(&[b'x'; 65536]).is_ok() {});
+        let console = Console {
+            port,
+            token_file: None,
+            deadline: Instant::now() + LONG,
+            cancel: None,
+        };
+        assert!(reason(console.avd_name()).contains("too much"));
+    }
+
+    #[test]
     fn cancel_ends_a_wait() {
         let port = serve(|mut stream| {
             // Stays open until the client leaves.

@@ -389,3 +389,17 @@ fn is_local(file: &File) -> io::Result<bool> {
     };
     Ok(info.f_flags & libc::MNT_LOCAL as u32 != 0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_a_local_disk_from_a_network_one() {
+        let local = File::open(std::env::temp_dir()).unwrap();
+        assert!(is_local(&local).unwrap());
+        // macOS keeps this for network folders, whether or not there are any.
+        let network = File::open("/System/Volumes/Data/home").unwrap();
+        assert!(!is_local(&network).unwrap());
+    }
+}

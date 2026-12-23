@@ -5,9 +5,13 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use adbuddy_core::process::spawn_lock;
+use adbuddy_lease::Error;
+use adbuddy_lease::launch::{Journal, Outcome, Program};
+use adbuddy_lease::records::LaunchProcess;
 use adbuddy_lease::store::Store;
 use serde_json::{Value, json};
 use support::*;
@@ -150,6 +154,7 @@ fn a_child_killed_after_permission_counts_as_possibly_launched() {
     let setup = Setup::new();
     let mut caller = setup.launch("granted");
     let child = pid(&caller.json());
+    let _leftover = Leftover(child);
     caller.expect("identified");
     caller.expect("granted");
     signal(child, libc::SIGKILL);
@@ -164,6 +169,7 @@ fn a_record_that_cannot_be_saved_stops_the_launch() {
     let setup = Setup::new();
     let mut caller = setup.launch("refuse");
     let child = pid(&caller.json());
+    let _leftover = Leftover(child);
     caller.expect("identified");
     caller.expect("failed: refused by the test");
     assert!(!is_running(child));
@@ -176,6 +182,7 @@ fn a_program_that_cannot_run_is_reported() {
     let setup = Setup::new();
     let mut caller = setup.launch_program("", Path::new("/no/such/program"), &[]);
     let child = pid(&caller.json());
+    let _leftover = Leftover(child);
     caller.expect("identified");
     caller.expect("granted");
     caller.expect(&format!("exec failed {:?}", Some(libc::ENOENT)));
@@ -190,6 +197,7 @@ fn an_ended_program_is_gone_even_before_its_caller_collects_it() {
     let setup = Setup::new();
     let mut caller = setup.launch("collect");
     let program = pid(&caller.json());
+    let _leftover = Leftover(program);
     setup.wait_for_program();
     // Stopped, the caller cannot collect it.
     signal(caller.child.id().into(), libc::SIGSTOP);
@@ -226,6 +234,52 @@ fn a_descendant_stays_in_the_recorded_group() {
         .map(|process| process.pid)
         .collect();
     assert_eq!(members, [descendant]);
+}
+
+struct Notes<'a>(&'a dyn Fn());
+
+impl Journal for Notes<'_> {
+    fn identified(&mut self, _: LaunchProcess) -> Result<(), Error> {
+        self.0();
+        Ok(())
+    }
+
+    fn granted(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// The same for a launch, which must also let others start once its child is ready.
+#[test]
+fn a_launch_takes_its_turn_and_gives_it_back() {
+    let setup = Setup::new();
+    let section = setup.store.lock(LONG, None).unwrap();
+    let identified = AtomicBool::new(false);
+    let starting = spawn_lock();
+    std::thread::scope(|scope| {
+        let launch = scope.spawn(|| {
+            let program = Program {
+                path: "/usr/bin/true".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+                log: setup.path.join("log"),
+            };
+            let note = || {
+                identified.store(true, Ordering::SeqCst);
+                // Stuck here if the launch still had the turn.
+                drop(spawn_lock());
+            };
+            section.launch(&program, &mut Notes(&note)).unwrap()
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!identified.load(Ordering::SeqCst));
+        drop(starting);
+        wait_until("the launch ends", || launch.is_finished());
+        let Outcome::PossiblyLaunched(mut launched) = launch.join().unwrap() else {
+            panic!("it did not start");
+        };
+        wait_until("the program ends", || launched.has_ended());
+    });
 }
 
 /// While one program is being started, a pipe made for it could leak into another.

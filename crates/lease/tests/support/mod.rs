@@ -1,8 +1,9 @@
 #![allow(dead_code, reason = "each test file uses part of this")]
 
-use std::io::{BufRead, BufReader, Lines};
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use adbuddy_lease::Error;
@@ -24,7 +25,7 @@ pub fn driver() -> Command {
 pub struct Running {
     pub child: Child,
     stdin: Option<ChildStdin>,
-    lines: Lines<BufReader<ChildStdout>>,
+    lines: Receiver<String>,
 }
 
 impl Running {
@@ -34,15 +35,24 @@ impl Running {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
+        let (sender, lines) = channel();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                let _ = sender.send(line);
+            }
+        });
         Self {
             stdin: child.stdin.take(),
-            lines: BufReader::new(child.stdout.take().unwrap()).lines(),
+            lines,
             child,
         }
     }
 
     pub fn line(&mut self) -> String {
-        self.lines.next().expect("the program ended early").unwrap()
+        self.lines
+            .recv_timeout(LONG)
+            .expect("the program ended early or is stuck")
     }
 
     pub fn expect(&mut self, line: &str) {

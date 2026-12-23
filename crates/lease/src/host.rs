@@ -24,7 +24,7 @@ pub struct Process {
 pub enum Lookup {
     /// No such process, or one that has exited and only waits to be collected.
     Gone,
-    /// It belongs to another account, so it is none of ours.
+    /// It runs as another account, which may be a program of ours that runs as root.
     Hidden,
     Running(Process),
 }
@@ -47,12 +47,9 @@ pub fn look_up(pid: u64) -> Lookup {
         )
     };
     if written != size {
-        // The kernel describes neither an exited process nor another account's. Only the
-        // second refuses a signal.
-        // SAFETY: signal 0 checks for the process and sends nothing.
-        let found = unsafe { libc::kill(pid, 0) } == 0;
+        // For an exited process, collected or not, the reason is that there is none.
         let refused = io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-        return if !found && refused {
+        return if refused {
             Lookup::Hidden
         } else {
             Lookup::Gone

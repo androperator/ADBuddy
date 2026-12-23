@@ -193,14 +193,6 @@ fn maintenance_is_a_switch() {
 }
 
 #[test]
-fn a_network_disk_is_refused() {
-    // macOS mounts this for automatic network folders, so it is never a local disk.
-    let store = Store::new("/System/Volumes/Data/home/adbuddy-test");
-    let result = store.lock(Duration::ZERO, None);
-    assert!(matches!(result, Err(Error::Store { .. })), "{result:?}");
-}
-
-#[test]
 fn a_held_lock_makes_others_wait_until_their_limit() {
     let (_folder, path) = folder();
     let store = Store::new(&path);
@@ -251,6 +243,9 @@ fn finds_who_listens_on_loopback() {
     wait_until("only this test listens", only_ours);
     assert!(at(client.local_addr().unwrap()).is_empty());
     drop(listener);
+    // An emulator listens on 127.0.0.1 itself.
+    let everywhere = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    assert!(at(everywhere.local_addr().unwrap()).is_empty());
     let other = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
     assert!(at(other.local_addr().unwrap()).is_empty());
 }
@@ -264,6 +259,18 @@ fn looks_up_processes() {
     assert_eq!(own.path, std::env::current_exe().ok());
     // launchd belongs to root.
     assert_eq!(host::look_up(1), Lookup::Hidden);
+    // Ours, but it runs as root.
+    let mut top = std::process::Command::new("/usr/bin/top")
+        .args(["-l", "0", "-s", "60"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("top runs as root", || {
+        host::look_up(top.id().into()) == Lookup::Hidden
+    });
+    top.kill().unwrap();
+    top.wait().unwrap();
+    assert_eq!(host::look_up(top.id().into()), Lookup::Gone);
     assert_eq!(host::look_up(0), Lookup::Gone);
     assert_eq!(host::look_up(99_999_999), Lookup::Gone);
     assert_eq!(host::look_up(u64::MAX), Lookup::Gone);
