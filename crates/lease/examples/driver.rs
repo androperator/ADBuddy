@@ -11,7 +11,8 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::io::Read;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{Ipv4Addr, TcpListener};
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -43,7 +44,31 @@ mod mac {
                 },
             ),
             ["inspect", file] => inspect(file),
+            // As an emulator is started, because tools look for these words.
+            ["-avd", name, "-port", port] => emulator(name, port.parse().unwrap()),
             _ => panic!("unknown command: {args:?}"),
+        }
+    }
+
+    /// Has only what the lease code needs of an emulator: a console that gives the AVD's
+    /// name and ends the process.
+    fn emulator(name: &str, port: u16) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        println!("ready");
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            stream.write_all(b"Android Console\r\nOK\r\n").unwrap();
+            for line in BufReader::new(stream.try_clone().unwrap()).lines() {
+                let reply = match line.as_deref() {
+                    Ok("kill") => std::process::exit(0),
+                    Ok("avd name") => format!("{name}\r\nOK\r\n"),
+                    Ok(_) => "OK\r\n".into(),
+                    Err(_) => break,
+                };
+                if stream.write_all(reply.as_bytes()).is_err() {
+                    break;
+                }
+            }
         }
     }
 

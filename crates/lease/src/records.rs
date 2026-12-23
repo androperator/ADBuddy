@@ -228,6 +228,108 @@ pub struct PhoneRecord {
     pub kind: PhoneKind,
 }
 
+impl Record {
+    pub(crate) fn place(&self) -> Option<&Place> {
+        match &self.kind {
+            Kind::Lease { place, .. } | Kind::Idle { place, .. } | Kind::Ordinary { place, .. } => {
+                Some(place)
+            }
+            Kind::Sdk { .. } => None,
+        }
+    }
+
+    pub(crate) fn session(&self) -> Option<&Session> {
+        match &self.kind {
+            Kind::Lease { state, .. } => match state {
+                LeaseState::Booting { .. } => None,
+                LeaseState::Ready { session } => Some(session),
+                LeaseState::Stopping { session, .. } | LeaseState::Failed { session } => {
+                    session.as_ref()
+                }
+            },
+            Kind::Idle { session, .. } => Some(session),
+            Kind::Ordinary {
+                state: OrdinaryState::Stopping { session, .. },
+                ..
+            } => session.as_ref(),
+            Kind::Ordinary { .. } | Kind::Sdk { .. } => None,
+        }
+    }
+
+    pub(crate) fn launch(&self) -> Option<&Launch> {
+        match &self.kind {
+            Kind::Lease { launch, .. } => launch.as_ref(),
+            Kind::Ordinary { state, .. } => match state {
+                OrdinaryState::Booting { launch, .. } | OrdinaryState::Failed { launch, .. } => {
+                    Some(launch)
+                }
+                OrdinaryState::Stopping { launch, .. } => launch.as_ref().map(|(launch, _)| launch),
+            },
+            Kind::Idle { .. } | Kind::Sdk { .. } => None,
+        }
+    }
+
+    pub(crate) fn launch_mut(&mut self) -> Option<&mut Launch> {
+        match &mut self.kind {
+            Kind::Lease { launch, .. } => launch.as_mut(),
+            Kind::Ordinary { state, .. } => match state {
+                OrdinaryState::Booting { launch, .. } | OrdinaryState::Failed { launch, .. } => {
+                    Some(launch)
+                }
+                OrdinaryState::Stopping { launch, .. } => launch.as_mut().map(|(launch, _)| launch),
+            },
+            Kind::Idle { .. } | Kind::Sdk { .. } => None,
+        }
+    }
+
+    /// The ID of the record that this one was written to replace.
+    pub(crate) fn replaces(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Lease { terms, .. } => terms.replaces.as_deref(),
+            Kind::Ordinary { replaces, .. } => replaces.as_deref(),
+            Kind::Idle { .. } | Kind::Sdk { .. } => None,
+        }
+    }
+
+    pub(crate) fn is_stopping(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Lease {
+                state: LeaseState::Stopping { .. },
+                ..
+            } | Kind::Ordinary {
+                state: OrdinaryState::Stopping { .. },
+                ..
+            }
+        )
+    }
+
+    /// The names of its kind and state, as the file has them.
+    pub(crate) fn labels(&self) -> (&'static str, &'static str) {
+        match &self.kind {
+            Kind::Lease { state, .. } => (
+                "lease",
+                match state {
+                    LeaseState::Booting { .. } => "booting",
+                    LeaseState::Ready { .. } => "ready",
+                    LeaseState::Stopping { .. } => "stopping",
+                    LeaseState::Failed { .. } => "failed",
+                },
+            ),
+            Kind::Idle { .. } => ("idle", "idle"),
+            Kind::Ordinary { state, .. } => (
+                "ordinary",
+                match state {
+                    OrdinaryState::Booting { .. } => "booting",
+                    OrdinaryState::Stopping { .. } => "stopping",
+                    OrdinaryState::Failed { .. } => "failed",
+                },
+            ),
+            Kind::Sdk { .. } => ("sdk", "writing"),
+        }
+    }
+}
+
 /// APFS ignores letter case, and the emulator finds `Pixel.ini` for `-avd pixel`, so names
 /// that differ only in case are one name.
 pub fn name_key(name: &str) -> String {

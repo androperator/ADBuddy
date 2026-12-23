@@ -22,6 +22,13 @@ const host = (root, lockTimeoutMs) => new NodeHost({
   endpoint: { key: "tcp:127.0.0.1:1", port: 1 }, emulatorPath: "/none", avds: async () => [],
 });
 
+const attempt = (ask) => {
+  try { return ask(); } catch (error) {
+    if (typeof error.code !== "string") throw error;
+    return { code: error.code };
+  }
+};
+
 const at = "2026-12-24T01:02:03.004Z";
 const later = "2027-01-02T03:04:05.006Z";
 const identity = { pid: 4321, startSec: 1798092187, startUsec: 45 };
@@ -126,6 +133,25 @@ const commands = {
     print({ ...process, outcome: outcome.kind });
     await stdinEnd();
   },
+
+  // [{ home, sdk: [{ operation, name, path }] }]: the AVDs in each folder, and whether the
+  // files of an SDK command are whole. An error's code if it cannot tell.
+  discover: async () => {
+    const { discoverAvds, sdkFilesConsistent } = await load("discovery");
+    print(input().map(({ home, sdk }) => ({
+      avds: attempt(() => discoverAvds(home)),
+      whole: sdk.map((record) => attempt(() => sdkFilesConsistent(record, home))),
+    })));
+  },
+
+  // [environment]: the adb server and the AVD folder that each one chooses.
+  environments: async () => {
+    const { resolveEndpoint } = await load("endpoint");
+    const { leaseAvdHome } = await load("discovery");
+    print(input().map((env) => ({ endpoint: attempt(() => resolveEndpoint(env).key), home: leaseAvdHome(env) })));
+  },
+
+  containment: async () => print((await load("containment")).packagedContainmentAllowlist()),
 
   // What it knows about a process, and whether it takes it for a running launch.
   observe: async (pid, pgid, startSec, startUsec) => {
