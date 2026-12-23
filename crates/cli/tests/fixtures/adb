@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stands in for adb. Each test links to this file and puts a `scenario` script beside
+# the link. Tests never write a program and then run it, which Linux can refuse while
+# another test is starting a process.
+folder=$(dirname "$0")
+echo "$*" >>"$folder/calls"
+echo "${ANDROID_SERIAL-unset}" >>"$folder/serials"
+. "$folder/scenario"
