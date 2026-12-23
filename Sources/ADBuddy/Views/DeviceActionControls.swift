@@ -6,6 +6,7 @@ struct DeviceActionControls: View {
     let isScreenRecording: Bool
     let isStoppingScreenRecording: Bool
     let canStartScreenRecording: Bool
+    var showsOnlyScreenshot = false
     let takeScreenshot: () -> Void
     let showScreenRecordingOptions: () -> Void
     let stopScreenRecording: () -> Void
@@ -41,30 +42,36 @@ struct DeviceActionControls: View {
             .disabled(isCapturing)
             .help("Take Screenshot")
 
-            screenRecordingControl
-
-            Divider()
-                .frame(height: 20)
-
-            Button(action: openLogcat) {
-                AndroidStudioLogcatGlyph()
-                    .frame(
-                        width: DeviceListLayout.actionButtonLabelWidth,
-                        height: DeviceListLayout.actionControlContentHeight
-                    )
+            if !showsOnlyScreenshot {
+                screenRecordingControl
+                logcatControl
             }
-            .frame(
-                width: DeviceListLayout.actionControlWidth,
-                height: DeviceListLayout.actionControlHeight
-            )
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .accessibilityLabel("Open Logcat")
-            .help("Open Logcat")
-
-            Divider()
-                .frame(height: 20)
         }
+    }
+
+    @ViewBuilder
+    private var logcatControl: some View {
+        Divider()
+            .frame(height: 20)
+
+        Button(action: openLogcat) {
+            AndroidStudioLogcatGlyph()
+                .frame(
+                    width: DeviceListLayout.actionButtonLabelWidth,
+                    height: DeviceListLayout.actionControlContentHeight
+                )
+        }
+        .frame(
+            width: DeviceListLayout.actionControlWidth,
+            height: DeviceListLayout.actionControlHeight
+        )
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .accessibilityLabel("Open Logcat")
+        .help("Open Logcat")
+
+        Divider()
+            .frame(height: 20)
     }
 
     @ViewBuilder

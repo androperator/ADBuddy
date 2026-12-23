@@ -9,7 +9,7 @@ struct AndroidAutoConfigurationView: View {
     @State private var showsSetupHelp = false
     @State private var showsDetails = false
 
-    private var availableDevices: [AndroidDevice] { devices.devices.filter(\.isUsable) }
+    private var availableDevices: [AndroidDevice] { devices.devices.filter(\.supportsSystemActions) }
     private var canCheck: Bool { !serial.isEmpty && store.activeSerial == nil && !store.isCheckingDevice }
 
     var body: some View {

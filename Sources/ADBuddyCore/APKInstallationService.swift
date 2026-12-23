@@ -250,8 +250,12 @@ public struct APKInstallationService: Sendable {
 }
 
 enum AndroidAPKLaunchTargetParser {
+    static func packageID(in output: String) -> String? {
+        quotedValue(named: "name", inLineStartingWith: "package:", output: output)
+    }
+
     static func parse(_ output: String) -> AndroidAPKLaunchTarget? {
-        guard let packageID = quotedValue(named: "name", inLineStartingWith: "package:", output: output),
+        guard let packageID = packageID(in: output),
               let activityName = quotedValue(
                   named: "name",
                   inLineStartingWith: "launchable-activity:",

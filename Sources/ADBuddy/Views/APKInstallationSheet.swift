@@ -8,10 +8,16 @@ struct APKInstallationSheet: View {
     let preferredDeviceSerial: String?
     let deviceStates: [String: APKInstallationDeviceState]
     let isInstalling: Bool
+    /// Empty when DroidSim is not set up on this Mac.
+    let droidSimProfiles: [String]
+    let droidSimOpening: DroidSimOpening?
     let dismiss: () -> Void
-    let install: ([AndroidDevice], Bool) -> Void
+    let install: (_ devices: [AndroidDevice], _ droidSimProfile: String?, _ openAfterInstall: Bool) -> Void
 
     @State private var selectedDeviceSerials: Set<String>
+    @State private var isDroidSimSelected: Bool
+    @State private var droidSimProfile = DroidSimService.defaultProfile
+    @State private var installsOnDroidSim = false
     @State private var openAfterInstall = false
     @State private var validationMessage: String?
 
@@ -23,8 +29,10 @@ struct APKInstallationSheet: View {
         preferredDeviceSerial: String?,
         deviceStates: [String: APKInstallationDeviceState],
         isInstalling: Bool,
+        droidSimProfiles: [String],
+        droidSimOpening: DroidSimOpening?,
         dismiss: @escaping () -> Void,
-        install: @escaping ([AndroidDevice], Bool) -> Void
+        install: @escaping ([AndroidDevice], String?, Bool) -> Void
     ) {
         self.archive = archive
         self.devices = devices
@@ -33,6 +41,8 @@ struct APKInstallationSheet: View {
         self.preferredDeviceSerial = preferredDeviceSerial
         self.deviceStates = deviceStates
         self.isInstalling = isInstalling
+        self.droidSimProfiles = droidSimProfiles
+        self.droidSimOpening = droidSimOpening
         self.dismiss = dismiss
         self.install = install
 
@@ -44,6 +54,7 @@ struct APKInstallationSheet: View {
             initialDeviceSerials = devices.first.map { [$0.serial] } ?? []
         }
         _selectedDeviceSerials = State(initialValue: initialDeviceSerials)
+        _isDroidSimSelected = State(initialValue: initialDeviceSerials.isEmpty && !droidSimProfiles.isEmpty)
     }
 
     var body: some View {
@@ -84,6 +95,10 @@ struct APKInstallationSheet: View {
                     .toggleStyle(.checkbox)
                     .disabled(isInstalling)
                 }
+
+                if !droidSimProfiles.isEmpty {
+                    droidSimRow
+                }
             }
 
             Divider()
@@ -91,7 +106,7 @@ struct APKInstallationSheet: View {
 
             Toggle("Open after install", isOn: $openAfterInstall)
                 .help("Launches the installed app after a successful install when available.")
-                .disabled(isInstalling)
+                .disabled(isInstalling || selectedDeviceSerials.isEmpty)
 
             if !deviceStates.isEmpty {
                 Divider()
@@ -138,6 +153,32 @@ struct APKInstallationSheet: View {
         }
     }
 
+    private var droidSimRow: some View {
+        HStack {
+            Toggle(isOn: $isDroidSimSelected) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("DroidSim")
+                    Text("Opens the app in its own window")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.checkbox)
+
+            Spacer()
+
+            Picker("DroidSim device profile", selection: $droidSimProfile) {
+                ForEach(droidSimProfiles, id: \.self) { profile in
+                    Text(DroidSimProfileName.displayName(for: profile)).tag(profile)
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .disabled(!isDroidSimSelected)
+        }
+        .disabled(isInstalling)
+    }
+
     private var installationStates: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Installation status")
@@ -145,18 +186,37 @@ struct APKInstallationSheet: View {
 
             ForEach(installationDevices) { device in
                 if let state = deviceStates[device.serial] {
-                    HStack(alignment: .top, spacing: 8) {
+                    statusRow(name: deviceDisplayName(device), detail: statusDetail(for: state)) {
                         statusImage(for: state)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(deviceDisplayName(device))
-                                .font(.subheadline.weight(.medium))
-                            Text(statusDetail(for: state))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
                     }
                 }
+            }
+
+            if installsOnDroidSim, let droidSimOpening {
+                statusRow(
+                    name: "DroidSim \(DroidSimProfileName.displayName(for: droidSimOpening.profile))",
+                    detail: statusDetail(for: droidSimOpening.state)
+                ) {
+                    statusImage(for: droidSimOpening.state)
+                }
+            }
+        }
+    }
+
+    private func statusRow(
+        name: String,
+        detail: String,
+        @ViewBuilder image: () -> some View
+    ) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            image()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .font(.subheadline.weight(.medium))
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -207,14 +267,42 @@ struct APKInstallationSheet: View {
         }
     }
 
+    @ViewBuilder
+    private func statusImage(for state: DroidSimOpening.State) -> some View {
+        switch state {
+        case .opening:
+            ProgressView()
+                .controlSize(.small)
+        case .opened:
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+        }
+    }
+
+    private func statusDetail(for state: DroidSimOpening.State) -> String {
+        switch state {
+        case .opening:
+            "Opening"
+        case .opened:
+            "Opened in its own window"
+        case .failed(let message):
+            message
+        }
+    }
+
     private func submit() {
         let selectedDevices = devices.filter { selectedDeviceSerials.contains($0.serial) }
-        guard !selectedDevices.isEmpty else {
-            validationMessage = "Select at least one Android device."
+        let profile = isDroidSimSelected && !droidSimProfiles.isEmpty ? droidSimProfile : nil
+        guard !selectedDevices.isEmpty || profile != nil else {
+            validationMessage = "Select at least one device."
             return
         }
 
         validationMessage = nil
-        install(selectedDevices, openAfterInstall)
+        installsOnDroidSim = profile != nil
+        install(selectedDevices, profile, openAfterInstall)
     }
 }

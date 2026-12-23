@@ -16,6 +16,7 @@ final class DeviceStore {
     private let sdkLocator: AndroidSDKLocator
     private let processRunner: any ProcessRunning
     private let recordingCapture: (any ScreenRecordingCapturing)?
+    private let droidSimLocator: DroidSimLocator
     private let mediaClipboard: any MediaClipboardCopying
     private let mediaFinderRevealer: any MediaFinderRevealing
     private let mediaNotifier: any SavedMediaNotifying
@@ -51,7 +52,8 @@ final class DeviceStore {
         mediaClipboard: any MediaClipboardCopying = MediaClipboardService(),
         mediaFinderRevealer: any MediaFinderRevealing = MediaFinderRevealService(),
         mediaNotifier: any SavedMediaNotifying = MediaNotificationService(),
-        recordingCapture: (any ScreenRecordingCapturing)? = nil
+        recordingCapture: (any ScreenRecordingCapturing)? = nil,
+        droidSimLocator: DroidSimLocator = DroidSimLocator()
     ) {
         self.preferences = preferences
         self.sdkLocator = sdkLocator
@@ -60,6 +62,7 @@ final class DeviceStore {
         self.mediaFinderRevealer = mediaFinderRevealer
         self.mediaNotifier = mediaNotifier
         self.recordingCapture = recordingCapture
+        self.droidSimLocator = droidSimLocator
     }
 
     func start() {
@@ -122,6 +125,13 @@ final class DeviceStore {
         deviceDetailsBySerial[device.serial]
     }
 
+    private func droidSimService(for device: AndroidDevice) -> DroidSimService? {
+        guard device.kind == .droidSim else {
+            return nil
+        }
+        return droidSimLocator.commandLinePath().map { DroidSimService(commandLinePath: $0) }
+    }
+
     func loadDeviceDetails(for device: AndroidDevice, refresh: Bool = false) {
         guard device.isUsable,
               let resolvedSDK,
@@ -132,7 +142,8 @@ final class DeviceStore {
 
         let service = AndroidDeviceDetailsService(
             adbPath: resolvedSDK.adbPath,
-            processRunner: processRunner
+            processRunner: processRunner,
+            droidSim: droidSimService(for: device)
         )
         Task { [weak self] in
             let deviceDetails = await service.details(for: device, includesExtendedDetails: true)
@@ -171,7 +182,8 @@ final class DeviceStore {
         let screenshotService = ScreenshotService(
             adbPath: resolvedSDK.adbPath,
             sdkRootPath: resolvedSDK.rootPath,
-            processRunner: processRunner
+            processRunner: processRunner,
+            droidSim: droidSimService(for: device)
         )
         let emulatorService = AndroidEmulatorService(
             sdk: resolvedSDK,
@@ -324,7 +336,7 @@ final class DeviceStore {
     }
 
     func canStartScreenRecording(for device: AndroidDevice) -> Bool {
-        device.isUsable && activeScreenRecording == nil
+        device.supportsSystemActions && activeScreenRecording == nil
     }
 
     var hasActiveScreenRecording: Bool {
@@ -529,13 +541,13 @@ final class DeviceStore {
     }
 
     func presentDeepLinkLauncher(preselecting device: AndroidDevice? = nil) {
-        let usableDevices = devices.filter(\.isUsable)
+        let usableDevices = devices.filter(\.supportsSystemActions)
         guard !usableDevices.isEmpty else {
             showDeepLinkLaunchFeedback(.failure("Connect a usable Android device before opening a link."))
             return
         }
 
-        if let device, device.isUsable {
+        if let device, device.supportsSystemActions {
             deepLinkLauncherPreferredDeviceSerial = device.serial
         } else {
             deepLinkLauncherPreferredDeviceSerial = usableDevices.first?.serial

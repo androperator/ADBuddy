@@ -10,6 +10,8 @@ public struct AndroidDevice: Equatable, Identifiable, Sendable {
     public let product: String?
     public let deviceCodeName: String?
     public let transportID: String?
+    /// The DroidSim instance behind this unit, when its ADB endpoint names one.
+    public let droidSimInstance: String?
 
     public init(
         serial: String,
@@ -19,7 +21,8 @@ public struct AndroidDevice: Equatable, Identifiable, Sendable {
         model: String?,
         product: String?,
         deviceCodeName: String?,
-        transportID: String?
+        transportID: String?,
+        droidSimInstance: String? = nil
     ) {
         self.serial = serial
         self.displayName = displayName
@@ -29,6 +32,7 @@ public struct AndroidDevice: Equatable, Identifiable, Sendable {
         self.product = product
         self.deviceCodeName = deviceCodeName
         self.transportID = transportID
+        self.droidSimInstance = droidSimInstance
     }
 
     public var id: String {
@@ -37,6 +41,12 @@ public struct AndroidDevice: Equatable, Identifiable, Sendable {
 
     public var isUsable: Bool {
         connectionState.isUsable
+    }
+
+    /// DroidSim runs one app without Android's system services, so most
+    /// ADB shell actions are unsupported or hang there.
+    public var supportsSystemActions: Bool {
+        isUsable && kind != .droidSim
     }
 
     public var menuTitle: String {
@@ -52,7 +62,22 @@ public struct AndroidDevice: Equatable, Identifiable, Sendable {
             model: model,
             product: product,
             deviceCodeName: deviceCodeName,
-            transportID: transportID
+            transportID: transportID,
+            droidSimInstance: droidSimInstance
+        )
+    }
+
+    func identifyingDroidSimInstance(_ instance: String) -> AndroidDevice {
+        AndroidDevice(
+            serial: serial,
+            displayName: DroidSimInstanceName.displayName(for: instance),
+            connectionState: connectionState,
+            kind: kind,
+            model: model,
+            product: product,
+            deviceCodeName: deviceCodeName,
+            transportID: transportID,
+            droidSimInstance: instance
         )
     }
 }
@@ -60,6 +85,7 @@ public struct AndroidDevice: Equatable, Identifiable, Sendable {
 public enum AndroidDeviceKind: Equatable, Sendable {
     case physical
     case emulator
+    case droidSim
 
     public var symbolName: String {
         switch self {
@@ -67,6 +93,8 @@ public enum AndroidDeviceKind: Equatable, Sendable {
             "cable.connector"
         case .emulator:
             "laptopcomputer"
+        case .droidSim:
+            "macwindow"
         }
     }
 }

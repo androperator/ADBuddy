@@ -10,6 +10,7 @@ struct ADBuddyApp: App {
     @State private var emulatorStore: EmulatorStore
     @State private var preferences: AppPreferences
     @State private var apkInstallationStore: APKInstallationStore
+    @State private var droidSimStore = DroidSimStore()
 
     init() {
         UserDefaults.standard.set(false, forKey: "NSFullScreenMenuItemEverywhere")
@@ -29,7 +30,8 @@ struct ADBuddyApp: App {
             virtualDeviceCount: displayedVirtualDeviceCount
         )
 
-        WindowGroup("ADBuddy", id: "main") {
+        // A WindowGroup would open another main window for every APK opened from Finder.
+        Window("ADBuddy", id: "main") {
             ContentView()
                 .frame(minWidth: DeviceListLayout.windowWidth)
                 .environment(desktopHeadUnit)
@@ -37,6 +39,7 @@ struct ADBuddyApp: App {
                 .environment(emulatorStore)
                 .environment(preferences)
                 .environment(apkInstallationStore)
+                .environment(droidSimStore)
                 .overlay(alignment: .topLeading) {
                     MainWindowSizer(targetContentSize: mainWindowContentSize)
                         .frame(width: 0, height: 0)
@@ -110,6 +113,7 @@ struct ADBuddyApp: App {
                 .environment(emulatorStore)
                 .environment(preferences)
                 .environment(apkInstallationStore)
+                .environment(droidSimStore)
         } label: {
             if deviceStore.hasActiveScreenRecording {
                 Image(systemName: "stop.fill")
@@ -181,9 +185,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     @objc private func windowWillClose(_ notification: Notification) {
-        if let window = notification.object as? NSWindow {
-            MainWindowController.shared.unregister(window)
-        }
         perform(#selector(hideDockIconIfNoWindowsRemain), with: nil, afterDelay: 0)
     }
 

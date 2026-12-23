@@ -610,7 +610,7 @@ private final class RecordingTools: ProcessRunning, ApplicationProcessLaunching,
         return result("Pixel\nOK\n", 0)
     }
 
-    func launch(executablePath: String, arguments: [String], onExit: ApplicationProcessExitHandler?) throws {
+    func launch(executablePath: String, arguments: [String], environment: [String: String]?, onExit: ApplicationProcessExitHandler?) throws {
         lock.withLock { launched.append(arguments) }
     }
 }

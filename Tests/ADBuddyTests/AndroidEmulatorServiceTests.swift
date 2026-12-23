@@ -314,7 +314,7 @@ private actor EmulatorProcessRunner: ProcessRunning {
 private final class EmulatorApplicationLauncher: ApplicationProcessLaunching, @unchecked Sendable {
     private(set) var invocation: EmulatorProcessInvocation?
 
-    func launch(executablePath: String, arguments: [String], onExit: ApplicationProcessExitHandler?) throws {
+    func launch(executablePath: String, arguments: [String], environment: [String: String]?, onExit: ApplicationProcessExitHandler?) throws {
         invocation = EmulatorProcessInvocation(executablePath: executablePath, arguments: arguments)
     }
 }

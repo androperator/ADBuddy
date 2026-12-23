@@ -7,10 +7,11 @@ struct ContentView: View {
     @Environment(EmulatorStore.self) private var emulatorStore
     @Environment(AppPreferences.self) private var preferences
     @Environment(APKInstallationStore.self) private var apkInstallationStore
+    @Environment(DroidSimStore.self) private var droidSimStore
 
 
     private var canInstallAPK: Bool {
-        deviceStore.devices.contains(where: \.isUsable)
+        droidSimStore.isAvailable || deviceStore.devices.contains(where: \.supportsSystemActions)
     }
 
     private var contentWithFeedback: some View {
@@ -66,6 +67,13 @@ struct ContentView: View {
                         emulatorStore.clearFeedback(ifMatching: feedback)
                     }
                 }
+
+                if let feedback = droidSimStore.feedback,
+                   preferences.showSuccessFeedbackBanners || !feedback.isSuccess {
+                    DroidSimFeedbackBanner(feedback: feedback) {
+                        droidSimStore.clearFeedback(ifMatching: feedback)
+                    }
+                }
             }
             .padding()
         }
@@ -76,6 +84,7 @@ struct ContentView: View {
         .animation(.default, value: deviceStore.deviceSettingFeedback)
         .animation(.default, value: apkInstallationStore.feedback)
         .animation(.default, value: emulatorStore.feedback)
+        .animation(.default, value: droidSimStore.feedback)
         .animation(.default, value: preferences.showSuccessFeedbackBanners)
         .onChange(of: deviceStore.devices) { _, devices in
             emulatorStore.updateRunningStatus(using: devices, sdk: deviceStore.resolvedSDK)
@@ -95,6 +104,9 @@ struct ContentView: View {
         @Bindable var deviceStore = deviceStore
 
         return contentWithFeedback
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            droidSimStore.refreshAvailability()
+        }
         .sheet(item: $deviceStore.screenRecordingOptionsDevice) { device in
             ScreenRecordingOptionsView(
                 device: device,
@@ -107,7 +119,7 @@ struct ContentView: View {
         }
         .sheet(isPresented: $deviceStore.isPresentingDeepLinkLauncher) {
             DeepLinkLauncherSheet(
-                devices: deviceStore.devices.filter(\.isUsable),
+                devices: deviceStore.devices.filter(\.supportsSystemActions),
                 preferredDeviceSerial: deviceStore.deepLinkLauncherPreferredDeviceSerial,
                 isLaunching: deviceStore.isLaunchingDeepLink,
                 dismiss: deviceStore.dismissDeepLinkLauncher,
@@ -127,7 +139,7 @@ struct ContentView: View {
             if let archive = apkInstallationStore.archive {
                 APKInstallationSheet(
                     archive: archive,
-                    devices: deviceStore.devices.filter(\.isUsable),
+                    devices: deviceStore.devices.filter(\.supportsSystemActions),
                     installationDevices: apkInstallationStore.installationDevices,
                     deviceDisplayName: { device in
                         EmulatorVirtualDeviceStatusResolver.displayName(
@@ -138,8 +150,22 @@ struct ContentView: View {
                     preferredDeviceSerial: apkInstallationStore.preferredDeviceSerial,
                     deviceStates: apkInstallationStore.deviceStates,
                     isInstalling: apkInstallationStore.isInstalling,
+                    droidSimProfiles: droidSimStore.isAvailable ? droidSimStore.profiles : [],
+                    droidSimOpening: droidSimStore.opening,
                     dismiss: apkInstallationStore.dismissInstaller,
-                    install: { devices, openAfterInstall in
+                    install: { devices, droidSimProfile, openAfterInstall in
+                        if let droidSimProfile {
+                            Task {
+                                await droidSimStore.open(
+                                    archive, profile: droidSimProfile, sdk: deviceStore.resolvedSDK
+                                )
+                            }
+                        }
+                        guard !devices.isEmpty else {
+                            // Only DroidSim was chosen. Its window and banner report the outcome.
+                            apkInstallationStore.dismissInstaller()
+                            return
+                        }
                         apkInstallationStore.install(
                             archive: archive,
                             on: devices,
@@ -148,6 +174,7 @@ struct ContentView: View {
                         )
                     }
                 )
+                .task { await droidSimStore.loadProfiles() }
             }
         }
     }
@@ -240,7 +267,7 @@ struct ContentView: View {
                 }
                 .disabled(!canInstallAPK)
                 .help(canInstallAPK
-                    ? "Install APK on Android Device"
+                    ? "Install APK"
                     : "Connect an available Android device to install an APK")
             }
 
@@ -263,7 +290,7 @@ struct ContentView: View {
                     } label: {
                         Label("Open Link", systemImage: "link")
                     }
-                    .disabled(!deviceStore.devices.contains(where: \.isUsable))
+                    .disabled(!deviceStore.devices.contains(where: \.supportsSystemActions))
                     .help("Open Link on Android Device")
                 }
             }
@@ -304,6 +331,7 @@ struct ContentView: View {
                 deviceStore: deviceStore,
                 emulatorStore: emulatorStore,
                 apkInstallationStore: apkInstallationStore,
+                droidSimStore: droidSimStore,
                 openLogcat: openLogcat,
                 activeAutoSerial: desktopHeadUnit.activeSerial,
                 openAndroidAuto: openAndroidAuto,
@@ -492,6 +520,31 @@ private struct DeepLinkLaunchFeedbackBanner: View {
 
 private struct DeviceSettingFeedbackBanner: View {
     let feedback: DeviceSettingFeedback
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: feedback.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(feedback.isSuccess ? .green : .orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(feedback.title)
+                    .font(.subheadline.weight(.medium))
+                Text(feedback.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Button("Dismiss", action: dismiss)
+                .buttonStyle(.borderless)
+        }
+        .padding(10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .shadow(radius: 4, y: 2)
+    }
+}
+
+private struct DroidSimFeedbackBanner: View {
+    let feedback: DroidSimFeedback
     let dismiss: () -> Void
 
     var body: some View {

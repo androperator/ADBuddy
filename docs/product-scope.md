@@ -21,8 +21,8 @@ current product contract; they are not an outstanding implementation plan.
 - Allow the menu bar utility to open and activate the main window.
 - Locate a usable Android SDK and ADB executable.
 - Refresh connected devices automatically once per second.
-- Represent device serial, display name, connection state, and physical or
-  emulator kind as typed data.
+- Represent device serial, display name, connection state, and physical,
+  emulator, or DroidSim kind as typed data.
 - Display each available device's Android version and API level as
   `Android {version} / API {apiLevel}`. Read connected-device values from
   the device and stopped AVD values from their configured system images.
@@ -225,6 +225,23 @@ current product contract; they are not an outstanding implementation plan.
   refusal stays unfinished. A damaged record is never cleared: name its file instead. Never offer it for a current lease. ADBuddy itself
   takes no lasting lease on the emulators it opens.
 
+### DroidSim apps
+
+- Offer DroidSim as a destination in the **Install APK** sheet, beside connected
+  devices, when it is already set up on an Apple silicon Mac. Hide it otherwise.
+  Do not add a separate command for it, and do not download or bundle DroidSim.
+- Let users select a device profile (including their own), and open the app in
+  its own macOS window. Select DroidSim by default only when no device is usable.
+- List each unit once under **Connected Android Devices** with its instance
+  name, serial, and Android version. Offer only device information,
+  screenshot, stop, and copy device ID there; the remaining device controls do
+  not work in DroidSim.
+- Stop a unit through DroidSim's own command, then end its ADB connection. A
+  unit whose instance cannot be identified has no stop action.
+- Keep app data between openings of the same app and profile. Refuse to open a
+  second window for that pair.
+- Quitting ADBuddy leaves open units running, as it does emulators.
+
 ### Foreground app actions
 
 - Offer a compact **Foreground App Actions** menu for every usable device from
@@ -277,7 +294,7 @@ current product contract; they are not an outstanding implementation plan.
 - Register APK documents so Finder can offer **Open With ADBuddy** without
   taking over the user's preferred default application.
 - Present one native install sheet that lets users select one or more usable
-  devices and optionally open the app after installation.
+  devices, DroidSim, or both, and optionally open the app after installation.
 - Install each selected device with `adb -s <serial> install -r <path>` using
   a fixed argument array. Do not allow downgrades or uninstall existing apps
   implicitly.
@@ -357,6 +374,15 @@ Check SDK discovery when launching outside an interactive shell as well.
   Headless or unidentified hosts must not offer a window-reveal action.
   Check device-ID copying and AVD-folder reveal from contextual menus.
 
+### DroidSim
+
+- With no usable device, choose **Install APK** and confirm DroidSim is selected.
+- Open an APK with a phone and a tablet profile. Confirm two windows and two
+  listed units, a screenshot of each at its own size, and that stopping one
+  closes only its window and row.
+- Close a unit's window directly and confirm its row disappears. Open a file
+  that is not a valid APK and confirm the reason is shown.
+
 ### Device mirroring
 
 - Open a mirror from the device row, contextual menu, and menu bar. Confirm
@@ -386,7 +412,8 @@ Check SDK discovery when launching outside an interactive shell as well.
   then verify each device reports its own installation outcome. If `aapt2` is
   available and the APK has a launcher activity, verify **Open after install**
   opens the installed app. Also drag an APK onto a usable device row and open
-  the packaged app from Finder using **Open With ADBuddy**.
+  the packaged app from Finder using **Open With ADBuddy**, with its window open,
+  closed, and before launch. Confirm that only one main window appears.
 
 ### Settings
 
@@ -407,6 +434,8 @@ scope changes, without placeholder interfaces:
 - saved Logcat filter presets, log export, advanced field or regex filters,
   device-buffer mutation, and multiple Logcat tabs per window;
 - split APKs, `.apks` archives, and Android App Bundles;
+- DroidSim screen recording, Logcat, APK installation into an open unit, and
+  MCP tools;
 - in-app automatic updates.
 
 Keep the source structure focused on implemented behavior rather than

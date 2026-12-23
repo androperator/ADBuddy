@@ -17,7 +17,7 @@ and Finder integration.
 The app has separate, explicit scene roots:
 
 ```text
-WindowGroup(id: "main")
+Window(id: "main")
   Compact Connected Android Devices and available Android Emulators sections,
   or an explanatory unavailable state
 
@@ -44,9 +44,9 @@ utility surface, not a document workspace.
 The main window does not offer a full-screen control.
 Its window frame cannot be resized narrower than its initial or restored width,
 so device controls and toolbar actions remain usable.
-Although it uses a `WindowGroup` so the menu-bar utility can remain running
-after the main window closes, the app presents only one main window. Menu-bar
-actions bring that existing window forward rather than creating another.
+It is a single `Window` scene, because a `WindowGroup` opens another window for
+every APK opened from Finder. The app delegate keeps the menu-bar utility running
+after that window closes. Menu-bar actions and opened APKs reuse it.
 
 The per-device Logcat scene is specified in [`logcat.md`](logcat.md). Its state
 remains isolated from the shared device-discovery store.
@@ -93,6 +93,7 @@ DeviceStore discovery by serial -> LogcatWindowView -> LogcatStore
 DeviceStore emulator entries -> EmulatorStore -> AndroidEmulatorService
 EmulatorStore -> AndroidEmulatorService -> Emulator executable -> standalone Emulator window
 EmulatorStore -> AndroidEmulatorService -> adb emulator-console commands
+DroidSimStore -> DroidSimService -> android-cli apksim -> app window and ADB endpoint
 EmulatorStore, ADBuddyMCP -> EmulatorLeaseControl -> bundled helper -> shared emulator leases
 DeviceStore -> AndroidDeepLinkService -> adb activity manager ACTION_VIEW intent
 DeviceStore -> AndroidDeviceSettingsService -> adb system settings and properties
@@ -254,13 +255,49 @@ console failure or offline state, until that serial disconnects. The model conta
 - a stable serial identifier;
 - an optional human-friendly name;
 - typed connection state;
-- device kind: physical device or emulator;
+- device kind: physical device, emulator, or DroidSim unit;
+- the DroidSim instance, when a unit reports one;
 - optional transport metadata useful for troubleshooting.
 
 The parser must retain non-usable entries so the UI can explain why an action is
 not available. The app refreshes automatically once per second.
 Polling must be visually silent when the discovered device state is unchanged,
 so open menu hierarchies and the main-window device presentation remain stable.
+
+## DroidSim units
+
+DroidSim runs one Android app as one macOS process with one window.
+`DroidSimLocator` offers it only on Apple silicon with an executable
+`~/.android/bin/android-cli` and an installed `apksim` pack under
+`~/.android/cli/packs`. The pack check avoids triggering a download.
+
+`DroidSimService` runs `android-cli apksim -- …` with `ANDROID_CLI_APKSIM=1`.
+Opening an app starts two processes: the app window, and `adbd --instance NAME`,
+which registers the unit with the ADB server. Instances are named
+`adbuddy-<package>-<profile>`, so each pair keeps its own data and does not touch
+instances created elsewhere. DroidSim does not stop a second engine from using a
+live instance, so the service checks `ctl NAME ping` before opening.
+
+Units appear as `emulator-<port>` serials. `DroidSimPort` assigns ports from
+5585 down, because Android Emulators and scripts use the range from 5554 up. `ADBDeviceParser` recognizes them by
+`device:droidsim` in `adb devices -l`, and `ADBClient` reads
+`ro.droidsim.instance` instead of calling the emulator console, which DroidSim
+does not have. `AndroidDevice.supportsSystemActions` is false for units and
+gates every control that relies on Android system services: on units, `monkey` and
+`service` are missing, theme changes are ignored, `pm clear` and `uninstall`
+hang while the app runs, and `am start` reopens the app with a phone profile.
+ADB reports a generic phone's screen and language for every profile, so device
+details read the live screen from `ctl NAME display` and omit the language.
+`ScreenshotService` uses DroidSim's `screenshot` command because `screencap` is
+also missing.
+
+Stopping runs `ctl NAME quit`, then sends SIGTERM to that instance's `adbd`
+process, found through `/bin/ps`; quitting the app alone leaves the unit listed.
+The same lookup cleans up after a closed window, and works for units opened
+before ADBuddy was relaunched. `DroidSimStore` owns the available
+profiles, open instances, and feedback; `APKInstallationSheet` offers DroidSim
+beside connected devices. If a window closes while ADBuddy is not running, its
+unit stays listed until it is stopped.
 
 ## Screenshots
 

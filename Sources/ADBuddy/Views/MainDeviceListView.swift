@@ -7,6 +7,7 @@ struct MainDeviceListView: View {
     let deviceStore: DeviceStore
     let emulatorStore: EmulatorStore
     let apkInstallationStore: APKInstallationStore
+    let droidSimStore: DroidSimStore
     let openLogcat: (AndroidDevice) -> Void
     let activeAutoSerial: String?
     let openAndroidAuto: (AndroidDevice) -> Void
@@ -39,6 +40,7 @@ struct MainDeviceListView: View {
                             },
                             deviceStore: deviceStore,
                             apkInstallationStore: apkInstallationStore,
+                            droidSimStore: droidSimStore,
                             stopEmulator: {
                                 guard let virtualDevice = runningVirtualDevice(for: device) else {
                                     return
@@ -149,6 +151,7 @@ private struct ConnectedDeviceRow: View {
     let emulatorWindowPresentation: EmulatorWindowPresentation?
     let deviceStore: DeviceStore
     let apkInstallationStore: APKInstallationStore
+    let droidSimStore: DroidSimStore
     let stopEmulator: () -> Void
     let revealEmulatorHostWindow: () -> Void
     let openLogcat: (AndroidDevice) -> Void
@@ -201,29 +204,31 @@ private struct ConnectedDeviceRow: View {
                 }
             }
 
-            Button {
-                deviceStore.performDeviceSetting(.toggleDarkTheme, for: device)
-            } label: {
-                Label("Toggle Dark Theme", systemImage: "circle.lefthalf.filled")
-                    .labelStyle(.iconOnly)
-            }
-            .buttonStyle(.borderless)
-            .controlSize(.small)
-            .accessibilityLabel("Toggle Dark Theme")
-            .help("Toggle Dark Theme")
-            .disabled(!device.isUsable || deviceStore.isPerformingDeviceSetting(for: device))
+            if device.kind != .droidSim {
+                Button {
+                    deviceStore.performDeviceSetting(.toggleDarkTheme, for: device)
+                } label: {
+                    Label("Toggle Dark Theme", systemImage: "circle.lefthalf.filled")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .accessibilityLabel("Toggle Dark Theme")
+                .help("Toggle Dark Theme")
+                .disabled(!device.isUsable || deviceStore.isPerformingDeviceSetting(for: device))
 
-            Button {
-                deviceStore.performDeviceSetting(.openSystemSettings, for: device)
-            } label: {
-                Label("Open Android Settings", systemImage: "gearshape")
-                    .labelStyle(.iconOnly)
+                Button {
+                    deviceStore.performDeviceSetting(.openSystemSettings, for: device)
+                } label: {
+                    Label("Open Android Settings", systemImage: "gearshape")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .accessibilityLabel("Open Android Settings")
+                .help("Open Android Settings")
+                .disabled(!device.isUsable || deviceStore.isPerformingDeviceSetting(for: device))
             }
-            .buttonStyle(.borderless)
-            .controlSize(.small)
-            .accessibilityLabel("Open Android Settings")
-            .help("Open Android Settings")
-            .disabled(!device.isUsable || deviceStore.isPerformingDeviceSetting(for: device))
 
             if device.isUsable {
                 HStack(spacing: 8) {
@@ -233,6 +238,7 @@ private struct ConnectedDeviceRow: View {
                         isScreenRecording: deviceStore.canStopScreenRecording(for: device),
                         isStoppingScreenRecording: deviceStore.isStoppingScreenRecording(for: device),
                         canStartScreenRecording: deviceStore.canStartScreenRecording(for: device),
+                        showsOnlyScreenshot: device.kind == .droidSim,
                         takeScreenshot: { deviceStore.takeScreenshot(of: device) },
                         showScreenRecordingOptions: { deviceStore.presentScreenRecordingOptions(for: device) },
                         stopScreenRecording: { deviceStore.stopScreenRecording(for: device) },
@@ -250,17 +256,19 @@ private struct ConnectedDeviceRow: View {
                         .accessibilityLabel("Android Auto Session")
                     }
 
-                    DeviceOverflowMenu(
-                        isPerformingAppAction: deviceStore.isPerformingAppAction(for: device),
-                        isPerformingDeviceSetting: deviceStore.isPerformingDeviceSetting(for: device),
-                        performAppAction: { deviceStore.performAppAction($0, for: device) },
-                        requestUninstallForegroundApp: {
-                            deviceStore.requestUninstallForegroundApp(for: device)
-                        },
-                        openAndroidAuto: openAndroidAuto,
-                        performDeviceSetting: { deviceStore.performDeviceSetting($0, for: device) },
-                        requestClearLease: leaseState?.canClear == true ? requestClearLease : nil
-                    )
+                    if device.supportsSystemActions {
+                        DeviceOverflowMenu(
+                            isPerformingAppAction: deviceStore.isPerformingAppAction(for: device),
+                            isPerformingDeviceSetting: deviceStore.isPerformingDeviceSetting(for: device),
+                            performAppAction: { deviceStore.performAppAction($0, for: device) },
+                            requestUninstallForegroundApp: {
+                                deviceStore.requestUninstallForegroundApp(for: device)
+                            },
+                            openAndroidAuto: openAndroidAuto,
+                            performDeviceSetting: { deviceStore.performDeviceSetting($0, for: device) },
+                            requestClearLease: leaseState?.canClear == true ? requestClearLease : nil
+                        )
+                    }
 
                     lifecycleControl
                 }
@@ -274,7 +282,7 @@ private struct ConnectedDeviceRow: View {
         .task(id: device) {
             deviceStore.loadDeviceDetails(for: device)
         }
-        .apkDropTarget(isEnabled: device.isUsable) { fileURL in
+        .apkDropTarget(isEnabled: device.supportsSystemActions) { fileURL in
             apkInstallationStore.presentInstaller(for: fileURL, preferredDevice: device)
         }
         .contextMenu {
@@ -308,6 +316,9 @@ private struct ConnectedDeviceRow: View {
 
                 Text(emulatorWindowPresentation.detail)
                     .foregroundStyle(.secondary)
+            } else if device.kind == .droidSim {
+                Text("· DroidSim")
+                    .foregroundStyle(.secondary)
             }
         }
         .font(.caption)
@@ -316,22 +327,12 @@ private struct ConnectedDeviceRow: View {
     @ViewBuilder
     private var lifecycleControl: some View {
         if virtualDevice != nil {
-            Button(action: stopEmulator) {
-                Label("Stop Emulator", systemImage: "stop.fill")
-                    .labelStyle(.iconOnly)
-                    .frame(
-                        width: DeviceListLayout.actionControlContentHeight,
-                        height: DeviceListLayout.actionControlContentHeight
-                    )
+            stopControl(title: "Stop Emulator", action: stopEmulator)
+        } else if device.kind == .droidSim {
+            stopControl(title: "Stop DroidSim App") {
+                Task { await droidSimStore.stop(device) }
             }
-            .frame(
-                width: DeviceListLayout.lifecycleControlWidth,
-                height: DeviceListLayout.actionControlHeight
-            )
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .tint(.red)
-            .help("Stop Emulator")
+            .disabled(!droidSimStore.canStop(device))
         } else if device.kind == .physical {
             Button {
                 deviceStore.mirrorDevice(device)
@@ -358,6 +359,25 @@ private struct ConnectedDeviceRow: View {
                 )
                 .accessibilityHidden(true)
         }
+    }
+
+    private func stopControl(title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: "stop.fill")
+                .labelStyle(.iconOnly)
+                .frame(
+                    width: DeviceListLayout.actionControlContentHeight,
+                    height: DeviceListLayout.actionControlContentHeight
+                )
+        }
+        .frame(
+            width: DeviceListLayout.lifecycleControlWidth,
+            height: DeviceListLayout.actionControlHeight
+        )
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .tint(.red)
+        .help(title)
     }
 }
 
@@ -597,6 +617,12 @@ private struct DeviceInformationPopover: View {
                 .font(.headline)
 
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                GridRow {
+                    Text("Android")
+                        .foregroundStyle(.secondary)
+                    Text("\(deviceDetails.androidVersion) (API \(deviceDetails.apiLevel))")
+                }
+
                 if let language = deviceDetails.languageDisplayText {
                     GridRow {
                         Text("Language")
