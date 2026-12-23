@@ -50,14 +50,19 @@ version bumps do not show up as changelog-worthy documentation work.
 
 | Path example | Classification result |
 |---|---|
-| `Sources/ADBuddy/Views/DevicesView.swift` | keep: app |
-| `Sources/ADBuddyCore/Device.swift` | keep: app and mcp |
-| `Sources/ADBuddyMCP/Server.swift` | keep: mcp |
-| Deleted `Sources/ADBuddy/Views/OldView.swift` | keep: app |
-| `docs/mcp.md` or `README.md` | keep: docs |
-| `vendor/emulator/manifest.json` | keep: app |
-| `Tests/`, `scripts/`, `.agents/`, `.github/`, or `CHANGELOG.md` alone | drop:infra |
-| `Package.swift` or `VERSION` alone | drop:no-src |
+| `apps/mac/Sources/ADBuddy/Views/DevicesView.swift` | keep: app |
+| `apps/mac/Sources/ADBuddyCore/Device.swift` | keep: app and mcp |
+| `apps/mac/Sources/ADBuddyMCP/Server.swift` | keep: mcp |
+| Deleted `apps/mac/Sources/ADBuddy/Views/OldView.swift` | keep: app |
+| `apps/mac/docs/mcp.md` or `README.md` | keep: docs |
+| `apps/mac/vendor/emulator/manifest.json` | keep: app |
+| `apps/mac/Tests/`, `apps/mac/scripts/`, `scripts/`, `.agents/`, `.github/`, or `CHANGELOG.md` alone | drop:infra |
+| `apps/mac/Package.swift` or `VERSION` alone | drop:no-src |
+
+The same rules apply to the paths used before the Mac app moved to `apps/mac`.
+The move commit itself is classified `keep` because it lists every file as deleted
+and added. It changed nothing for users, so write no bullet for it and record it as
+an intentional omission.
 
 Dedicated `chore(release): bump version to ...` commits are release ceremony
 and are dropped even when they synchronize documentation or MCP metadata.
@@ -90,7 +95,8 @@ Commits that share the same `PR:` number must be merged into one bullet group. O
 
 Multi-surface commits appear in each relevant section, but the framing must fit the surface. For App, describe the GUI or shared service outcome. For MCP, describe the agent-facing outcome only when the change affects the helper. For Documentation, describe the documentation change. Shared core commits are marked for both runtime surfaces; omit a redundant MCP bullet when the diff proves the change is GUI-only, and account for that decision explicitly.
 
-Every `keep` commit must produce at least one bullet. No silent omissions.
+Every `keep` commit must produce at least one bullet, except the `apps/mac` move
+commit described above. No silent omissions.
 
 Within each surface section, order bullets as Added, then Changed, then Fixed, then Removed.
 

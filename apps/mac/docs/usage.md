@@ -1,6 +1,6 @@
 # Using ADBuddy
 
-Setup and workflow details for the features shown in the [README](../README.md).
+Setup and workflow details for the features shown in the [README](../../../README.md).
 
 ## Android SDK setup
 

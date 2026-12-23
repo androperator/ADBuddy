@@ -5,9 +5,9 @@ description: Prepare, publish, or resume an ADBuddy release end to end, includin
 
 # ADBuddy releases
 
-`VERSION` is the release version source of truth. The packaging scripts use it
+`VERSION` is the Mac app's release version source of truth. The packaging scripts use it
 for app bundle metadata and archive names. The MCP server and current release
-examples must remain synchronized. Read [docs/release.md](../../../docs/release.md)
+examples must remain synchronized. Read [release.md](../../../apps/mac/docs/release.md)
 for signing, notarization, and distribution requirements.
 
 ## Choose the scope
@@ -179,7 +179,7 @@ republishing.
    URL, commit, hashes, and any runtime checks not performed. Public completion
    requires these checks; failed or incomplete uploads are not a completed
    release. Clean-machine and native Intel runtime checks remain separate from
-   packaging verification as described in `docs/release.md`.
+   packaging verification as described in `apps/mac/docs/release.md`.
 
 7. **Update and validate the Homebrew cask.** After stage 6 succeeds, use
    `androperator/homebrew-tap`, normally at the sibling `../homebrew-tap` checkout

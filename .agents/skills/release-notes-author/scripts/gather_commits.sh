@@ -60,8 +60,14 @@ cleanup() {
 
 trap cleanup EXIT
 
+# The Mac app lived at the repository root before it moved to apps/mac, and a
+# release range can span the move. Classify both layouts by the same rules.
+app_relative_path() {
+  printf '%s' "${1#apps/mac/}"
+}
+
 path_type() {
-  case "$1" in
+  case "$(app_relative_path "$1")" in
     Tests/**|.agents/**|.github/**|scripts/**|docs/internal/**|CHANGELOG.md)
       printf 'infra' ;;
     Package.swift|VERSION|*.plist)
@@ -135,10 +141,10 @@ while IFS= read -r sha; do
 
     case "$type" in
       src|generated|config)
-        case "$path" in
+        case "$(app_relative_path "$path")" in
           Sources/ADBuddy/**|Sources/ADBuddyCore/**|Resources/**|vendor/**|Package.swift|VERSION)
             has_app=1
-            case "$path" in Sources/ADBuddyCore/**) has_mcp=1 ;; esac
+            case "$(app_relative_path "$path")" in Sources/ADBuddyCore/**) has_mcp=1 ;; esac
             has_named_surface=1
             if [[ "$type" == "src" ]]; then
               has_src_in_surface=1
