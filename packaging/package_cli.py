@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Packs built adbuddy programs for a release: npm packages, plain archives and checksums.
+
+Usage: packaging/package_cli.py --binaries DIR --output DIR [--base-url URL]
+
+--binaries has one folder per Rust target, each holding `adbuddy`. --base-url is where the
+packages will be downloaded from: the version's GitHub release unless you name another.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+PACKAGING = ROOT / "packaging"
+# Rust target: (npm's platform, npm's architecture, how the program file starts)
+MACH_O, ELF = b"\xcf\xfa\xed\xfe", b"\x7fELF\x02\x01"
+TARGETS = {
+    "aarch64-apple-darwin": ("darwin", "arm64", MACH_O, 0x0100000C),
+    "x86_64-apple-darwin": ("darwin", "x64", MACH_O, 0x01000007),
+    "aarch64-unknown-linux-musl": ("linux", "arm64", ELF, 0xB7),
+    "x86_64-unknown-linux-musl": ("linux", "x64", ELF, 0x3E),
+}
+LICENSE_FILE = re.compile(r"(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE)", re.IGNORECASE)
+
+
+def run(*command, cwd=ROOT):
+    return subprocess.run(command, cwd=cwd, check=True, stdout=subprocess.PIPE, text=True).stdout
+
+
+def check_program(path, target):
+    """Refuses a missing program, or one built for another system."""
+    if not path.is_file():
+        raise SystemExit(f"No program for {target}: {path} is missing.")
+    _, _, magic, machine = TARGETS[target]
+    start = path.read_bytes()[:20]
+    offset, form = (4, "<I") if magic == MACH_O else (18, "<H")
+    if not start.startswith(magic) or len(start) < 20 or struct.unpack_from(form, start, offset)[0] != machine:
+        raise SystemExit(f"{path} is not a program for {target}.")
+
+
+def license_texts(name, folder):
+    texts = [path.read_text(errors="replace").strip() for path in sorted(folder.iterdir())
+             if path.is_file() and LICENSE_FILE.match(path.name)]
+    if not texts:
+        raise SystemExit(f"{name} has no license file in {folder}.")
+    return texts
+
+
+def notices(metadata):
+    """The licenses of everything inside the programs, except Rust's own library."""
+    linked = set()
+    for target in TARGETS:
+        linked.update(run("cargo", "tree", "--locked", "-p", "adbuddy", "-e", "normal,no-proc-macro",
+                          "--target", target, "--prefix", "none", "--no-dedupe", "--format", "{p}").splitlines())
+    linked = {tuple(line.split()[:2]) for line in linked}
+    users = {}  # One text is often shared by several crates.
+    for package in metadata["packages"]:
+        if package["source"] and (package["name"], "v" + package["version"]) in linked:
+            name = f"{package['name']} {package['version']} ({package['license']})"
+            for text in license_texts(name, Path(package["manifest_path"]).parent):
+                users.setdefault(text, []).append(name)
+    for name, file in (("musl, in the Linux programs", "musl.txt"),
+                       ("LLVM libunwind, in the Linux programs", "libunwind.txt")):
+        users.setdefault((PACKAGING / "licenses" / file).read_text().strip(), []).append(name)
+    rule = "=" * 80
+    parts = ["adbuddy includes the software below. Rust's standard library is covered by\n"
+             "THIRD_PARTY_NOTICES_RUST.html."]
+    parts += [f"{rule}\n" + "\n".join(sorted(names)) + f"\n{rule}\n\n{text}" for text, names in users.items()]
+    return "\n\n".join(parts) + "\n"
+
+
+def write_licenses(folder, notices_text, rust_notices):
+    shutil.copyfile(ROOT / "LICENSE", folder / "LICENSE")
+    (folder / "THIRD_PARTY_NOTICES").write_text(notices_text)
+    shutil.copyfile(rust_notices, folder / "THIRD_PARTY_NOTICES_RUST.html")
+
+
+def write_program(source, destination):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
+    destination.chmod(0o755)  # Passing through CI artifacts loses it.
+
+
+def without_owner(entry):
+    entry.uid = entry.gid = 0
+    entry.uname = entry.gname = ""
+    return entry
+
+
+def npm_pack(folder, manifest, output):
+    (folder / "package.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return json.loads(run("npm", "pack", "--json", "--ignore-scripts", "--pack-destination", output, cwd=folder))[0]["filename"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--binaries", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--base-url")
+    options = parser.parse_args()
+    programs = {target: options.binaries / target / "adbuddy" for target in TARGETS}
+    for target, program in programs.items():
+        check_program(program, target)
+
+    metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1"))
+    package = next(p for p in metadata["packages"] if p["name"] == "adbuddy" and not p["source"])
+    version, repository = package["version"], package["repository"]
+    base_url = (options.base_url or f"{repository}/releases/download/cli-v{version}").rstrip("/")
+    rust_notices = Path(run("rustc", "--print", "sysroot").strip()) / "share/doc/rust/COPYRIGHT-library.html"
+    if not rust_notices.is_file():
+        raise SystemExit(f"Rust's library notices are missing: {rust_notices}")
+    notices_text = notices(metadata)
+
+    output = options.output.resolve()
+    if output.exists():
+        raise SystemExit(f"{output} already exists.")
+    output.mkdir(parents=True)
+    common = {
+        "version": version,
+        "license": "Apache-2.0",
+        "homepage": f"{repository}#readme",
+        "repository": {"type": "git", "url": f"git+{repository}.git"},
+    }
+    with tempfile.TemporaryDirectory() as temporary:
+        work = Path(temporary)
+        downloads = {}
+        for target, program in programs.items():
+            system, arch = TARGETS[target][:2]
+            name = f"@androperator/adbuddy-{system}-{arch}"
+            folder = work / target
+            write_program(program, folder / "bin/adbuddy")
+            write_licenses(folder, notices_text, rust_notices)
+            (folder / "README.md").write_text(f"The `adbuddy` program for {system} on {arch}. Install `adbuddy`, not this.\n")
+            file = npm_pack(folder, {
+                "name": name, "description": f"The adbuddy program for {system}-{arch}", **common,
+                "os": [system], "cpu": [arch],
+            }, output)
+            downloads[name] = f"{base_url}/{file}"
+
+            plain = work / f"adbuddy-{version}-{target}"
+            write_program(program, plain / "adbuddy")
+            write_licenses(plain, notices_text, rust_notices)
+            with tarfile.open(output / f"{plain.name}.tar.gz", "w:gz") as archive:
+                archive.add(plain, plain.name, filter=without_owner)
+
+        launcher = work / "adbuddy"
+        shutil.copytree(PACKAGING / "npm/adbuddy", launcher)
+        shutil.copyfile(ROOT / "LICENSE", launcher / "LICENSE")
+        npm_pack(launcher, {
+            "name": "adbuddy", "description": package["description"], **common,
+            "type": "module",
+            "exports": {".": {"types": "./index.d.ts", "default": "./index.js"}, "./package.json": "./package.json"},
+            "bin": {"adbuddy": "cli.js"},
+            "engines": {"node": ">=22.15"},
+            "optionalDependencies": downloads,
+        }, output)
+
+    files = sorted(output.iterdir())
+    sums = "".join(f"{hashlib.sha256(file.read_bytes()).hexdigest()}  {file.name}\n" for file in files)
+    (output / "SHA256SUMS").write_text(sums)
+    sys.stdout.write(sums)
+
+
+if __name__ == "__main__":
+    main()

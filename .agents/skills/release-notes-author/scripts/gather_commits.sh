@@ -67,6 +67,11 @@ app_relative_path() {
 }
 
 path_type() {
+  # The command-line tool is not part of the Mac app yet.
+  if [[ "$1" == docs/cli.md ]]; then
+    printf 'infra'
+    return
+  fi
   case "$(app_relative_path "$1")" in
     Tests/**|.agents/**|.github/**|scripts/**|docs/internal/**|CHANGELOG.md)
       printf 'infra' ;;
