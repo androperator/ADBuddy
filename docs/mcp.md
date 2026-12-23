@@ -19,6 +19,18 @@ newline-delimited JSON-RPC messages. Diagnostics use the macOS unified log.
 - `stop_screen_recording` stops the matching recording and returns the saved
   MP4 clips in capture order, with `path` pointing to the first primary clip.
 
+On Apple silicon with shared emulator leases in use, `start_emulator` returns once
+Android has booted, which can take several minutes, with `state` set to `running` and
+the `serial`. If the emulator was already running, a `note` says that this call did not
+start it. Without shared leases it returns at once with `state` set to `starting`. Both tools
+refuse an emulator that another task holds and say who holds it and until when. Such a
+result has the helper's `code`, such as `LEASE_HELD`, beside `error`.
+A cold boot of an emulator that already runs is refused with `EMULATOR_ALREADY_RUNNING`.
+One that was already running but does not respond gives `EMULATOR_NOT_RESPONDING`.
+
+`list_emulators` does not say who holds a running emulator. Call `start_emulator` before
+using one, because it refuses an emulator that another task holds.
+
 Destructive AVD wipe-data startup is intentionally not exposed through MCP.
 Screenshot capture, recording start, and emulator stop require an explicit ADB
 serial. Emulator start takes an installed AVD name; recording stop takes the

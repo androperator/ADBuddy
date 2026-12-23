@@ -28,6 +28,13 @@ struct MainDeviceListView: View {
                             deviceDetails: deviceStore.deviceDetails(for: device),
                             virtualDevice: runningVirtualDevice(for: device),
                             diskUsageBytes: runningVirtualDevice(for: device).flatMap { emulatorStore.diskUsageBytes[$0.name] },
+                            leaseState: runningVirtualDevice(for: device).flatMap { emulatorStore.leaseStates[$0.name] },
+                            requestClearLease: {
+                                guard let virtualDevice = runningVirtualDevice(for: device) else {
+                                    return
+                                }
+                                emulatorStore.requestClearLease(virtualDevice)
+                            },
                             emulatorWindowPresentation: runningVirtualDevice(for: device).map {
                                 emulatorStore.windowPresentation(for: $0)
                             },
@@ -94,6 +101,8 @@ struct MainDeviceListView: View {
                     VirtualDeviceRow(
                         virtualDevice: virtualDevice,
                         diskUsageBytes: emulatorStore.diskUsageBytes[virtualDevice.name],
+                        leaseState: emulatorStore.leaseStates[virtualDevice.name],
+                        requestClearLease: { emulatorStore.requestClearLease(virtualDevice) },
                         start: { mode in
                             emulatorStore.start(virtualDevice, mode: mode)
                         },
@@ -137,6 +146,8 @@ private struct ConnectedDeviceRow: View {
     let deviceDetails: AndroidDeviceDetails?
     let virtualDevice: AndroidVirtualDevice?
     let diskUsageBytes: UInt64?
+    let leaseState: EmulatorLeaseState?
+    let requestClearLease: () -> Void
     let emulatorWindowPresentation: EmulatorWindowPresentation?
     let deviceStore: DeviceStore
     let apkInstallationStore: APKInstallationStore
@@ -165,6 +176,13 @@ private struct ConnectedDeviceRow: View {
                         diskUsageBytes: diskUsageBytes
                     )
                     deviceDetail
+                    if let leaseState {
+                        Text(verbatim: leaseState.label())
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .help(Text(verbatim: leaseState.label()))
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -247,7 +265,8 @@ private struct ConnectedDeviceRow: View {
                                 deviceStore.requestUninstallForegroundApp(for: device)
                             },
                             openAndroidAuto: openAndroidAuto,
-                            performDeviceSetting: { deviceStore.performDeviceSetting($0, for: device) }
+                            performDeviceSetting: { deviceStore.performDeviceSetting($0, for: device) },
+                            requestClearLease: leaseState?.canClear == true ? requestClearLease : nil
                         )
                     }
 
@@ -277,6 +296,9 @@ private struct ConnectedDeviceRow: View {
             if let virtualDevice {
                 Button("Reveal in Finder") {
                     virtualDeviceFinderRevealer.revealVirtualDevice(named: virtualDevice.name)
+                }
+                if leaseState?.canClear == true {
+                    Button("Clear Leftover Lease…", action: requestClearLease)
                 }
             }
         }
@@ -362,6 +384,8 @@ private struct ConnectedDeviceRow: View {
 private struct VirtualDeviceRow: View {
     let virtualDevice: AndroidVirtualDevice
     let diskUsageBytes: UInt64?
+    let leaseState: EmulatorLeaseState?
+    let requestClearLease: () -> Void
     let start: (AndroidEmulatorStartMode) -> Void
     let requestWipeDataAndStart: () -> Void
     let requestDelete: () -> Void
@@ -395,6 +419,7 @@ private struct VirtualDeviceRow: View {
                 lifecycleControls
             }
         }
+        .help(Text(verbatim: leaseState?.label() ?? ""))
         .contentShape(Rectangle())
         .padding(.vertical, 2)
         .onTapGesture(count: 2) {
@@ -408,6 +433,9 @@ private struct VirtualDeviceRow: View {
                 virtualDeviceFinderRevealer.revealVirtualDevice(named: virtualDevice.name)
             }
             if case .stopped = virtualDevice.status {
+                if leaseState?.canClear == true {
+                    Button("Clear Leftover Lease…", action: requestClearLease)
+                }
                 Button("Delete Emulator…", role: .destructive, action: requestDelete).disabled(isDeleting)
             }
         }
@@ -417,7 +445,7 @@ private struct VirtualDeviceRow: View {
         if isDeleting { return "Deleting…" }
         return switch virtualDevice.status {
         case .stopped:
-            "Stopped"
+            leaseState.map { "Stopped · \($0.label())" } ?? "Stopped"
         case .starting:
             "Starting"
         case .running(let device):
@@ -446,7 +474,8 @@ private struct VirtualDeviceRow: View {
                 EmulatorOverflowMenu(
                     coldBoot: { start(.coldBoot) },
                     requestWipeDataAndStart: requestWipeDataAndStart,
-                    requestDelete: requestDelete
+                    requestDelete: requestDelete,
+                    requestClearLease: leaseState?.canClear == true ? requestClearLease : nil
                 )
 
                 Button {

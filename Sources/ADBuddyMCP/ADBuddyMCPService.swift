@@ -44,15 +44,18 @@ enum ADBuddyMCPServiceError: LocalizedError, Sendable {
 actor ADBuddyMCPService {
     private let sdkLocator: AndroidSDKLocator
     private let processRunner: any ProcessRunning
+    private let leases: EmulatorLeaseControl
     private var recordings: [String: ManagedRecording] = [:]
     private var stoppingRecordingIDs = Set<String>()
 
     init(
         sdkLocator: AndroidSDKLocator = AndroidSDKLocator(),
-        processRunner: any ProcessRunning = ProcessRunner()
+        processRunner: any ProcessRunning = ProcessRunner(),
+        leases: EmulatorLeaseControl
     ) {
         self.sdkLocator = sdkLocator
         self.processRunner = processRunner
+        self.leases = leases
     }
 
     func listDevices() async throws -> Data {
@@ -106,6 +109,17 @@ actor ADBuddyMCPService {
             throw ADBuddyMCPServiceError.virtualDeviceNotFound(name)
         }
 
+        // Asked first: an emulator that already runs may be another task's.
+        if let guarded = try leases.service(sdk: sdk) {
+            let started = try await guarded.start(name: name, mode: mode)
+            AppLogger.emulator.info("MCP started an Android Emulator through the lease helper")
+            var payload = ["name": name, "mode": mode.mcpValue, "serial": started.serial, "state": "running"]
+            if !started.started {
+                payload["note"] = "It was already running, so this call did not start it. Someone may be using it: use or stop it only if you started it earlier, and otherwise use another emulator."
+            }
+            return try encodedPayload(payload)
+        }
+
         if let runningDevice = await service.runningVirtualDevices(in: devices)[name] {
             AppLogger.emulator.info("MCP emulator start resolved to an already-running AVD")
             return try encodedPayload([
@@ -134,6 +148,12 @@ actor ADBuddyMCPService {
         let device = try usableDevice(serial: serial, from: devices)
         guard device.kind == .emulator else {
             throw ADBuddyMCPServiceError.notAnEmulator(serial)
+        }
+
+        if let guarded = try leases.service(sdk: sdk) {
+            try await guarded.stop(serial: serial)
+            AppLogger.emulator.info("MCP stopped an Android Emulator through the lease helper")
+            return try encodedPayload(["serial": serial, "state": "stopped"])
         }
 
         switch await AndroidEmulatorService(sdk: sdk, processRunner: processRunner).stop(device) {

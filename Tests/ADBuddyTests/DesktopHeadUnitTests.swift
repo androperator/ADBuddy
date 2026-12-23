@@ -1,3 +1,4 @@
+@testable import ADBuddyCore
 import XCTest
 @testable import ADBuddy
 

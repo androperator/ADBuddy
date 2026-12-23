@@ -187,7 +187,7 @@ struct ContentView: View {
         ), presenting: emulatorStore.deleteConfirmationVirtualDevice) { device in
             Button("Cancel", role: .cancel) { emulatorStore.deleteConfirmationVirtualDevice = nil }
             Button("Delete", role: .destructive) {
-                Task { await emulatorStore.confirmDelete(device, configuration: preferences.emulatorHelperConfiguration) }
+                Task { await emulatorStore.confirmDelete(device) }
             }
         } message: { device in
             Text("Permanently delete \(device.name) and all its installed apps, settings and data? The shared Android system image will be kept.")
@@ -198,6 +198,17 @@ struct ContentView: View {
         )) {
             Button("OK") { emulatorStore.deletionError = nil }
         } message: { Text(emulatorStore.deletionError ?? "") }
+        .alert("Clear Leftover Lease?", isPresented: Binding(
+            get: { emulatorStore.clearLeaseConfirmationVirtualDevice != nil },
+            set: { if !$0 { emulatorStore.clearLeaseConfirmationVirtualDevice = nil } }
+        ), presenting: emulatorStore.clearLeaseConfirmationVirtualDevice) { virtualDevice in
+            Button("Cancel", role: .cancel) { emulatorStore.clearLeaseConfirmationVirtualDevice = nil }
+            Button("Clear Lease", role: .destructive) {
+                Task { await emulatorStore.confirmClearLease(virtualDevice) }
+            }
+        } message: { virtualDevice in
+            Text(verbatim: "\(virtualDevice.name) becomes available to everyone. If another task is still using it, that task loses it, and the emulator may be stopped.")
+        }
         .alert(
             "Wipe Emulator Data?",
             isPresented: Binding(
@@ -354,8 +365,10 @@ private struct EmulatorFeedbackBanner: View {
     let dismiss: () -> Void
 
     private var detailLineLimit: Int? {
-        if case .failure(.launchFailed) = feedback { return nil }
-        return 2
+        switch feedback {
+        case .failure(.launchFailed), .failure(.blocked): nil
+        default: 2
+        }
     }
 
     var body: some View {

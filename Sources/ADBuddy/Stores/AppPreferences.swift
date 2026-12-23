@@ -1,3 +1,4 @@
+import ADBuddyCore
 import Foundation
 import Observation
 
@@ -24,9 +25,9 @@ final class AppPreferences {
         static let deepLinkLauncherEnabled = "deepLinkLauncherEnabled"
     }
 
-    var emulatorHelperPath: String { didSet { userDefaults.set(emulatorHelperPath, forKey: "emulatorHelperPath") } }
-    var emulatorNodePath: String { didSet { userDefaults.set(emulatorNodePath, forKey: "emulatorNodePath") } }
-    var emulatorJavaHome: String { didSet { userDefaults.set(emulatorJavaHome, forKey: "emulatorJavaHome") } }
+    var emulatorHelperPath: String { didSet { userDefaults.set(emulatorHelperPath, forKey: ADBuddySharedPreferences.emulatorHelperPathKey) } }
+    var emulatorNodePath: String { didSet { userDefaults.set(emulatorNodePath, forKey: ADBuddySharedPreferences.emulatorNodePathKey) } }
+    var emulatorJavaHome: String { didSet { userDefaults.set(emulatorJavaHome, forKey: ADBuddySharedPreferences.emulatorJavaHomeKey) } }
     var emulatorHelperConfiguration: EmulatorHelperConfiguration {
         EmulatorHelperConfiguration(helperPath: emulatorHelperPath, nodePath: emulatorNodePath, javaHome: emulatorJavaHome)
     }
@@ -179,9 +180,9 @@ final class AppPreferences {
         screenRecordingShowsTaps = userDefaults.object(forKey: Key.screenRecordingShowsTaps) as? Bool
             ?? ScreenRecordingOptions.default.showsTaps
         screenRecordingAddsFrame = userDefaults.object(forKey: Key.screenRecordingAddsFrame) as? Bool ?? false
-        emulatorHelperPath = userDefaults.string(forKey: "emulatorHelperPath") ?? ""
-        emulatorNodePath = userDefaults.string(forKey: "emulatorNodePath") ?? ""
-        emulatorJavaHome = userDefaults.string(forKey: "emulatorJavaHome") ?? ""
+        emulatorHelperPath = userDefaults.string(forKey: ADBuddySharedPreferences.emulatorHelperPathKey) ?? ""
+        emulatorNodePath = userDefaults.string(forKey: ADBuddySharedPreferences.emulatorNodePathKey) ?? ""
+        emulatorJavaHome = userDefaults.string(forKey: ADBuddySharedPreferences.emulatorJavaHomeKey) ?? ""
         isDeepLinkLauncherEnabled = userDefaults.object(forKey: Key.deepLinkLauncherEnabled) as? Bool ?? false
         logcatColors = Self.loadLogcatColors(from: userDefaults) ?? LogcatPriority.defaultColors
         logcatTablePreferences = Self.loadLogcatTablePreferences(from: userDefaults)
