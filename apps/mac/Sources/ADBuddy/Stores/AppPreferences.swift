@@ -16,12 +16,8 @@ final class AppPreferences {
         static let deepLinkLauncherEnabled = "deepLinkLauncherEnabled"
     }
 
-    var emulatorHelperPath: String { didSet { userDefaults.set(emulatorHelperPath, forKey: ADBuddySharedPreferences.emulatorHelperPathKey) } }
     var emulatorNodePath: String { didSet { userDefaults.set(emulatorNodePath, forKey: ADBuddySharedPreferences.emulatorNodePathKey) } }
     var emulatorJavaHome: String { didSet { userDefaults.set(emulatorJavaHome, forKey: ADBuddySharedPreferences.emulatorJavaHomeKey) } }
-    var emulatorHelperConfiguration: EmulatorHelperConfiguration {
-        EmulatorHelperConfiguration(helperPath: emulatorHelperPath, nodePath: emulatorNodePath, javaHome: emulatorJavaHome)
-    }
 
     // MARK: Capture settings, which `adbuddy` keeps
 
@@ -161,7 +157,6 @@ final class AppPreferences {
         revealMediaInFinder = userDefaults.object(forKey: Key.revealMediaInFinder) as? Bool ?? false
         showInMenuBar = userDefaults.object(forKey: Key.showInMenuBar) as? Bool ?? true
         showSuccessFeedbackBanners = userDefaults.object(forKey: Key.showSuccessFeedbackBanners) as? Bool ?? false
-        emulatorHelperPath = userDefaults.string(forKey: ADBuddySharedPreferences.emulatorHelperPathKey) ?? ""
         emulatorNodePath = userDefaults.string(forKey: ADBuddySharedPreferences.emulatorNodePathKey) ?? ""
         emulatorJavaHome = userDefaults.string(forKey: ADBuddySharedPreferences.emulatorJavaHomeKey) ?? ""
         isDeepLinkLauncherEnabled = userDefaults.object(forKey: Key.deepLinkLauncherEnabled) as? Bool ?? false

@@ -120,7 +120,7 @@ cat >"$INFO_PLIST" <<PLIST
 </plist>
 PLIST
 
-"$ROOT_DIR/scripts/prepare_emulator_backend.sh" "$APP_CONTENTS"
+"$ROOT_DIR/scripts/prepare_emulator_tweaks.sh" "$APP_CONTENTS"
 "$ROOT_DIR/scripts/prepare_recording_backend.sh" "$APP_CONTENTS"
 "$ROOT_DIR/scripts/prepare_command_line.sh" "$APP_CONTENTS"
 /usr/bin/codesign --force --options runtime --identifier "$BUNDLE_ID.media" --sign - "$APP_CONTENTS/Helpers/adbuddy-media"

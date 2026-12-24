@@ -132,7 +132,8 @@ current product contract; they are not an outstanding implementation plan.
   the owning device row, with Show Controls and Stop Android Auto actions.
 - Keep the device-type picker and session actions visible while setup content scrolls.
   Display SDK setup progress in the footer without changing the window size.
-- Check and explicitly install Google's SDK Desktop Head Unit package without accepting licenses.
+- Check for Google's SDK Desktop Head Unit package. Download it only after the person has accepted
+  the licenses of the Android SDK for it.
 - Select a usable Android device and run one DHU session with an allocated ADB tunnel.
 - Check that the selected device has the full Android Auto app and a listening head-unit
   server before launch. Explain stub updates and server setup in the creation window,
@@ -145,6 +146,7 @@ current product contract; they are not an outstanding implementation plan.
 - Prevent the DHU from requesting system-wide keystroke access. Launch with
   per-process input protection and refuse to fall back to an unprotected launch.
 - Stop the owned session and remove its forward on DHU exit, Stop or app quit.
+- Ask before using a device that another task has leased.
 - Closing the creation window retains the session. USB accessory transport, console commands
   and custom vehicle configuration are deferred.
 
@@ -434,14 +436,7 @@ scope changes, without placeholder interfaces:
 Keep the source structure focused on implemented behavior rather than
 prebuilding abstractions for these possible extensions.
 
-## Emulator helper distribution
-
-Android Auto uses
-ADBuddy's pinned bundled helper with external Node.js 24+. Settings supports explicit helper-package/compiled-CLI
-and Node executable overrides for local development, and displays the checked
-helper version and paths. Invalid or incompatible overrides report actionable
-errors without fallback. Normal launches never discover a sibling checkout or
-global helper. Android SDK tools, system images and Java remain external.
+## Emulator appearance
 
 ### Opt-in macOS emulator appearance
 

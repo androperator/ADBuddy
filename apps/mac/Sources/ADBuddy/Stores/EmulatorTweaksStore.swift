@@ -21,7 +21,7 @@ final class EmulatorTweaksStore {
             guard case .found(let sdk) = AndroidSDKLocator().resolve() else {
                 throw EmulatorCreationError("Android SDK is unavailable. Check ANDROID_HOME or install the SDK in ~/Library/Android/sdk.")
             }
-            let (node, _) = try EmulatorHelperInvocation.resolveNode(nodePath: nodePath)
+            let node = try NodeLocator.node(at: nodePath)
             let service = EmulatorTweaksService(sdk: sdk, node: node)
             let legacyConfiguration = URL(fileURLWithPath: sdk.rootPath)
                 .appendingPathComponent("emulator/qemu/darwin-aarch64/.emulator-tweaks-launch.json")

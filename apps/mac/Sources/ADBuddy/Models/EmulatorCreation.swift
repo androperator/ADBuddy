@@ -60,6 +60,12 @@ extension EmulatorSystemImage {
     }
 }
 
+struct EmulatorCreationError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
 extension EmulatorCreationRequest {
     func validate(existingNames: Set<String>) throws {
         guard name.range(of: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$", options: .regularExpression) != nil else {

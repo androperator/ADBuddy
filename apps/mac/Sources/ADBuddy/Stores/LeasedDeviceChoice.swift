@@ -7,18 +7,19 @@ enum LeasedDeviceChoice {
     case cancel
 
     @MainActor
-    static func ask(about deviceName: String, reason: String, viewOnly: String, harm: String) -> Self {
+    static func ask(about deviceName: String, reason: String, viewOnly: String? = nil, harm: String) -> Self {
         let alert = NSAlert()
         alert.messageText = "“\(deviceName)” May Be in Use"
         alert.informativeText = "\(reason)\n\n\(harm)"
-        alert.addButton(withTitle: viewOnly)
-        alert.addButton(withTitle: "Continue Anyway")
-        alert.addButton(withTitle: "Cancel")
-        NSApp.activate(ignoringOtherApps: true)
-        return switch alert.runModal() {
-        case .alertFirstButtonReturn: .viewOnly
-        case .alertSecondButtonReturn: .continueAnyway
-        default: .cancel
+        // Return presses the first one, so it is one that disturbs nobody.
+        let buttons: [(String, Self)] = if let viewOnly {
+            [(viewOnly, .viewOnly), ("Continue Anyway", .continueAnyway), ("Cancel", .cancel)]
+        } else {
+            [("Cancel", .cancel), ("Continue Anyway", .continueAnyway)]
         }
+        for (title, _) in buttons { alert.addButton(withTitle: title) }
+        NSApp.activate(ignoringOtherApps: true)
+        let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        return buttons.indices.contains(index) ? buttons[index].1 : .cancel
     }
 }

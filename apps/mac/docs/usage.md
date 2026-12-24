@@ -103,10 +103,10 @@ emulator's menu.
 ## Android Auto
 
 Choose **Create Android Emulator** in the main toolbar, then select
-**Android Auto** as the device type. Install the Android Auto emulator if
-prompted, choose a connected phone, and click
-**Start Android Auto**. Node.js 24+, SDK-compatible Java and accepted SDK
-licenses are required for installation. The DHU package stays in your SDK.
+**Android Auto** as the device type. If the Desktop Head Unit is not installed, choose
+**Install…** and accept the licenses of the Android SDK. That needs the SDK's command-line tools and Java.
+The package stays in your SDK. Then choose a connected phone, and click
+**Start Android Auto**. If another task has leased the phone, ADBuddy asks first.
 
 On the phone, update Android Auto, enable Android Auto developer mode, select
 **Start head unit server**, enable **Add new cars to Android Auto**, and unlock
@@ -146,9 +146,7 @@ MCP use the stock SDK.
 
 The patch supports Apple Silicon builds when the executable structure and
 embedded icons match. Applying the patch requires Node.js 22+. The native
-launcher can then start the customized emulator without Node.js. The shared
-Node executable setting is also used by Android Auto, which
-requires Node.js 24+.
+launcher can then start the customized emulator without Node.js.
 
 If an older ADBuddy release modified the shared SDK, **Restore Original** uses
 its verified backup when available. If the backup is missing, reinstall Android
@@ -166,5 +164,4 @@ media destination and saved recording defaults. See [MCP setup](mcp.md).
 - [Logcat controls and behavior](logcat.md)
 - [Supported workflows and scope](product-scope.md)
 - [Recording backend and limitations](recording-backend.md)
-- [Emulator helper provenance](../vendor/emulator/README.md)
 - [Emulator appearance tweaks attribution](../vendor/emulator-tweaks/README.md)

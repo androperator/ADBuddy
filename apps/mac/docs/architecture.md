@@ -447,21 +447,13 @@ AVD. It refuses a name that is taken. If it fails, the image stays, and trying a
 A Java home folder from Settings is passed on as `JAVA_HOME`. Without one the command looks for
 `JAVA_HOME` and Android Studio's Java by itself.
 
-## Android Auto's helper
-
-`DesktopHeadUnitService` runs the bundled JavaScript helper's commands for Android Auto with
-Node.js 24 or newer. `EmulatorHelperInvocation` takes the paths in
-Settings first and otherwise `Contents/Resources/Emulator/package/dist/cli.js`. It never looks for
-helpers on PATH or in neighboring checkouts, and a path that does not work fails without a fallback.
-See [bundle provenance](../vendor/emulator/README.md).
-
 ## Emulator tweaks integration
 
 `EmulatorTweaksSettingsSection` owns presentation and signing acknowledgment;
 `EmulatorTweaksStore` serializes operations and reports state; `EmulatorTweaksService`
 resolves the pinned archive, verifies SHA-256, extracts a temporary command installation,
-and executes Node with a literal argument array through ProcessRunner. Shared Node
-resolution is independent of custom creation-helper overrides. CLI status JSON is
+and executes Node with a literal argument array through ProcessRunner. `NodeLocator` finds Node,
+which nothing else in the app needs. CLI status JSON is
 decoded to a typed model. The CLI owns SDK validation, locking, backups and patching.
 
 The npm archive is bundled intact to preserve native asset hashes and signatures
@@ -470,44 +462,28 @@ copies the installed naming runtime into its own durable backup generation.
 
 ## Android Auto Desktop Head Unit
 
-`DesktopHeadUnitStore` owns app-scoped setup and one cancellable DHU session.
-`AndroidAutoConfigurationView` presents installation, phone selection, setup
-guidance and Start/Stop actions inside `EmulatorCreationView`, selected through
-its device-type picker. The creation window receives the shared session store. The store uses `DesktopHeadUnitService`, requiring
-the helper's `dhu` capability. Normal app quit awaits session cleanup.
+`DesktopHeadUnitStore` owns the one head unit session of the app. `AndroidAutoConfigurationView`
+shows it, inside `EmulatorCreationView` and in a window of its own that opens from a device's menu.
 
-The helper installs `extras;google;auto`, checks the SDK executable and starts
-DHU in its package directory so adjacent libraries resolve. It selects the ADB
-serial, allocates a free host port to device port 5277 and removes only that
-forward after exit or interruption. ProcessRunner cancels the CLI with SIGTERM;
-the CLI terminates its DHU child and awaits forwarding cleanup. A process
-session does not prove an Android Auto handshake.
+The store reaches the command through `AndroidAutoRunning`:
 
-Android Auto launches run through `DesktopHeadUnitInputProtection` using a
-per-process macOS policy inherited by the Node helper and DHU. It denies raw
-HID control and HID device clients, plus direct access to the user and system
-permission brokers. This prevents the installed DHU 2.0 SDL implementation
-from requesting Input Monitoring while opening its HID manager. The GUI app
-remains unsandboxed for SDK discovery; other helper commands are unaffected.
-If protection is unavailable or rejected, launch fails without an unrestricted
-retry. Google's SDK binary and signature are unchanged. Normal window input
-uses Cocoa rather than raw HID access. New direct microphone permission
-requests are also blocked; live voice input remains unverified.
+| Command | Use |
+| --- | --- |
+| `adbuddy head-unit status` | Whether the SDK has the head unit, and what the selected device has |
+| `adbuddy head-unit open` | Opens Android Auto's settings or its Google Play page on the device |
+| `adbuddy head-unit install` | Downloads the head unit. The view asks about the licenses first |
+| `adbuddy head-unit start` | Runs it until its window closes, or until the task is canceled |
 
+- It checks the device again right before it starts. A stub, a missing app or a server that
+  certainly does not run prevents that. An answer that the device does not give does not.
+- If somebody else has leased the device, the store asks before it starts the head unit or opens
+  something on the device. There is no view-only choice.
+- An answer about a device that is no longer selected is dropped. A message stays during automatic
+  checks, until the person checks again or chooses another device.
+- Both windows show the same selected device, which stays the session's while that runs. Closing a
+  window does not end the session.
+- Quitting cancels the session and waits for it, so that the command can close the port to the
+  device. A running session does not prove that Android Auto has connected.
 
-`AndroidAutoDeviceSetupService` checks the selected device's Android Auto package
-version and its listening TCP socket on port 5277 using resolved ADB. Stub or
-missing packages require a Google Play update; a confirmed stopped server blocks
-Start. Restricted socket inspection is reported as unknown rather than stopped.
-The store repeats the check before launch, and ignores stale device-check results
-after selection changes. Device setup actions open the official Play listing or
-Android Auto settings through explicit ADB argument arrays. A process closing
-does not prove a successful projection session; the UI describes closure or
-disconnection and gives recovery guidance.
-
-
-`AndroidAutoWindowController` hosts the existing readiness view for connected-device
-actions. `DesktopHeadUnitStore.selectedSerial` is shared with Create Emulator so
-two open controls cannot display another device's readiness. Selection stays on
-the session owner while active. The controls window has no process ownership;
-closing it retains the session, and reopening it preserves diagnostics.
+The command keeps the head unit from watching the keyboard and the mouse. See
+[`head-unit`](../../../docs/cli.md#head-unit).

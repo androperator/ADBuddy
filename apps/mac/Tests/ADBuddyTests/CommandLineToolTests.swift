@@ -568,6 +568,60 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertEqual(listed.failure, .noCatalog)
     }
 
+    // MARK: Android Auto
+
+    func testAsksForTheHeadUnitAndTheAppOfADevice() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/head-unit-status.json""#)
+        let status = try await tool.headUnitStatus(device: "-S", sdk: sdk).get()
+        XCTAssertEqual(status, HeadUnitStatus(installed: true, androidAuto: .init(version: "14.2-release", serverRunning: true)))
+        XCTAssertEqual(try text("arguments"), "head-unit\nstatus\n--sdk=/my sdk\n--device=-S\n")
+
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; echo '{"protocolVersion":1,"ok":true,"data":{"installed":false,"executable":null,"androidAuto":null}}'"#)
+        let without = try await tool.headUnitStatus(device: nil, sdk: sdk).get()
+        XCTAssertEqual(without, HeadUnitStatus(installed: false))
+        XCTAssertEqual(try text("arguments"), "head-unit\nstatus\n--sdk=/my sdk\n")
+
+        try write("exit 3")
+        let failed = await tool.headUnitStatus(device: nil, sdk: sdk)
+        XCTAssertEqual(failed, .failure(.noHeadUnitStatus))
+    }
+
+    func testInstallsTheHeadUnitAndOpensAndroidAuto() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; echo "java=$JAVA_HOME" >"$folder/java"; echo '{"protocolVersion":1,"ok":true,"data":{}}'"#)
+        try await tool.installHeadUnitAcceptingLicenses(with: .init(sdk: sdk, javaHome: "/my java")).get()
+        XCTAssertEqual(try text("arguments"), "head-unit\ninstall\n--sdk=/my sdk\n--accept-licenses\n")
+        XCTAssertEqual(try text("java"), "java=/my java\n")
+        try await tool.open(.settings, onDevice: "-S", sdk: sdk, despiteLease: false).get()
+        XCTAssertEqual(try text("arguments"), "head-unit\nopen\nsettings\n--sdk=/my sdk\n--device=-S\n")
+        try await tool.open(.store, onDevice: "S", sdk: sdk, despiteLease: true).get()
+        XCTAssertEqual(try text("arguments"), "head-unit\nopen\nstore\n--sdk=/my sdk\n--device=S\n--ignore-lease\n")
+    }
+
+    @MainActor
+    func testRunsTheHeadUnitUntilItCloses() async throws {
+        for (despiteLease, option) in [(false, ""), (true, "--ignore-lease\n")] {
+            try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/head-unit.jsonl""#)
+            var starts = 0
+            let warning = try await tool.runHeadUnit(device: "-S", sdk: sdk, despiteLease: despiteLease) { starts += 1 }.get()
+            XCTAssertNil(warning)
+            XCTAssertEqual(starts, 1)
+            XCTAssertEqual(try text("arguments"), "head-unit\nstart\n--sdk=/my sdk\n--device=-S\n\(option)")
+        }
+    }
+
+    @MainActor
+    func testSaysWhatTheHeadUnitLeftBehind() async throws {
+        try write(#"echo '{"protocolVersion":1,"ok":true,"data":{"ended":"closed","warning":{"code":"TUNNEL_LEFT","message":"Port 5000 is still open."}}}'"#)
+        let closed = await tool.runHeadUnit(device: "S", sdk: sdk, despiteLease: false) {}
+        XCTAssertEqual(closed, .success("Port 5000 is still open."))
+        try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"HEAD_UNIT_FAILED","message":"It failed.","details":{"output":"no display","warning":"Port 5000 is still open."}}}'; exit 1"#)
+        let failed = await tool.runHeadUnit(device: "S", sdk: sdk, despiteLease: false) {}
+        XCTAssertEqual(failed, .failure(.init(code: "HEAD_UNIT_FAILED", message: "It failed.\n\nPort 5000 is still open.\n\nno display")))
+        try write(#"head -n 1 "$contract/head-unit.jsonl"; exit 3"#)
+        let died = await tool.runHeadUnit(device: "S", sdk: sdk, despiteLease: false) {}
+        XCTAssertEqual(died, .failure(.headUnitStopped))
+    }
+
     // MARK: Capture settings
 
     func testReadsAndChangesTheCaptureSettings() async throws {

@@ -155,12 +155,14 @@ public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
     static let noVirtualDevices = Self(message: "ADBuddy could not read its emulator list.")
     static let noCatalog = Self(message: "ADBuddy could not read what the Android SDK offers.")
     static let emulatorCommandStopped = Self(message: "ADBuddy stopped unexpectedly while it changed the emulator.")
+    static let noHeadUnitStatus = Self(message: "ADBuddy could not check Android Auto.")
+    static let headUnitStopped = Self(message: "The Desktop Head Unit stopped unexpectedly.")
     static let noScreenshot = Self(message: "The screenshot stopped unexpectedly.")
 }
 
 /// The `adbuddy` command inside the app. See `docs/cli.md` in the repository for what it answers.
 public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording, DeviceMirroring, CaptureSettingsKeeping,
-    EmulatorControlling, EmulatorCreating {
+    EmulatorControlling, EmulatorCreating, AndroidAutoRunning {
     private let executablePath: String
     private let runner = ProcessRunner()
 
@@ -285,6 +287,44 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
             "emulator", "create", "--sdk=\(tools.sdk.rootPath)", "--image=\(request.imageID)",
             "--profile=\(request.profileID)", "--storage=\(request.storageGB)G", "--", request.name,
         ], java: tools.javaHome)
+    }
+
+    public func headUnitStatus(
+        device serial: String?, sdk: AndroidSDK
+    ) async -> Result<HeadUnitStatus, CommandLineToolError> {
+        let device = serial.map { ["--device=\($0)"] } ?? []
+        return await reply(to: ["head-unit", "status", "--sdk=\(sdk.rootPath)"] + device, orElse: .noHeadUnitStatus)
+            .flatMap { $0.headUnitStatus ?? .failure(.noHeadUnitStatus) }
+    }
+
+    public func installHeadUnitAcceptingLicenses(
+        with tools: EmulatorToolchain
+    ) async -> Result<Void, CommandLineToolError> {
+        await reply(
+            to: ["head-unit", "install", "--sdk=\(tools.sdk.rootPath)", "--accept-licenses"], java: tools.javaHome,
+            orElse: .headUnitStopped
+        ).flatMap(\.success)
+    }
+
+    public func open(
+        _ page: AndroidAutoPage, onDevice serial: String, sdk: AndroidSDK, despiteLease: Bool
+    ) async -> Result<Void, CommandLineToolError> {
+        await reply(
+            to: ["head-unit", "open", page.rawValue, "--sdk=\(sdk.rootPath)", "--device=\(serial)"]
+                + (despiteLease ? ["--ignore-lease"] : []),
+            orElse: .noHeadUnitStatus
+        ).flatMap(\.success)
+    }
+
+    public func runHeadUnit(
+        device serial: String, sdk: AndroidSDK, despiteLease: Bool, onStarted: @escaping @MainActor @Sendable () -> Void
+    ) async -> Result<String?, CommandLineToolError> {
+        guard !Task.isCancelled else { return .success(nil) }
+        let arguments = ["head-unit", "start", "--sdk=\(sdk.rootPath)", "--device=\(serial)"]
+            + (despiteLease ? ["--ignore-lease"] : [])
+        return await lastReply(to: arguments, orElse: .headUnitStopped) { reply in
+            if reply.windowProcess != nil { onStarted() }
+        }.flatMap { $0.headUnitWarning }
     }
 
     private func changeEmulator(_ arguments: [String], java: String = "") async -> Result<Void, CommandLineToolError> {
@@ -514,7 +554,7 @@ struct CommandLineReply: Sendable {
             // An alert has no room for more.
             let more = output.map { String($0.suffix(4_000)) }
                 ?? (owner?.label ?? owner?.worktree).flatMap(EmulatorLeaseHolder.singleLine).map { "In use by: \($0)" } ?? file ?? ""
-            let parts = [Self.plain(error.message), error.details?.showTaps ?? "", more]
+            let parts = [Self.plain(error.message), details?.showTaps ?? details?.warning ?? "", more]
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             let earlyEnd = error.code == "EMULATOR_START_FAILED" && details?.exited == true
                 ? CommandLineToolError.EarlyEnd(wasUp: details?.wasUp == true, needsClearing: details?.recover == true)
@@ -572,6 +612,18 @@ struct CommandLineReply: Sendable {
     var systemImages: Result<[EmulatorSystemImage], CommandLineToolError>? {
         if let failure { return .failure(failure) }
         return decoded(ImageList.self).map { .success($0.images) }
+    }
+
+    /// Nil if the line is not about the head unit.
+    var headUnitStatus: Result<HeadUnitStatus, CommandLineToolError>? {
+        if let failure { return .failure(failure) }
+        return decoded(HeadUnitStatus.self).map { .success($0) }
+    }
+
+    /// What a head unit that ended left behind.
+    var headUnitWarning: Result<String?, CommandLineToolError> {
+        if let failure { return .failure(failure) }
+        return .success(decoded(EndedHeadUnit.self)?.warning?.message)
     }
 
     /// Nil if the line is not about a screenshot.
@@ -673,6 +725,8 @@ struct CommandLineReply: Sendable {
                 let wasUp: Bool?
                 /// The setting may still be on.
                 let showTaps: String?
+                /// What a head unit left behind.
+                let warning: String?
                 let holder: Holder?
             }
             let code: String
@@ -701,6 +755,11 @@ struct CommandLineReply: Sendable {
     private struct ImageList: Decodable { let images: [EmulatorSystemImage] }
 
     private struct Window: Decodable { let pid: Int32 }
+
+    private struct EndedHeadUnit: Decodable {
+        struct Warning: Decodable { let message: String }
+        let warning: Warning?
+    }
 
     private struct SavedRecording: Decodable {
         struct Clip: Decodable {

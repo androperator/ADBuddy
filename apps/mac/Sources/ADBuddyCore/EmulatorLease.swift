@@ -7,16 +7,14 @@ public struct EmulatorLeaseHolder: Decodable, Equatable, Sendable {
     public let purpose: String?
     public let owner: String?
     public let expiresAt: Date?
-    public let isStale: Bool
 
-    public init(purpose: String?, owner: String?, expiresAt: Date?, isStale: Bool = false) {
+    public init(purpose: String?, owner: String?, expiresAt: Date?) {
         self.purpose = purpose.flatMap(Self.singleLine)
         self.owner = owner.flatMap(Self.singleLine)
         self.expiresAt = expiresAt
-        self.isStale = isStale
     }
 
-    private enum Key: String, CodingKey { case purpose, owner, expiresAt, staleReason }
+    private enum Key: String, CodingKey { case purpose, owner, expiresAt }
     private struct Owner: Decodable { let label: String? }
 
     public init(from decoder: Decoder) throws {
@@ -25,8 +23,7 @@ public struct EmulatorLeaseHolder: Decodable, Equatable, Sendable {
         self.init(
             purpose: try? values.decode(String.self, forKey: .purpose),
             owner: (try? values.decode(Owner.self, forKey: .owner))?.label,
-            expiresAt: expiry.flatMap(Self.date),
-            isStale: (try? values.decode(String.self, forKey: .staleReason)) != nil
+            expiresAt: expiry.flatMap(Self.date)
         )
     }
 
@@ -103,51 +100,5 @@ public struct EmulatorLease: Decodable, Equatable, Sendable {
     public func help(now: Date = Date()) -> String {
         guard state == .corrupt, !recoverable, !recordFiles.isEmpty else { return label(now: now) }
         return "\(label(now: now)):\n\(recordFiles.joined(separator: "\n"))"
-    }
-}
-
-/// What stopped the emulator helper from using a device, in words for people. The
-/// helper's own text and hints are written for commands.
-public enum EmulatorLeaseMessage {
-    public static func text(
-        code: String?, message: String = "", details: EmulatorHelperErrorDetails
-    ) -> String? {
-        let name = details.avd ?? (details.phone == nil ? "This emulator" : "This phone")
-        let holder = details.holder?.description() ?? "another task"
-        switch code {
-        case "LEASE_HELD":
-            if details.holder?.isStale == true {
-                return "\(name) was left leased by \(holder)."
-            }
-            return "\(name) is in use by \(holder). Wait for that task to finish, or stop it, then try again."
-        case "LEASE_CORRUPT_RECORD":
-            return "A lease record is damaged, so ADBuddy cannot tell whether \(details.avd ?? "this device") is in use.\(deletionAdvice(details))"
-        case "LEASE_RESERVED":
-            return "\(name) is blocked by a start or change that has not finished."
-        case "LEASE_CONFLICTING_RECORDS":
-            return "\(name) has more than one lease record, so ADBuddy cannot tell whether it is in use."
-        case "LEASE_MAINTENANCE":
-            return "Emulators are paused for maintenance on this Mac. Try again when it is over."
-        case "LEASE_LOCK_TIMEOUT":
-            return "Another program is changing emulators on this Mac. Try again in a moment."
-        case "LEASE_NOT_GONE":
-            return "ADBuddy could not confirm that \(details.avd ?? "the emulator") has stopped. Check its window, then try again."
-        case "LEASE_ENDPOINT_MISMATCH":
-            return "\(name) was started through another ADB server, so ADBuddy cannot check or change it."
-        case "ADB_QUERY_FAILED":
-            // Every emulator is identified before any is changed, so another one can be the cause.
-            return details.serial.map { "\($0) did not answer, so ADBuddy cannot tell which emulators are in use.\n\n\(message)" }
-        case "LEASE_HELPER_UNAVAILABLE":
-            return "The emulator helper could not run, so ADBuddy cannot tell whether another task is using this device. Reinstall ADBuddy, or clear the helper override in Settings → Emulators."
-        case "PHONE_ON_HOLD":
-            return "This phone is on hold for its owner."
-        default:
-            return nil
-        }
-    }
-
-    /// Names only the damaged file itself, never the folder that holds every task's lease.
-    private static func deletionAdvice(_ details: EmulatorHelperErrorDetails) -> String {
-        details.file.map { " If no task is using it, delete this file, then try again:\n\n\($0)" } ?? ""
     }
 }

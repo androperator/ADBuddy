@@ -1,14 +1,4 @@
 {
-  "emulator": {
-    "name": "@androperator/emulator",
-    "version": "0.4.1",
-    "archive": "vendor/emulator/androperator-emulator-0.4.1.tgz",
-    "sha256": "8f4346fd2265104fa40e561715a2ac497fdd70645a19e63204f18f6e02dd5cfa",
-    "integrity": "sha512-skwiJEB5keLxOAb+MKuldWcSRKM4uyTSNtOZGm3z5e3HgNJvzBLL0x1xsnY9om/xOeEZJuMOGFYtVU3kfPvuYA==",
-    "sourceRepository": "https://github.com/androperator/androperator-emulator",
-    "sourceCommit": "781056f60c892887a36a1ab55939ba6e2e9e88b1",
-    "url": "https://registry.npmjs.org/@androperator/emulator/-/emulator-0.4.1.tgz"
-  },
   "emulatorTweaks": {
     "name": "@androperator/emulator-macos-tweaks",
     "version": "1.0.4",

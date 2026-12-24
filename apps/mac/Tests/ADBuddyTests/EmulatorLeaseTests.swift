@@ -29,23 +29,4 @@ final class EmulatorLeaseTests: XCTestCase {
         XCTAssertEqual(holder.purpose?.count, 80)
         XCTAssertNil(holder.owner)
     }
-
-    func testPhoneAndCreationRefusalsNeverMentionClearing() {
-        let stale = EmulatorLeaseHolder(purpose: "tests", owner: nil, expiresAt: nil, isStale: true)
-        var phone = EmulatorHelperErrorDetails(holder: stale)
-        phone.phone = "serial"
-        XCTAssertEqual(EmulatorLeaseMessage.text(code: "LEASE_HELD", details: phone), "This phone was left leased by “tests”.")
-        for code in ["LEASE_HELD", "LEASE_RESERVED", "LEASE_CONFLICTING_RECORDS", "LEASE_NOT_GONE"] {
-            let text = EmulatorLeaseMessage.text(code: code, details: .init(avd: "New", holder: stale))
-            XCTAssertEqual(text?.contains("Clear"), false, code)
-        }
-    }
-
-    func testAFailedQueryNamesTheEmulatorAndKeepsTheCause() {
-        var details = EmulatorHelperErrorDetails()
-        XCTAssertNil(EmulatorLeaseMessage.text(code: "ADB_QUERY_FAILED", message: "adb: cannot bind", details: details))
-        details.serial = "emulator-5556"
-        let text = EmulatorLeaseMessage.text(code: "ADB_QUERY_FAILED", message: "console timed out", details: details)
-        XCTAssertEqual(text, "emulator-5556 did not answer, so ADBuddy cannot tell which emulators are in use.\n\nconsole timed out")
-    }
 }
