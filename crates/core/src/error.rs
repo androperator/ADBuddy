@@ -23,6 +23,16 @@ pub enum Code {
     DeviceNotReady,
     UnsupportedDevice,
     AvdHomeUnreadable,
+    /// It is no APK that can be read.
+    ApkInvalid,
+    /// Only inside the answer of an installation that worked.
+    ApkNotLaunchable,
+    InstallFailed,
+    NoForegroundApp,
+    /// `details.step` did not work, and those in `details.done` did.
+    AppActionFailed,
+    /// Android opened nothing.
+    OpenFailed,
     CaptureFailed,
     InvalidImage,
     OutputExists,

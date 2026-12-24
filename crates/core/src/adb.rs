@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
+use crate::devices::Device;
 use crate::host::{Host, is_blank};
 use crate::process::{self, Cancel, Ending, Limits, Output};
 use crate::sdk;
@@ -113,13 +114,17 @@ impl Adb {
         stdout_limit: usize,
         session: Session,
     ) -> Result<Output> {
+        self.run_command(&mut self.command(args), stdout_limit, session)
+    }
+
+    pub(crate) fn command<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
         let mut command = Command::new(&self.path);
         // Targets are always named in the arguments.
         command.args(args).env_remove("ANDROID_SERIAL");
-        self.run_command(&mut command, stdout_limit, session)
+        command
     }
 
-    fn run_command(
+    pub(crate) fn run_command(
         &self,
         command: &mut Command,
         stdout_limit: usize,
@@ -161,6 +166,30 @@ pub fn target<'a>(transport_id: Option<&'a str>, serial: &'a str) -> [&'a str; 2
         Some(id) => ["-t", id],
         None => ["-s", serial],
     }
+}
+
+/// The text as one word for a device's shell, whatever is in it. adb hands that shell one
+/// line, however many arguments it was given itself.
+pub(crate) fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// An error if adb said that it has lost the device.
+pub(crate) fn gone(output: &Output, device: &Device) -> Option<Error> {
+    let said = String::from_utf8_lossy(&output.stderr);
+    // Newer versions begin with `adb: `.
+    let said = said.trim_start();
+    let said = ["error: ", "adb: "]
+        .iter()
+        .find_map(|start| said.strip_prefix(start))?;
+    let is_gone = ["no device with transport id", "device '", "device offline"]
+        .iter()
+        .any(|start| said.starts_with(start));
+    let failed = matches!(output.ending, Ending::Exited(status) if status != 0);
+    (failed && is_gone).then(|| {
+        let message = format!("{} is not connected any more.", device.serial);
+        Error::new(Code::DeviceNotReady, message).with("serial", device.serial.as_str())
+    })
 }
 
 /// As [`failure`], with what adb said about it.

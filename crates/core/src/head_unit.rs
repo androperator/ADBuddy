@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::adb::{self, Adb, Choice, Session};
+use crate::apps;
 use crate::catalog::{self, Tools};
 use crate::devices::Device;
 use crate::host::Host;
@@ -424,36 +425,28 @@ fn listens(sockets: &str) -> Option<bool> {
 }
 
 pub fn open(adb: &Adb, device: &Device, page: Page, session: Session) -> Result<()> {
-    let [how, whom] = adb::target(device.transport_id.as_deref(), &device.serial);
-    let store = format!("market://details?id={APP}");
-    let start = [how, whom, "shell", "am", "start", "-a"];
-    let what: &[&str] = match page {
-        Page::Settings => &["com.android.settings.action.SETTINGS", "-p", APP],
-        Page::Store => &[
-            "android.intent.action.VIEW",
-            "-d",
-            &store,
-            "-p",
-            "com.android.vending",
-        ],
+    let (intent, message) = match page {
+        Page::Settings => (
+            format!("-a com.android.settings.action.SETTINGS -p {APP}"),
+            "The phone could not open Android Auto's settings.",
+        ),
+        Page::Store => (
+            format!(
+                "-a android.intent.action.VIEW -d {} -p com.android.vending",
+                adb::quoted(&format!("market://details?id={APP}"))
+            ),
+            "The phone could not open Android Auto in Google Play.",
+        ),
     };
-    let output = adb.run(&[&start, what].concat(), 64 * 1024, session)?;
-    if matches!(output.ending, Ending::Canceled | Ending::TimedOut) {
-        return Err(adb::failure(output.ending, Code::AdbFailed));
-    }
-    // Older phones end with 0 even if there is nothing to open.
-    let said = catalog::text(&output);
-    if output.succeeded() && !["Error:", "Exception"].iter().any(|it| said.contains(it)) {
-        return Ok(());
-    }
-    let message = match page {
-        Page::Settings => "The phone could not open Android Auto's settings.",
-        Page::Store => "The phone could not open Android Auto in Google Play.",
-    };
-    let said: String = said.trim().chars().take(OUTPUT_KEPT).collect();
-    Err(Error::new(Code::HeadUnitFailed, message)
-        .with("step", "open")
-        .with("output", said))
+    apps::start_activity(adb, device, &intent, session).map_err(|error| match error.code {
+        Code::OpenFailed => Error {
+            code: Code::HeadUnitFailed,
+            message: message.into(),
+            ..error
+        }
+        .with("step", "open"),
+        _ => error,
+    })
 }
 
 #[cfg(test)]

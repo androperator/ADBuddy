@@ -3,6 +3,7 @@
 //! This library does not print, parse arguments or install signal handlers.
 
 pub mod adb;
+pub mod apps;
 pub mod avd_files;
 pub mod avds;
 pub mod catalog;
@@ -12,6 +13,7 @@ pub mod error;
 #[cfg(target_os = "macos")]
 pub mod head_unit;
 pub mod host;
+pub mod install;
 pub mod media;
 pub mod mirror;
 pub mod process;

@@ -138,6 +138,37 @@ pub fn for_error(error: &Error) -> Option<String> {
     Some(hint.map_or(left.clone(), |hint| format!("{hint} {left}")))
 }
 
+/// For the reasons that have one clear meaning. None of these names a command that removes an
+/// app: its data would be gone.
+fn for_refused(reason: Option<&Value>) -> String {
+    match reason.and_then(Value::as_str) {
+        Some("INSTALL_FAILED_VERSION_DOWNGRADE") => {
+            "The device has a newer version of this app. Install one that is at least as new."
+        }
+        Some("INSTALL_FAILED_INSUFFICIENT_STORAGE") => {
+            "The device has too little free space. Ask the user what can be removed."
+        }
+        Some("INSTALL_FAILED_NO_MATCHING_ABIS") => {
+            "The APK has no code for this device's processor. Build it for that, or use another \
+             device."
+        }
+        Some("INSTALL_FAILED_OLDER_SDK") => {
+            "The app needs a newer version of Android. Use another device."
+        }
+        Some("INSTALL_FAILED_UPDATE_INCOMPATIBLE") => {
+            "The app on the device was signed with another key. It would have to be removed first, \
+             which deletes its data, so ask the user."
+        }
+        Some("INSTALL_PARSE_FAILED_NO_CERTIFICATES") => "The APK is not signed. Sign it first.",
+        Some(_) => "details.adbOutput has all that the device said about it.",
+        None => {
+            "details.adbOutput has what adb said. Run adbuddy devices to see whether the device \
+             still answers, and try once more if it does."
+        }
+    }
+    .into()
+}
+
 fn boot_again(names: &Names) -> String {
     format!(
         "You still hold this lease. Run {} to boot it again. If restart is refused, or you are \
@@ -174,6 +205,25 @@ fn next_step(error: &Error) -> Option<String> {
         Code::EmulatorAlreadyRunning if on("deleted") => {
             "The files of this AVD are gone, but an emulator still runs it. Choose another name, or \
              ask the user to close that emulator."
+        }
+        Code::Timeout | Code::Canceled | Code::DeviceNotReady if is("outcome", "unknown") => {
+            "See what is on the device before you run this again: it may have been done. adbuddy \
+             devices shows whether the device answers."
+        }
+        Code::NoForegroundApp => {
+            "Open the app on the device, or name its package instead of --foreground. The screen \
+             must be on and unlocked."
+        }
+        Code::ApkInvalid => "Name a complete .apk file. App bundles and split APKs do not work.",
+        Code::ApkNotLaunchable => "It is installed. It has no screen that can be opened.",
+        Code::InstallFailed => return Some(for_refused(details.get("reason"))),
+        Code::AppActionFailed => {
+            "details.done names the steps that worked, and details.adbOutput has what the device \
+             said. Check that the package is installed and has the right name."
+        }
+        Code::OpenFailed => {
+            "details.adbOutput has the reason. Check that the device has an app for this, and that \
+             its screen is unlocked."
         }
         Code::Timeout if has("tool") => {
             "Try again. If the command has --timeout, it can wait longer. No AVD was changed. If \
@@ -1009,6 +1059,23 @@ mod tests {
                 AndroidSystemImageInstallFailed,
                 json!({ "license": true }),
             ),
+            ("unknown", Canceled, json!({ "outcome": "unknown" })),
+            ("", NoForegroundApp, json!({})),
+            ("", ApkInvalid, json!({ "file": "/a.apk" })),
+            ("", ApkNotLaunchable, json!({})),
+            ("", InstallFailed, json!({ "reason": null })),
+            (
+                "newer",
+                InstallFailed,
+                json!({ "reason": "INSTALL_FAILED_VERSION_DOWNGRADE" }),
+            ),
+            (
+                "another reason",
+                InstallFailed,
+                json!({ "reason": "INSTALL_FAILED_X" }),
+            ),
+            ("", AppActionFailed, json!({ "step": "start" })),
+            ("", OpenFailed, json!({})),
             ("", HeadUnitNotInstalled, json!({})),
             ("no SDK", HeadUnitNotInstalled, json!({ "hasSdk": false })),
             ("failed", HeadUnitNotInstalled, json!({ "license": false })),

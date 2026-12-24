@@ -1,4 +1,4 @@
-//! What the commands that keep a device busy do before they start.
+//! What the commands that use one device do before they start.
 
 use std::time::{Duration, Instant};
 
@@ -18,19 +18,33 @@ const PREPARING: Duration = Duration::from_secs(15);
 pub struct Prepared {
     pub adb: Adb,
     pub device: Device,
-    /// Requested by a signal, or when a pipe that is the input closes.
+    /// Requested by a signal, and for [`prepare`] when a pipe that is the input closes.
     pub cancel: &'static Cancel,
-    host: Host,
+    pub host: Host,
 }
 
-/// Finds adb and the device. `droidsim` says why DroidSim is refused.
+/// As [`find`], for what goes on until its input is closed.
 pub fn prepare(sdk: &SdkOptions, serial: Option<&str>, droidsim: &str) -> Result<Prepared> {
-    let host = Host::from_process();
-    let adb = Adb::locate(&choice(sdk), &host)?;
     let cancel = cancel_on_signal()?;
     if input::can_close() {
         input::cancel_when_closed(cancel, || {});
     }
+    find_with(cancel, sdk, serial, droidsim)
+}
+
+/// Finds adb and the device. `droidsim` says why DroidSim is refused.
+pub fn find(sdk: &SdkOptions, serial: Option<&str>, droidsim: &str) -> Result<Prepared> {
+    find_with(cancel_on_signal()?, sdk, serial, droidsim)
+}
+
+fn find_with(
+    cancel: &'static Cancel,
+    sdk: &SdkOptions,
+    serial: Option<&str>,
+    droidsim: &str,
+) -> Result<Prepared> {
+    let host = Host::from_process();
+    let adb = Adb::locate(&choice(sdk), &host)?;
     let session = Session {
         deadline: Instant::now() + PREPARING,
         cancel,
@@ -54,8 +68,12 @@ pub fn prepare(sdk: &SdkOptions, serial: Option<&str>, droidsim: &str) -> Result
 impl Prepared {
     /// For asking the device something.
     pub fn session(&self) -> Session<'_> {
+        self.session_of(PREPARING)
+    }
+
+    pub fn session_of(&self, limit: Duration) -> Session<'_> {
         Session {
-            deadline: Instant::now() + PREPARING,
+            deadline: Instant::now() + limit,
             cancel: self.cancel,
         }
     }

@@ -1,5 +1,6 @@
 //! Runs the real program against a stand-in for adb.
 
+mod apps;
 mod mcp;
 
 use std::fs::{self, File, OpenOptions};
@@ -369,6 +370,9 @@ fn describes_itself() {
             "screenshot",
             "mirror",
             "record",
+            "install",
+            "app",
+            "open-link",
             "emulator",
             "head-unit",
             "lease",
@@ -2238,7 +2242,7 @@ fn opens_what_gets_a_phone_ready() {
         [
             &format!("{start} com.android.settings.action.SETTINGS -p {app}"),
             &format!(
-                "{start} android.intent.action.VIEW -d market://details?id={app} -p com.android.vending"
+                "{start} android.intent.action.VIEW -d 'market://details?id={app}' -p com.android.vending"
             ),
         ]
     );
@@ -2246,7 +2250,7 @@ fn opens_what_gets_a_phone_ready() {
     let failing = car("", "*'am start'*) echo 'Error: Activity not started';;");
     let reply = Reply::from(failing.head_unit(&["open", "store"]).output().unwrap());
     let details = &reply.error("HEAD_UNIT_FAILED")["details"];
-    assert_eq!(details["output"], "Error: Activity not started");
+    assert_eq!(details["adbOutput"], "Error: Activity not started");
 }
 
 #[cfg(target_os = "macos")]

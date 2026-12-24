@@ -12,6 +12,9 @@ It is under development. Its commands can still change between development build
 | `adbuddy screenshot --output FILE` | Saves one screen as a PNG. With `--folder` it picks the name, and can add a frame and a label |
 | `adbuddy mirror` | Shows a device in a window, and controls it from there. Only in the Mac app's `adbuddy` |
 | `adbuddy record --folder FOLDER` | Records a screen as video, for up to three minutes. Only in the Mac app's `adbuddy` |
+| `adbuddy install` | Installs an APK |
+| `adbuddy app` | Starts, stops, clears and removes apps |
+| `adbuddy open-link` | Opens a link on a device |
 | `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. Other `emulator` commands stop, create and delete AVDs and download system images |
 | `adbuddy head-unit start` | Shows Android Auto in a window, as a car does. Only on macOS |
 | `adbuddy lease …` | Keeps a phone or emulator for you while you use it. Needs a Mac with Apple silicon |
@@ -21,8 +24,9 @@ It is under development. Its commands can still change between development build
 | `adbuddy version` | Shows which `adbuddy` this is |
 | `adbuddy capabilities` | Shows what this `adbuddy` can do |
 
-Only `emulator`, `head-unit`, `lease`, `mirror` and `record --show-taps` change anything on a
-device or an AVD, and what you do with the `adb` of `guard`. Run a command with `--help` for its options.
+Only `app`, `emulator`, `head-unit`, `install`, `lease`, `mirror`, `open-link` and
+`record --show-taps` change anything on a device or an AVD, and what you do with the `adb` of
+`guard`. Run a command with `--help` for its options.
 
 ## Installing
 
@@ -343,6 +347,69 @@ does, as for `mirror`.
 
 If two recordings of one device both use `--show-taps`, the dots disappear from the second
 when the first ends.
+
+## `install`
+
+```sh
+adbuddy install app.apk --device PHONE1 --open
+```
+
+Installs one APK. If the app is there already, it is updated and keeps its data. Nothing is ever
+removed or downgraded for it.
+
+```json
+{"protocolVersion":1,"ok":true,"data":{"device":{"kind":"physical","serial":"PHONE1"},"file":"/work/app.apk","open":{"activity":"com.example.MainActivity","opened":true,"package":"com.example"}}}
+```
+
+- `--open` opens the app afterwards. This needs `aapt2` from the Android SDK Build-Tools. If it
+  does not work, the app is installed all the same, so `ok` is `true`. `open` then has `opened`
+  `false`, a `code` and a `message`. Without `--open`, `open` is `null`.
+- `INSTALL_FAILED` has the device's reason in `details.reason`, such as
+  `INSTALL_FAILED_VERSION_DOWNGRADE`, if it gave one.
+- It gives up after 10 minutes, or `--timeout`.
+- App bundles and split APKs do not work.
+
+## `app`
+
+```sh
+adbuddy app current
+adbuddy app restart com.example.app
+adbuddy app clear --foreground --restart
+adbuddy app uninstall com.example.app
+```
+
+| Command | What it does |
+| --- | --- |
+| `current` | Says which app is in front |
+| `start` | Starts the app as its icon does |
+| `stop` | Stops the app at once. The device does not say whether the app is installed |
+| `restart` | Both |
+| `clear` | **Deletes all of the app's data on the device.** `--restart` starts it again |
+| `uninstall` | **Removes the app and its data** |
+
+Name the app's package, or use `--foreground` for the app in front. `uninstall` always needs the
+name, because another app can come to the front meanwhile. `data` has `device` and the `package`.
+
+If a step fails, `details.step` names it, and `details.done` lists the steps before it that worked.
+
+## `open-link`
+
+```sh
+adbuddy open-link 'https://example.com/?a=1&b=2'
+adbuddy open-link myapp://page --package com.example.app
+```
+
+Opens a link in the app that Android chooses, or in that of `--package`. Put the link in quotes. It
+reaches the device exactly as you wrote it. `data` has `device`, `uri` and `package`.
+
+### Devices and leases
+
+`install`, `app` and `open-link` choose the device as [`mirror`](#mirror) does, and all but
+`app current` need its lease if it is leased. DroidSim is not supported. Closing the input does not
+end them.
+
+If a command is interrupted, takes too long or loses the device after it began to change something,
+the error has `details.outcome` `unknown`: the device may have done it anyway.
 
 ## `emulator`
 
@@ -693,6 +760,12 @@ device.
 | `DEVICE_NOT_READY` | The device is connected but cannot be used, or disconnected |
 | `UNSUPPORTED_DEVICE` | The device cannot do this |
 | `AVD_HOME_UNREADABLE` | The AVD folder is there but cannot be read |
+| `APK_INVALID` | The file is not a readable `.apk`. `details.file` names it |
+| `APK_NOT_LAUNCHABLE` | Only in `open` of [`install`](#install): the app has nothing to open |
+| `INSTALL_FAILED` | The device refused the app. `details.reason` says why, or is `null` |
+| `NO_FOREGROUND_APP` | It cannot be told which app is in front |
+| `APP_ACTION_FAILED` | `details.step` did not work: `start`, `stop`, `clear` or `uninstall`. `details.done` lists those that did |
+| `OPEN_FAILED` | Android opened nothing. `details.adbOutput` has the reason |
 | `CAPTURE_FAILED` | The device could not capture its screen |
 | `INVALID_IMAGE` | What arrived is not one complete PNG |
 | `SETTINGS_UNREADABLE` | The settings file is damaged or cannot be read. `details.file` names it |

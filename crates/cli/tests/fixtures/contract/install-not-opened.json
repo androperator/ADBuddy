@@ -1,0 +1,1 @@
+{"protocolVersion":1,"ok":true,"data":{"device":{"kind":"physical","serial":"PHONE1"},"file":"/work/a.apk","open":{"adbOutput":"Error: Activity class does not exist.","code":"OPEN_FAILED","message":"Installed, but not opened. Android could not open com.example.","opened":false}}}
