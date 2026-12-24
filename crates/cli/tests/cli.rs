@@ -1337,12 +1337,13 @@ impl Watch {
     /// The last line, once everything has ended.
     #[track_caller]
     fn end(mut self) -> Reply {
-        // On a slow computer, something may still have been told before.
+        // On a slow computer, a change may still have been told before. An end is no failure.
         let last = loop {
             let line = self.next();
             if line.get("ok").is_some() {
                 break line;
             }
+            assert_eq!(line["event"], "devices", "{line}");
         };
         assert!(self.lines.recv_timeout(LONG).is_err(), "more followed");
         let exit = self.child.wait().unwrap().code();
