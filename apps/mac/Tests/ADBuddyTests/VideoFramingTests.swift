@@ -95,22 +95,31 @@ final class VideoFramingTests: XCTestCase {
     }
 
     /// Android sends a picture only when the screen changes.
-    func testMotionIsAsSmoothAsInTheClip() async throws {
+    func testPicturesAreShownWhenTheClipShowsThem() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let clip = folder.appendingPathComponent("clip.mp4")
         let motion = (0..<30).map { CMTime(value: 240 + $0, timescale: 60) }
-        try await TestVideo.write(to: clip, pictures: [.zero] + motion + [CMTime(value: 10, timescale: 1)])
+        let still = [0, 3, 10, 30].map { CMTime(value: $0, timescale: 1) }
+        for pictures in [[.zero] + motion + [CMTime(value: 10, timescale: 1)], still] {
+            // Android's recorder gives the last picture this long.
+            let end = try XCTUnwrap(pictures.last) + CMTime(value: 1, timescale: 10)
+            try? FileManager.default.removeItem(at: clip)
+            try await TestVideo.write(to: clip, pictures: pictures, end: end)
 
-        _ = try await run(clip, [:])
+            _ = try await run(clip, [:])
 
-        let framed = try await pictureTimes(of: folder.appendingPathComponent("framed.mp4"))
-        let expected = try await pictureTimes(of: clip)
-        XCTAssertEqual(expected.count, motion.count + 2)
-        XCTAssertEqual(framed.count, expected.count, "\(framed)")
-        for (time, wanted) in zip(framed, expected) {
-            XCTAssertEqual(time, wanted, accuracy: 0.002)
+            let copy = folder.appendingPathComponent("framed.mp4")
+            let framed = try await pictureTimes(of: copy)
+            let expected = try await pictureTimes(of: clip)
+            XCTAssertEqual(expected.count, pictures.count)
+            XCTAssertEqual(framed.count, expected.count, "\(framed)")
+            for (time, wanted) in zip(framed, expected) {
+                XCTAssertEqual(time, wanted, accuracy: 0.002)
+            }
+            let length = try await AVURLAsset(url: copy).load(.duration)
+            XCTAssertEqual(length.seconds, end.seconds, accuracy: 0.002)
         }
     }
 

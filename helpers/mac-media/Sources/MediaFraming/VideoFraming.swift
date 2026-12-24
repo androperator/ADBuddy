@@ -214,6 +214,7 @@ public struct VideoFramer: Sendable {
 
             return await export(
                 asset: asset,
+                duration: duration,
                 videoComposition: composition,
                 outputURL: outputURL,
                 usesSkin: usesSkin
@@ -471,6 +472,7 @@ public struct VideoFramer: Sendable {
 
     private func export(
         asset: AVAsset,
+        duration: CMTime,
         videoComposition: AVVideoComposition,
         outputURL: URL,
         usesSkin: Bool
@@ -488,6 +490,8 @@ public struct VideoFramer: Sendable {
         exportSession.outputURL = outputURL
         exportSession.outputFileType = .mp4
         exportSession.videoComposition = videoComposition
+        // Otherwise the last picture can stay for as long as an earlier one did.
+        exportSession.timeRange = CMTimeRange(start: .zero, duration: duration)
         exportSession.shouldOptimizeForNetworkUse = false
 
         let sessionBox = VideoExportSessionBox(exportSession)

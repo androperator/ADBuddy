@@ -5,7 +5,8 @@ import CoreGraphics
 enum TestVideo {
     static func write(
         to outputURL: URL,
-        pictures: [CMTime] = [.zero, CMTime(value: 1, timescale: 2)]
+        pictures: [CMTime] = [.zero, CMTime(value: 1, timescale: 2)],
+        end: CMTime? = nil
     ) async throws {
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
         let writerInput = AVAssetWriterInput(
@@ -45,6 +46,7 @@ enum TestVideo {
             }
         }
         writerInput.markAsFinished()
+        if let end { writer.endSession(atSourceTime: end) }
         await writer.finishWriting()
         guard writer.status == .completed else {
             throw writer.error ?? TestVideoWriterError.unableToFinish
