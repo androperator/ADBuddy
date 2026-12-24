@@ -2,6 +2,7 @@ import AVFoundation
 import CoreGraphics
 import CoreVideo
 import Foundation
+import MediaFraming
 import XCTest
 @testable import ADBuddy
 @testable import ADBuddyCore

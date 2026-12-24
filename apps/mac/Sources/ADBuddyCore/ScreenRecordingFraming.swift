@@ -2,6 +2,7 @@
 import CoreGraphics
 import CoreText
 import Foundation
+import MediaFraming
 @preconcurrency import QuartzCore
 
 public struct ScreenRecordingFramingOptions: Equatable, Sendable {
@@ -298,12 +299,11 @@ public struct AVFoundationScreenRecordingFramer: ScreenRecordingFraming, @unchec
     ) async -> RecordingFrameDescriptor? {
         if device.kind == .emulator,
            let sdkRootURL,
+           let avd = device.avd,
            let layout = await AndroidSDKSkinResolver(
-               adbPath: adbPath,
-               sdkRootURL: sdkRootURL,
-               processRunner: processRunner
+               skinsURL: sdkRootURL.appendingPathComponent("skins", isDirectory: true),
+               avdURL: URL(fileURLWithPath: avd.path, isDirectory: true)
            ).matchingLayout(
-               for: device,
                displayWidth: Int(videoSize.width.rounded()),
                displayHeight: Int(videoSize.height.rounded())
            ),
