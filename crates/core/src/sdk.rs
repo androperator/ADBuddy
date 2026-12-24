@@ -8,27 +8,9 @@ use crate::{Code, Error, Result};
 
 /// The `emulator` that starts AVDs, of the SDK the caller chose or else the first found.
 pub fn emulator(choice: &Choice, host: &Host) -> Result<PathBuf> {
-    const EMULATOR: &str = "emulator/emulator";
-    if choice
-        .sdk
-        .as_ref()
-        .is_some_and(|sdk| is_blank(sdk.as_os_str()))
-    {
-        return Err(Error::new(Code::AdbInvalid, "--sdk is blank."));
-    }
-    let candidates = match &choice.sdk {
-        Some(sdk) => vec![(sdk.join(EMULATOR), Source::SdkOption)],
-        None => {
-            let sdk = choice.adb.as_deref().and_then(|adb| adb.parent()?.parent());
-            let beside_adb = sdk.map(|sdk| (sdk.join(EMULATOR), Source::AdbOption));
-            beside_adb
-                .into_iter()
-                .chain(candidates(EMULATOR, host))
-                .collect()
-        }
-    };
-    let found = candidates.iter().find(|(path, _)| is_program(path));
-    found.map(|(path, _)| absolute(path)).ok_or_else(|| {
+    refuse_blank(choice)?;
+    let places = |sdk: &Path| vec![sdk.join("emulator/emulator")];
+    find("emulator", choice, host, &places).map_err(|candidates| {
         Error::new(
             Code::AndroidSdkToolMissing,
             "Could not find the Android emulator.",
@@ -37,28 +19,104 @@ pub fn emulator(choice: &Choice, host: &Host) -> Result<PathBuf> {
     })
 }
 
+/// A program of the SDK's command-line tools, such as `avdmanager`. It works on the SDK that
+/// it is in.
+pub fn command_line_tool(name: &str, choice: &Choice, host: &Host) -> Result<PathBuf> {
+    refuse_blank(choice)?;
+    let places = |sdk: &Path| {
+        let folders = tool_folders(&sdk.join("cmdline-tools"));
+        folders.iter().map(|it| it.join("bin").join(name)).collect()
+    };
+    find(name, choice, host, &places).map_err(|candidates| {
+        Error::new(
+            Code::AndroidSdkToolMissing,
+            format!("Could not find {name} of the Android SDK Command-line Tools."),
+        )
+        .with("tool", name)
+        .with("searched", searched(&candidates))
+    })
+}
+
+/// As from a variable with nothing in it. It would run what is in the current folder.
+pub(crate) fn refuse_blank(choice: &Choice) -> Result<()> {
+    match &choice.sdk {
+        Some(sdk) if is_blank(sdk.as_os_str()) => {
+            Err(Error::new(Code::AdbInvalid, "--sdk is blank."))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `latest` first, then from the highest version to the lowest.
+fn tool_folders(parent: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(parent).into_iter().flatten().flatten();
+    let mut versions: Vec<_> = entries
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let numbers = name.split(|c: char| !c.is_ascii_digit());
+            let numbers: Vec<u64> = numbers.filter_map(|part| part.parse().ok()).collect();
+            (name != "latest" && !numbers.is_empty()).then(|| (numbers, entry.path()))
+        })
+        .collect();
+    versions.sort();
+    let older = versions.into_iter().rev().map(|(_, path)| path);
+    std::iter::once(parent.join("latest"))
+        .chain(older)
+        .collect()
+}
+
+/// Returns where it looked if there is none.
+fn find(
+    program: &str,
+    choice: &Choice,
+    host: &Host,
+    places: &dyn Fn(&Path) -> Vec<PathBuf>,
+) -> std::result::Result<PathBuf, Vec<(PathBuf, Source)>> {
+    let in_sdk = |sdk: &Path, source| places(sdk).into_iter().map(move |path| (path, source));
+    let candidates: Vec<_> = match &choice.sdk {
+        Some(sdk) => in_sdk(sdk, Source::SdkOption).collect(),
+        None => {
+            let sdk = choice.adb.as_deref().and_then(|adb| adb.parent()?.parent());
+            let beside_adb = sdk.map(|sdk| in_sdk(sdk, Source::AdbOption));
+            beside_adb
+                .into_iter()
+                .flatten()
+                .chain(candidates(program, host, places))
+                .collect()
+        }
+    };
+    match candidates.iter().find(|(path, _)| is_program(path)) {
+        Some((path, _)) => Ok(absolute(path)),
+        None => Err(candidates),
+    }
+}
+
 /// Where a program may be, given where an SDK has it, in the order to try them.
-pub(crate) fn candidates(in_sdk: &str, host: &Host) -> Vec<(PathBuf, Source)> {
+pub(crate) fn candidates(
+    program: &str,
+    host: &Host,
+    places: &dyn Fn(&Path) -> Vec<PathBuf>,
+) -> Vec<(PathBuf, Source)> {
     let mut candidates = Vec::new();
+    let mut add = |paths: Vec<PathBuf>, source| {
+        candidates.extend(paths.into_iter().map(|path| (path, source)));
+    };
     for (name, source) in [
         ("ANDROID_HOME", Source::AndroidHome),
         ("ANDROID_SDK_ROOT", Source::AndroidSdkRoot),
     ] {
         if let Some(sdk) = host.var(name) {
-            candidates.push((Path::new(sdk).join(in_sdk), source));
+            add(places(Path::new(sdk)), source);
         }
     }
-    if let (Some(path), Some(program)) = (host.var("PATH"), Path::new(in_sdk).file_name()) {
-        candidates.extend(
-            std::env::split_paths(path)
-                // A relative entry would run whatever is in the current folder.
-                .filter(|folder| folder.is_absolute())
-                .map(|folder| (folder.join(program), Source::Path)),
-        );
+    if let Some(path) = host.var("PATH") {
+        // A relative entry would run whatever is in the current folder.
+        let folders = std::env::split_paths(path).filter(|folder| folder.is_absolute());
+        add(folders.map(|it| it.join(program)).collect(), Source::Path);
     }
     if let Some(home) = &host.home {
         for sdk in ["Library/Android/sdk", "Android/Sdk"] {
-            candidates.push((home.join(sdk).join(in_sdk), Source::StandardLocation));
+            add(places(&home.join(sdk)), Source::StandardLocation);
         }
     }
     candidates
@@ -129,5 +187,38 @@ mod tests {
         choice.sdk = Some(empty);
         let error = emulator(&choice, &host).unwrap_err();
         assert_eq!(error.details["searched"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn finds_the_newest_command_line_tools() {
+        let folder = tempfile::tempdir().unwrap();
+        let sdk = folder.path();
+        let add = |version: &str| {
+            let file = sdk
+                .join("cmdline-tools")
+                .join(version)
+                .join("bin/avdmanager");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            symlink("/bin/sh", &file).unwrap();
+            file
+        };
+        let host = Host::default();
+        let choice = Choice {
+            sdk: Some(sdk.into()),
+            ..Choice::default()
+        };
+        let find = || command_line_tool("avdmanager", &choice, &host);
+        let error = find().unwrap_err();
+        assert_eq!(error.code, Code::AndroidSdkToolMissing);
+        assert_eq!(error.details["tool"], "avdmanager");
+        for version in ["9.0", "16.0", "8.0", "latest", "17.0"] {
+            let added = add(version);
+            let expected = match version {
+                "8.0" => sdk.join("cmdline-tools/16.0/bin/avdmanager"),
+                "17.0" => sdk.join("cmdline-tools/latest/bin/avdmanager"),
+                _ => added,
+            };
+            assert_eq!(find().unwrap(), expected, "{version}");
+        }
     }
 }

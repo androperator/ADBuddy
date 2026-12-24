@@ -2,27 +2,82 @@
 
 use std::time::{Duration, Instant};
 
-use adbuddy_core::adb::{Adb, Session};
+use adbuddy_core::adb::{Adb, Choice, Session};
+use adbuddy_core::avd_files::NewAvd;
+use adbuddy_core::catalog::{self, Tools};
 use adbuddy_core::emulator::{self, Mode, Start, Which};
 use adbuddy_core::host::Host;
 use adbuddy_core::{Code, Error, Result, sdk};
 use serde_json::{Value, json};
 
-use crate::args::{Emulator, StartArgs, StartMode, StopArgs};
+use crate::args::{CreateArgs, Emulator, StartArgs, StartMode, StopArgs, ToolOptions};
 use crate::{cancel_on_signal, choice, lease};
 
 const BOOT_LIMIT: Duration = Duration::from_secs(180);
 const STOP_LIMIT: Duration = Duration::from_secs(60);
+/// For making or deleting an AVD.
+const CHANGE_LIMIT: Duration = Duration::from_secs(180);
+const LIST_LIMIT: Duration = Duration::from_secs(120);
+/// Images are more than a gigabyte.
+const INSTALL_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 pub fn run(command: &Emulator) -> Result<Value> {
-    if let Emulator::Start(args) = command {
-        check(args)?;
+    match command {
+        Emulator::Start(args) => check(args)?,
+        Emulator::Images { installed, tools } => {
+            return with_tools(tools, LIST_LIMIT, |tools, session| {
+                let images = catalog::images(tools, *installed, session)?;
+                Ok(json!({ "images": images }))
+            });
+        }
+        Emulator::InstallImage {
+            image,
+            accept_licenses,
+            tools,
+        } => {
+            return with_tools(tools, INSTALL_LIMIT, |tools, session| {
+                let installed = catalog::install(tools, image, *accept_licenses, session)?;
+                Ok(json!(installed))
+            });
+        }
+        Emulator::Profiles { tools } => {
+            return with_tools(tools, LIST_LIMIT, |tools, session| {
+                Ok(json!({ "profiles": catalog::profiles(tools, session)? }))
+            });
+        }
+        Emulator::Stop(_) | Emulator::Create(_) | Emulator::Delete { .. } => {}
     }
     #[cfg(target_os = "macos")]
     if lease::is_supported() {
         return beside_leases(command);
     }
     without_leases(command)
+}
+
+fn with_tools(
+    options: &ToolOptions,
+    limit: Duration,
+    work: impl FnOnce(&Tools, Session) -> Result<Value>,
+) -> Result<Value> {
+    let choice = Choice {
+        sdk: options.sdk.clone(),
+        ..Choice::default()
+    };
+    let session = Session {
+        deadline: Instant::now() + options.timeout.unwrap_or(limit),
+        cancel: cancel_on_signal()?,
+    };
+    let tools = Tools::locate(&choice, &Host::from_process());
+    work(&tools, session)
+}
+
+fn new_avd(args: &CreateArgs) -> NewAvd {
+    NewAvd {
+        name: args.name.clone(),
+        image: args.image.clone(),
+        profile: args.profile.clone(),
+        gigabytes: args.storage,
+    }
 }
 
 /// What the arguments cannot say about each other by themselves.
@@ -55,6 +110,9 @@ fn beside_leases(command: &Emulator) -> Result<Value> {
     let options = match command {
         Emulator::Start(args) => &args.sdk,
         Emulator::Stop(args) => &args.sdk,
+        Emulator::Create(args) => &args.sdk,
+        Emulator::Delete { sdk, .. } => sdk,
+        _ => unreachable!("the others need no leases"),
     };
     lease::with_engine(options, |engine| {
         Ok(match command {
@@ -70,6 +128,23 @@ fn beside_leases(command: &Emulator) -> Result<Value> {
                 })?)
             }
             Emulator::Stop(args) => json!(engine.stop_emulator(&which(args))?),
+            Emulator::Create(args) => {
+                let tools = Tools::locate(&choice(options), &Host::from_process());
+                let session = Session {
+                    deadline: Instant::now() + CHANGE_LIMIT,
+                    cancel: cancel_on_signal()?,
+                };
+                let name = engine.create_avd(&args.name, args.replace, |home, name| {
+                    let new = NewAvd {
+                        name: name.into(),
+                        ..new_avd(args)
+                    };
+                    adbuddy_core::avd_files::build(&tools, home, &new, session)
+                })?;
+                json!(emulator::created(&engine.world.avd_home(), &name)?)
+            }
+            Emulator::Delete { name, .. } => json!(engine.delete_avd(name)?),
+            _ => unreachable!("the others need no leases"),
         })
     })
 }
@@ -104,5 +179,19 @@ fn without_leases(command: &Emulator) -> Result<Value> {
             let stopped = emulator::stop(&adb, &host, &which(args), session(STOP_LIMIT))?;
             Ok(json!(stopped))
         }
+        Emulator::Create(args) => {
+            let choice = choice(&args.sdk);
+            let tools = Tools::locate(&choice, &host);
+            let adb = || Adb::locate(&choice, &host);
+            let (new, session) = (new_avd(args), session(CHANGE_LIMIT));
+            let avd = emulator::create(adb, &host, &tools, &new, args.replace, session)?;
+            Ok(json!(avd))
+        }
+        Emulator::Delete { name, sdk } => {
+            let adb = Adb::locate(&choice(sdk), &host)?;
+            let deleted = emulator::delete(&adb, &host, name, session(CHANGE_LIMIT))?;
+            Ok(json!(deleted))
+        }
+        _ => unreachable!("the others are done"),
     }
 }

@@ -1,0 +1,34 @@
+#!/bin/sh
+# Stands in for avdmanager in `cmdline-tools/latest/bin`, and works as told by files at the
+# root of the SDK.
+sdk=$(cd "$(dirname "$0")/../../.." && pwd)
+echo "$*" >>"$sdk/avdmanager-calls"
+printf 'Loading local repository... [==   ] 25%% Loading local repository...       '
+case "$1 $2" in
+"list device")
+    printf 'Available devices definitions:\nid: 0 or "pixel_9"\n    Name: Pixel 9\n    OEM : Google\n---------\n'
+    exit
+    ;;
+"create avd") ;;
+*) exit 9 ;;
+esac
+name=$4 image=$6 device=$8
+[ "$ANDROID_AVD_HOME" != "" ] || exit 9
+if [ "$device" != pixel_9 ]; then
+    printf 'Error: No device found matching --device %s.\nnull\n' "$device"
+    exit 1
+fi
+if [ ! -d "$sdk/$(echo "$image" | tr ';' '/')" ]; then
+    printf 'Error: Package path is not valid. Valid system image paths are:\nnull\n'
+    exit 1
+fi
+[ ! -e "$sdk/does-nothing" ] || exit 0
+folder=$ANDROID_AVD_HOME/$name.avd
+mkdir "$folder"
+printf 'disk.dataPartition.size=2G\nhw.device.name=%s\nimage.sysdir.1=%s/\n' \
+    "$device" "$(echo "$image" | tr ';' '/')" >"$folder/config.ini"
+if [ -e "$sdk/slow" ]; then
+    touch "$sdk/is-slow"
+    sleep 60
+fi
+printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-36\n' "$folder" >"$ANDROID_AVD_HOME/$name.ini"

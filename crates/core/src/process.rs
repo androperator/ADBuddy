@@ -91,9 +91,16 @@ pub struct Limits<'a> {
 
 /// Runs `command` in its own process group with no input.
 ///
+/// See [`run_with_input`].
+pub fn run(command: &mut Command, limits: Limits) -> io::Result<Output> {
+    run_with_input(command, Stdio::null(), limits)
+}
+
+/// Runs `command` in its own process group.
+///
 /// Whatever the ending, everything left in the group is killed. A program that moved to
 /// its own session, as the adb server does, keeps running.
-pub fn run(command: &mut Command, limits: Limits) -> io::Result<Output> {
+pub fn run_with_input(command: &mut Command, input: Stdio, limits: Limits) -> io::Result<Output> {
     let mut output = Output {
         ending: Ending::Canceled,
         stdout: Vec::new(),
@@ -106,7 +113,7 @@ pub fn run(command: &mut Command, limits: Limits) -> io::Result<Output> {
     let starting = spawn_lock();
     let child = command
         .process_group(0)
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;

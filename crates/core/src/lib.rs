@@ -3,7 +3,9 @@
 //! This library does not print, parse arguments or install signal handlers.
 
 pub mod adb;
+pub mod avd_files;
 pub mod avds;
+pub mod catalog;
 pub mod devices;
 pub mod emulator;
 pub mod error;

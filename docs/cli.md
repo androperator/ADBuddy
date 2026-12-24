@@ -10,7 +10,7 @@ It is under development. Its commands can still change between development build
 | `adbuddy devices` | Lists connected phones and emulators |
 | `adbuddy avds` | Lists configured Android Virtual Devices |
 | `adbuddy screenshot --output FILE` | Saves one screen as a PNG |
-| `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. `emulator stop NAME` stops it |
+| `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. Other `emulator` commands stop, create and delete AVDs and download system images |
 | `adbuddy version` | Shows which `adbuddy` this is |
 | `adbuddy capabilities` | Shows what this `adbuddy` can do |
 
@@ -175,8 +175,9 @@ adbuddy emulator start Pixel_9 --headless
 adbuddy emulator stop Pixel_9
 ```
 
-**Not offered yet on Macs with Apple silicon.** There it has to respect
-[leases](#lease), so it fails with `LEASES_NOT_READY` until those are offered.
+**Not offered yet on Macs with Apple silicon**, except for `images`, `profiles` and
+`install-image`. There it has to respect [leases](#lease), so it fails with
+`LEASES_NOT_READY` until those are offered.
 
 `emulator start` returns once Android is up. `data` has `avd`, `serial`, `started` (whether
 this command started it) and `log` (the emulator's output, if it did). The emulator goes on
@@ -195,12 +196,45 @@ after the command, and after the terminal is closed.
 
 - If Android is not up in time, or you cancel, the emulator goes on. `details` has its `avd`,
   its `log`, and its `serial` if it has one.
-- `emulator stop NAME`, or `--device SERIAL`, returns once the emulator is gone. `data` has
-  `avd`, `serial` and `stopped`. It stops only emulators that run one of this account's AVDs.
+- `emulator stop NAME`, or `--device SERIAL`, returns once adb no longer lists the
+  emulator. `data` has `avd`, `serial` and `stopped`. It stops only emulators that run one of
+  this account's AVDs.
 - Where there are leases, neither command touches an emulator that someone has leased, and
   neither works during maintenance. An emulator that you start without a lease is not
   reserved for you: use `lease acquire` for that.
 - Elsewhere nothing keeps two people from starting or stopping the same AVD.
+
+### Creating and deleting AVDs
+
+```sh
+adbuddy emulator images --installed
+adbuddy emulator profiles
+adbuddy emulator create Test_9 --image 'system-images;android-36;google_apis;arm64-v8a' --profile pixel_9
+adbuddy emulator delete Test_9
+```
+
+These use `avdmanager` and `sdkmanager` from the Android SDK Command-line Tools.
+
+| Command | What it does |
+| --- | --- |
+| `create NAME` | Makes an AVD. `--storage 12G` sets its internal storage, which is 10G otherwise. `data` is one entry as in [`avds`](#avds) |
+| `create NAME --replace` | Also deletes the AVD of this name if there is one. **This erases everything on it** |
+| `delete NAME` | **Erases the AVD and everything on it.** `data` has `avd` and `deleted` |
+| `images` | `data.images` lists system images: `id`, `apiLevel`, `tag`, `abi`, `description` and `installed`. `--installed` leaves out the others and needs no network |
+| `profiles` | `data.profiles` lists the device profiles |
+| `install-image ID` | Downloads a system image, which can be more than a gigabyte. `data` has `image` and `installed`, which is `false` if it was there already |
+
+- `install-image` downloads nothing unless you add `--accept-licenses`, because installing an
+  image accepts the Android SDK licenses. Add it only if whoever owns the SDK agrees to them.
+- `images`, `profiles` and `install-image` change no AVD, so they also work where `emulator`
+  is not offered yet.
+- `create` and `delete` leave alone an AVD that is running or, where there are leases, leased.
+  An AVD whose folder another AVD uses too is never deleted or replaced.
+- Where there are no leases, an emulator that began to start a moment ago may not count as
+  running yet.
+- An AVD appears complete or not at all. If `create` fails or you cancel it, everything is as
+  before. If it is killed, a hidden `.adbuddy-new-` folder can stay in the AVD folder, which a
+  later `create` erases after a day.
 
 ## `lease`
 
@@ -259,6 +293,7 @@ adbuddy lease release --lease 1a2b3c4d
 
 | Code | Meaning |
 | --- | --- |
+| `SYSTEM_IMAGE_NOT_INSTALLED` | The system image is not in the SDK. `emulator images` lists those there are |
 | `USAGE` | The command or an option is wrong |
 | `ADB_NOT_FOUND` | No `adb` in any of the places in `details.searched` |
 | `ADB_INVALID` | The `adb` or SDK you named cannot be used |
@@ -276,9 +311,15 @@ adbuddy lease release --lease 1a2b3c4d
 | `OUTPUT_EXISTS` | The output file is already there |
 | `OUTPUT_FAILED` | The image could not be saved |
 | `ADB_QUERY_FAILED` | This Mac or `adb` could not answer something that the lease depends on. Nothing was decided |
-| `ANDROID_SDK_TOOL_MISSING` | The SDK's emulator is in none of the places in `details.searched` |
+| `ANDROID_AVD_ALREADY_EXISTS` | There is an AVD of this name already |
+| `ANDROID_AVD_CREATE_FAILED` | The AVD could not be made. Nothing was changed, unless `details.notPutBack` lists files that could not be put back, or `details.made` says that the AVD was made but could not be read |
+| `ANDROID_CATALOG_QUERY_FAILED` | The SDK's tools could not list system images or profiles |
+| `ANDROID_SDK_TOOL_MISSING` | The SDK's emulator, or its tool in `details.tool`, is in none of the places in `details.searched` |
+| `ANDROID_SYSTEM_IMAGE_INSTALL_FAILED` | The image could not be downloaded. `details.license` is `true` if that is because `--accept-licenses` was not given |
+| `AVD_FOLDER_SHARED` | The AVD's folder is not its own, so it is not deleted. `details.sharedWith` names the other AVD, if there is one |
 | `EMULATOR_ALREADY_RUNNING` | The AVD runs, or is starting or stopping. `details.serial` names it if it is up |
 | `EMULATOR_BOOT_TIMEOUT` | Android was not up after `--boot-timeout`. For a lease, `details.leaseKept` says whether it is still there |
+| `EMULATOR_DELETE_FAILED` | The AVD's files could not be removed |
 | `EMULATOR_NOT_FOUND` | There is no AVD with this name, or its files are not all there |
 | `EMULATOR_NOT_RUNNING` | No emulator runs this AVD or has this serial |
 | `EMULATOR_SETUP_FAILED` | The emulator is up, but Developer Options could not be turned on |

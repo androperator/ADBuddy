@@ -116,6 +116,11 @@ impl<'a> Fleet<'a> {
         })
     }
 
+    /// The lock, for what may only be done while holding it.
+    pub(crate) fn section(&self) -> &Section<'a> {
+        &self.lock
+    }
+
     pub(crate) fn now(&self) -> Time {
         self.engine.world.now()
     }

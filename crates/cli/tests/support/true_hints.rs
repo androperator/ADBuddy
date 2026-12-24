@@ -367,6 +367,8 @@ fn code_of(name: &str) -> Code {
     use Code::*;
     let codes = [
         AdbQueryFailed,
+        AndroidAvdAlreadyExists,
+        AvdFolderShared,
         Canceled,
         EmulatorBootTimeout,
         EmulatorStartFailed,
@@ -425,6 +427,9 @@ fn operations() -> Vec<Value> {
         json!({ "name": "start", "avd": "P", "lease": LEASE }),
         json!({ "name": "stop", "avd": "P" }),
         json!({ "name": "start", "avd": "P", "lease": LEASE, "developerOptions": true }),
+        json!({ "name": "create", "avd": "P" }),
+        json!({ "name": "create", "avd": "P", "replace": true }),
+        json!({ "name": "delete", "avd": "P" }),
     ]
 }
 
@@ -627,6 +632,15 @@ fn interfere(world: &Simulation, store: &adbuddy_lease::store::Store, act: &Valu
     }
 }
 
+/// An emulator that adb does not list yet, or no longer.
+fn in_between(findings: &mut Findings) {
+    let device = found(devices(), "only the launcher");
+    let scenario = json!({ "records": {}, "world": world(&device, json!({})) });
+    for operation in operations() {
+        findings.check("in between", &|| Situation::new(&scenario), &operation);
+    }
+}
+
 fn ports(findings: &mut Findings) {
     let mut pinned = found(records(), "ready lease, adopted");
     pinned["pinned"] = true.into();
@@ -713,6 +727,7 @@ fn a_hint_is_true_and_helps() {
     type Part = Box<dyn Fn(&mut Findings) + Send>;
     let mut parts: Vec<Part> = vec![
         Box::new(others_meanwhile),
+        Box::new(in_between),
         Box::new(ports),
         Box::new(phones),
     ];

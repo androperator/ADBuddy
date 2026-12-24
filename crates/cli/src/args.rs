@@ -27,7 +27,7 @@ pub enum Command {
     Avds,
     /// Save one screen as a PNG
     Screenshot(ScreenshotArgs),
-    /// Start or stop an emulator
+    /// Start, stop, create and delete emulators
     #[command(subcommand)]
     Emulator(Emulator),
     /// Reserve phones and emulators, so that nobody else uses them meanwhile
@@ -86,6 +86,72 @@ pub enum Emulator {
     Start(StartArgs),
     /// Stop an emulator that nobody has leased
     Stop(StopArgs),
+    /// Create an AVD
+    Create(CreateArgs),
+    /// Delete an AVD that is not running, with everything on it
+    Delete {
+        /// The AVD's name
+        #[arg(value_name = "NAME", value_parser = parse_text)]
+        name: String,
+        #[command(flatten)]
+        sdk: SdkOptions,
+    },
+    /// List the system images for `create`
+    Images {
+        /// Leave out those that would have to be downloaded
+        #[arg(long)]
+        installed: bool,
+        #[command(flatten)]
+        tools: ToolOptions,
+    },
+    /// Download a system image
+    InstallImage {
+        /// The image's ID, as `images` lists it
+        #[arg(value_name = "ID", value_parser = parse_image)]
+        image: String,
+        /// Accept the licenses of the Android SDK
+        #[arg(long)]
+        accept_licenses: bool,
+        #[command(flatten)]
+        tools: ToolOptions,
+    },
+    /// List the device profiles for `create`
+    Profiles {
+        #[command(flatten)]
+        tools: ToolOptions,
+    },
+}
+
+#[derive(Args)]
+pub struct CreateArgs {
+    /// A name for the AVD: letters, numbers, dots, underscores and hyphens
+    #[arg(value_name = "NAME", value_parser = parse_avd_name)]
+    pub name: String,
+    /// The system image, as `images` lists it
+    #[arg(long, value_name = "ID", value_parser = parse_image)]
+    pub image: String,
+    /// The device profile, as `profiles` lists it
+    #[arg(long, value_name = "ID", value_parser = parse_profile)]
+    pub profile: String,
+    /// Internal storage, such as 12G
+    #[arg(long, value_name = "SIZE", default_value = "10G", value_parser = parse_size)]
+    pub storage: u32,
+    /// If there is an AVD of this name, delete it with everything on it
+    #[arg(long)]
+    pub replace: bool,
+    #[command(flatten)]
+    pub sdk: SdkOptions,
+}
+
+/// For commands that need only the SDK's own tools.
+#[derive(Args)]
+pub struct ToolOptions {
+    /// Use the programs in this Android SDK
+    #[arg(long, value_name = "FOLDER")]
+    pub sdk: Option<PathBuf>,
+    /// Give up after this long, such as 30s or 10m
+    #[arg(long, value_name = "TIME", value_parser = parse_time)]
+    pub timeout: Option<Duration>,
 }
 
 #[derive(Args)]
@@ -390,6 +456,45 @@ fn parse_text(text: &str) -> Result<String, String> {
         return Err("it is blank".into());
     }
     Ok(text.into())
+}
+
+fn parse_avd_name(text: &str) -> Result<String, String> {
+    if !adbuddy_core::avd_files::is_valid_name(text) {
+        return Err(
+            "use up to 80 letters, numbers, dots, underscores and hyphens, and begin \
+                    with a letter or number"
+                .into(),
+        );
+    }
+    Ok(text.into())
+}
+
+fn parse_image(text: &str) -> Result<String, String> {
+    if !adbuddy_core::catalog::is_image_id(text) {
+        return Err(
+            "expected an ID such as system-images;android-36;google_apis;arm64-v8a, in \
+                    quotes"
+                .into(),
+        );
+    }
+    Ok(text.into())
+}
+
+fn parse_profile(text: &str) -> Result<String, String> {
+    // `avdmanager` would take it for an option.
+    if text.starts_with('-') {
+        return Err("expected an ID such as pixel_9".into());
+    }
+    parse_text(text)
+}
+
+/// In gigabytes.
+fn parse_size(text: &str) -> Result<u32, String> {
+    let number = text.strip_suffix("GB").or(text.strip_suffix('G'));
+    let number = number.filter(|it| it.bytes().all(|byte| byte.is_ascii_digit()));
+    let size = number.and_then(|number| number.parse().ok());
+    size.filter(|size| (1..=1024).contains(size))
+        .ok_or_else(|| "expected a size from 1G to 1024G".into())
 }
 
 fn parse_lease(text: &str) -> Result<String, String> {

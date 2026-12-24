@@ -34,6 +34,7 @@ expect '"ok":true' version
 expect '"exists":false' avds
 expect '"code":"ADB_NOT_FOUND"' devices
 expect '"code":"USAGE"' nope
+expect '"code":"ANDROID_SDK_TOOL_MISSING"' emulator profiles
 if [[ "$(uname -sm)" == "Darwin arm64" ]]; then
   expect '"leases":{"available":false,"reason":"notBuilt"}' capabilities
   expect '"code":"LEASES_NOT_READY"' lease status

@@ -70,6 +70,15 @@ class Host {
         const result = await this.shell(serial, command);
         return { ok: true, ...result };
       },
+      heldSdk: async (program, args, identified) => {
+        const it = (pid) => ({ pid, startSec: 1, startUsec: pid });
+        identified(it(7000), it(7001), 7001);
+        const [operation, name] = args;
+        this.avdList = this.avdList.filter((avd) => avd.name !== name);
+        if (operation === "create") this.avdList.push({ name, path: `/avds/${name}.avd` });
+        this.events.push(args.join(" "));
+        return { ok: true, exitCode: 0, stdout: "", stderr: "", exitReported: true };
+      },
       launch: async ({ program, args }, progress) => this.launch(program, args, progress),
     });
   }
@@ -196,7 +205,14 @@ async function stop(engine, { serial }) {
   return { avd: avdName, serial, stopped };
 }
 
+async function change(engine, operation, name) {
+  await engine.sdkMutation(operation, name, "/sdk/avdmanager", [operation === "delete" ? "delete" : "create", name]);
+  return { done: true };
+}
+
 const operations = {
+  create: (engine, { avd, replace }) => change(engine, replace ? "replace" : "create", avd),
+  delete: (engine, { avd }) => change(engine, "delete", avd),
   start,
   stop,
   check: (engine, { lease }) => engine.check({ lease }),

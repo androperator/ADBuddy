@@ -3,14 +3,17 @@
 //! The engine reaches it only through [`World`], so that tests can put it in front of any
 //! situation: an emulator that hangs, a reused process ID, an adb server that is gone.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
+use adbuddy_core::avd_files::{Built, Trash};
 use adbuddy_core::process::Cancel;
 use adbuddy_core::wire;
 use serde::Serialize;
 
 use crate::Result;
 use crate::avds::Avd;
+use crate::change::Files;
 use crate::host;
 use crate::launch::{Journal, Outcome};
 use crate::records::{Launch, SdkOperation};
@@ -51,6 +54,11 @@ pub trait World {
     fn sha256(&self, path: &str) -> Answer<String>;
 
     fn avds(&self) -> Answer<Vec<Avd>>;
+    fn avd_home(&self) -> PathBuf;
+    fn avd_files(&self, name: &str) -> Answer<Files>;
+    /// Deletes the files of an AVD, and puts `built` there, if any. All of that happens or
+    /// none of it. The `Section` is the lock.
+    fn swap(&self, lock: &Section, name: &str, built: Option<&Built>) -> Result<Trash>;
     /// Whether an SDK command that has ended left the AVD's files whole.
     fn sdk_files_consistent(&self, operation: SdkOperation, name: &str, path: &str)
     -> Answer<bool>;
