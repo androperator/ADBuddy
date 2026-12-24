@@ -10,17 +10,18 @@ use std::io::{BufRead, BufReader};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use adbuddy_core::host::Host;
+use adbuddy_core::process::Cancel;
 use adbuddy_core::settings::{Settings, Store};
 use adbuddy_core::{Result, process};
 use serde_json::{Map, Value, json};
 
 use crate::args::SdkOptions;
-use crate::{cancel_on_signal, input};
+use crate::{cancel_on_signal, hints, input};
 use tools::Failure;
 
 /// The newest first.
@@ -37,11 +38,10 @@ const UNKNOWN_METHOD: i32 = -32601;
 /// Serves until the input closes or it is asked to end.
 pub fn run(sdk: &SdkOptions) -> Result<()> {
     let (events, incoming) = channel();
-    let server = Arc::new(Server::new(sdk, events.clone()));
-    let cancel = cancel_on_signal()?;
-    let signaled = events.clone();
+    let server = Arc::new(Server::new(sdk, cancel_on_signal()?));
+    let (signaled, ending) = (events.clone(), server.clone());
     std::thread::spawn(move || {
-        while !cancel.wait(Duration::from_secs(3600)) {}
+        while !ending.cancel.wait(Duration::from_secs(3600)) {}
         let _ = signaled.send(Event::End);
     });
     std::thread::spawn(move || {
@@ -51,6 +51,10 @@ pub fn run(sdk: &SdkOptions) -> Result<()> {
         let _ = events.send(Event::End);
     });
     while let Ok(Event::Line(line)) = incoming.recv() {
+        // It does not wait for the lines before it.
+        if server.cancel.is_requested() {
+            break;
+        }
         server.handle(&line);
     }
     server.end();
@@ -66,8 +70,10 @@ struct Server {
     options: Vec<String>,
     state: Mutex<State>,
     changed: Condvar,
-    printing: Mutex<()>,
-    events: Sender<Event>,
+    /// Whether nothing can be said anymore.
+    is_mute: Mutex<bool>,
+    /// Ends the server.
+    cancel: &'static Cancel,
 }
 
 #[derive(Default)]
@@ -75,6 +81,8 @@ struct State {
     calls: HashMap<String, Call>,
     recordings: HashMap<String, Recording>,
     last_recording: u32,
+    /// Commands that are being started, and cannot be asked to end yet.
+    starting: u32,
     is_ending: bool,
 }
 
@@ -94,7 +102,8 @@ struct Recording {
     has_started: bool,
     /// The clips are safe and the device is free, though frames may still be drawn.
     is_over: bool,
-    is_stopping: bool,
+    /// The call that waits for its end.
+    stopped_by: Option<String>,
     answer: Option<Answer>,
 }
 
@@ -116,7 +125,7 @@ impl From<Failure> for Stop {
 type Outcome = std::result::Result<Value, Stop>;
 
 impl Server {
-    fn new(sdk: &SdkOptions, events: Sender<Event>) -> Self {
+    fn new(sdk: &SdkOptions, cancel: &'static Cancel) -> Self {
         let named = [("--sdk", &sdk.sdk), ("--adb", &sdk.adb)];
         let options = named.into_iter().filter_map(|(name, path)| {
             let path = path.as_ref()?.to_string_lossy();
@@ -126,8 +135,8 @@ impl Server {
             options: options.collect(),
             state: Mutex::default(),
             changed: Condvar::new(),
-            printing: Mutex::new(()),
-            events,
+            is_mute: Mutex::new(false),
+            cancel,
         }
     }
 
@@ -200,12 +209,16 @@ impl Server {
 
     fn write(&self, message: &Value) {
         let line = format!("{message}\n");
-        let _turn = self.printing.lock().unwrap_or_else(|it| it.into_inner());
+        let mut is_mute = self.is_mute.lock().unwrap_or_else(|it| it.into_inner());
+        if *is_mute {
+            return;
+        }
         let deadline = Instant::now() + PRINT_LIMIT;
-        let output = std::io::stdout();
-        if process::write_all(output.as_fd(), line.as_bytes(), deadline, None).is_err() {
+        let (output, cancel) = (std::io::stdout(), Some(self.cancel));
+        if process::write_all(output.as_fd(), line.as_bytes(), deadline, cancel).is_err() {
             // After half a line nothing more makes sense.
-            let _ = self.events.send(Event::End);
+            *is_mute = true;
+            self.cancel.request();
         }
     }
 
@@ -254,8 +267,11 @@ impl Server {
 
     /// The client is gone. Emulators and unfinished frames go on without this program.
     fn end(&self) {
+        self.change(|state| state.is_ending = true);
+        let is_starting = |state: &mut State| state.starting > 0;
+        let state = self.changed.wait_while(self.state(), is_starting);
+        drop(state);
         self.change(|state| {
-            state.is_ending = true;
             // A second request would leave out the frames of a recording.
             state
                 .calls
@@ -362,17 +378,7 @@ impl Server {
             all.extend(self.options.iter().cloned());
         }
         all.extend(last.iter().map(|it| (*it).to_owned()));
-        let mut child = self.spawn(&all, Stdio::null())?;
-        self.change(|state| {
-            let is_ending = state.is_ending;
-            if let Some(call) = state.calls.get_mut(key) {
-                call.child = Some(child.id());
-                // It was canceled before there was anything to end.
-                if call.is_canceled || is_ending {
-                    ask_to_end(call);
-                }
-            }
-        });
+        let mut child = self.start(key, &all, None)?;
         let output = child.stdout.take();
         let last = output.and_then(|output| last_line(output, |_| {}));
         let was_canceled = self.change(|state| {
@@ -388,23 +394,41 @@ impl Server {
         Ok(answer_in(last)?)
     }
 
-    fn spawn(&self, arguments: &[String], input: Stdio) -> std::result::Result<Child, Failure> {
-        let failed = |error: std::io::Error| {
+    /// Starts the command that a call needs, unless nobody waits for it anymore.
+    fn start(
+        &self,
+        key: &str,
+        arguments: &[String],
+        recording: Option<&str>,
+    ) -> std::result::Result<Child, Stop> {
+        self.change(|state| {
+            let is_canceled = state.calls.get(key).is_none_or(|call| call.is_canceled);
+            if is_canceled || state.is_ending {
+                return Err(Stop::Canceled);
+            }
+            state.starting += 1;
+            Ok(())
+        })?;
+        let mut child = spawn(arguments, recording.is_some());
+        self.change(|state| {
+            state.starting -= 1;
+            let Ok(child) = &mut child else { return };
+            if let Some(recording) = recording.and_then(|id| state.recordings.get_mut(id)) {
+                recording.input = child.stdin.take();
+            }
+            if let Some(call) = state.calls.get_mut(key) {
+                call.child = Some(child.id());
+                call.records = recording.is_some();
+                // It was canceled meanwhile.
+                if call.is_canceled {
+                    ask_to_end(call);
+                }
+            }
+        });
+        child.map_err(|error| {
             let message = format!("adbuddy could not run itself: {error}");
-            Failure::new("COMMAND_FAILED", message)
-        };
-        let program = std::env::current_exe().map_err(failed)?;
-        // Another child would keep a recording's input open.
-        let _turn = process::spawn_lock();
-        Command::new(program)
-            .args(arguments)
-            // Ctrl-C ends this program, which then ends them in the right way.
-            .process_group(0)
-            .stdin(input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(failed)
+            Failure::new("COMMAND_FAILED", message).into()
+        })
     }
 
     fn start_recording(self: &Arc<Self>, key: &str, serial: &str, command: &[String]) -> Outcome {
@@ -427,33 +451,17 @@ impl Server {
                 input: None,
                 has_started: false,
                 is_over: false,
-                is_stopping: false,
+                stopped_by: None,
                 answer: None,
             };
             state.recordings.insert(id.clone(), recording);
             Ok(id)
         })?;
-        let forget = |failure: Failure| {
-            self.change(|state| state.recordings.remove(&id));
-            Stop::Failed(failure)
-        };
         let command = [command, &self.options[..]].concat();
-        let mut child = self.spawn(&command, Stdio::piped()).map_err(forget)?;
-        let input = child.stdin.take();
-        self.change(|state| {
-            if let Some(call) = state.calls.get_mut(key) {
-                call.child = Some(child.id());
-                call.records = true;
-                if call.is_canceled {
-                    ask_to_end(call);
-                }
-            }
-            if !state.is_ending
-                && let Some(recording) = state.recordings.get_mut(&id)
-            {
-                recording.input = input;
-            }
-        });
+        let child = self.start(key, &command, Some(&id));
+        let child = child.inspect_err(|_| {
+            self.change(|state| state.recordings.remove(&id));
+        })?;
         let (server, own_id, own_key) = (self.clone(), id.clone(), key.to_owned());
         std::thread::spawn(move || server.follow(&own_id, &own_key, child));
 
@@ -514,11 +522,13 @@ impl Server {
                 let message = format!("No active screen recording has ID {id}.");
                 return Err(Failure::new("RECORDING_NOT_FOUND", message));
             };
-            if recording.is_stopping {
+            let is_waiting =
+                |call: &String| state.calls.get(call).is_some_and(|it| !it.is_canceled);
+            if recording.stopped_by.as_ref().is_some_and(is_waiting) {
                 let message = format!("Screen recording {id} is already stopping.");
                 return Err(Failure::new("RECORDING_STOPPING", message));
             }
-            recording.is_stopping = true;
+            recording.stopped_by = Some(key.into());
             recording.input = None;
             Ok(())
         })?;
@@ -531,9 +541,6 @@ impl Server {
         let mut state = state.unwrap_or_else(|it| it.into_inner());
         if is_canceled(&state) {
             // It has stopped all the same, and can be asked for again.
-            if let Some(recording) = state.recordings.get_mut(id) {
-                recording.is_stopping = false;
-            }
             return Err(Stop::Canceled);
         }
         // It gets its answer, as this can only be asked for once.
@@ -543,6 +550,26 @@ impl Server {
         let data = answer.unwrap_or_else(|| answer_in(None))?;
         Ok(tools::recording(id, &data))
     }
+}
+
+/// Runs this program once more. Only a recording has an input.
+fn spawn(arguments: &[String], has_input: bool) -> std::io::Result<Child> {
+    let program = std::env::current_exe()?;
+    let input = if has_input {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    // Another child would keep a recording's input open.
+    let _turn = process::spawn_lock();
+    Command::new(program)
+        .args(arguments)
+        // Ctrl-C ends this program, which then ends them in the right way.
+        .process_group(0)
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
 }
 
 /// Its commands clean up by themselves. Only used with the state locked, so that its child
@@ -565,6 +592,7 @@ fn settings() -> std::result::Result<(Settings, String), Failure> {
     read().map_err(|error: adbuddy_core::Error| {
         Failure::of(&json!({
             "code": error.code, "message": error.message, "details": error.details,
+            "hint": hints::for_error(&error),
         }))
     })
 }

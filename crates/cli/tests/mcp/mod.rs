@@ -476,6 +476,82 @@ fn leaves_at_once_with_nothing_to_save() {
 }
 
 #[test]
+fn leaves_nothing_behind_that_was_just_started() {
+    let fixture = Fixture::new("exec sleep 30");
+    for delay in 0..300 {
+        let mut client = Client::new(&mut fixture.command(&["mcp"]));
+        client.call("list_devices", json!({}));
+        std::thread::sleep(Duration::from_micros(delay % 30 * 200));
+        drop(client.child.stdin.take());
+        assert_eq!(client.child.wait().unwrap().code(), Some(0));
+    }
+    let root = format!("{}/", fixture.root.display());
+    let is_left = || {
+        let mut search = Command::new("pgrep");
+        search
+            .args(["-f", &root])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let give_up = Instant::now() + Duration::from_secs(5);
+    while is_left() {
+        assert!(Instant::now() < give_up, "something still runs");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A server whose client has a full pipe, as it does not read.
+fn unread(fixture: &Fixture) -> Child {
+    let child = start(&mut fixture.in_app(&["mcp"]));
+    let mut input = child.stdin.as_ref().unwrap();
+    let arguments =
+        json!({ "name": "start_screen_recording", "arguments": { "serial": "PHONE1" } });
+    let call = json!({ "jsonrpc": "2.0", "id": 0, "method": "tools/call", "params": arguments });
+    writeln!(input, "{call}").unwrap();
+    fixture.wait_for("recording");
+    for id in 1..60 {
+        writeln!(
+            input,
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}"#
+        )
+        .unwrap();
+    }
+    child
+}
+
+#[test]
+fn a_client_that_does_not_read_cannot_keep_it() {
+    let film = "trap finish TERM; begin; wait_here";
+    let fixture = recorder(film);
+    fixture.set(&[]);
+    let mut child = unread(&fixture);
+    let begin = Instant::now();
+    signal(&child, libc::SIGTERM);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert!(begin.elapsed() < Duration::from_secs(8));
+    assert_eq!(fixture.recorded(), files(&[(".mp4", "footage 1")]));
+    fixture.has_ended();
+
+    // It gives up by itself, and never puts a second answer behind half of one.
+    let fixture = recorder(film);
+    fixture.set(&[]);
+    let output = unread(&fixture).stdout.take().unwrap();
+    std::thread::sleep(Duration::from_secs(12));
+    let mut lines: Vec<_> = BufReader::new(output)
+        .split(b'\n')
+        .map(Result::unwrap)
+        .collect();
+    lines.pop();
+    assert!(!lines.is_empty() && lines.len() < 59, "{}", lines.len());
+    for line in lines {
+        serde_json::from_slice::<Value>(&line).unwrap();
+    }
+    assert_eq!(fixture.recorded(), files(&[(".mp4", "footage 1")]));
+}
+
+#[test]
 fn a_canceled_call_ends_and_has_no_answer() {
     let fixture = Fixture::new(
         "[ -e \"$folder/works\" ] || { echo $$ >\"$folder/hung\"; exec sleep 60; }
@@ -543,7 +619,18 @@ fn a_canceled_stop_can_be_asked_for_again() {
     let mut client = fixture.serve();
     let started = client.does("start_screen_recording", json!({ "serial": "PHONE1" }));
     let recording = json!({ "recordingId": started["recordingId"] });
-    let id = client.call("stop_screen_recording", recording.clone());
+    // However soon it is asked for again. A refusal would be read as the answer below.
+    let mut id = client.call("stop_screen_recording", recording.clone());
+    for _ in 0..500 {
+        let cancel = json!({ "requestId": id });
+        let cancel =
+            json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": cancel });
+        id += 1;
+        let params = json!({ "name": "stop_screen_recording", "arguments": recording });
+        let call = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params });
+        client.write(&format!("{cancel}\n{call}"));
+    }
+    client.next = id;
     fixture.wait_for("drawing");
     client.fails(
         "stop_screen_recording",

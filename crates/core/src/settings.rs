@@ -6,6 +6,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::host::Host;
 use crate::{Code, Error, Result};
@@ -17,6 +18,9 @@ pub struct Settings {
     pub folder: Option<PathBuf>,
     pub screenshot: Screenshot,
     pub recording: Recording,
+    /// Settings of a newer version, which are kept.
+    #[serde(flatten)]
+    pub others: Map<String, Value>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +31,8 @@ pub struct Screenshot {
     pub half_size: bool,
     /// Also for framed recordings.
     pub label: bool,
+    #[serde(flatten)]
+    pub others: Map<String, Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +44,8 @@ pub struct Recording {
     pub scale: u32,
     pub show_taps: bool,
     pub frame: bool,
+    #[serde(flatten)]
+    pub others: Map<String, Value>,
 }
 
 impl Default for Recording {
@@ -47,6 +55,7 @@ impl Default for Recording {
             scale: 100,
             show_taps: false,
             frame: false,
+            others: Map::new(),
         }
     }
 }
@@ -193,8 +202,20 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&store.file).unwrap(), text);
         }
         // Another version may have more of them, or fewer.
-        std::fs::write(&store.file, r#"{"screenshot":{"frame":true},"new":1}"#).unwrap();
-        assert!(store.read().unwrap().unwrap().screenshot.frame);
+        let other = r#"{"screenshot":{"frame":true,"new":2},"recording":{"new":3},"new":1}"#;
+        std::fs::write(&store.file, other).unwrap();
+        let settings = store.change(|it| it.recording.scale = 50).unwrap();
+        assert!(settings.screenshot.frame);
+        let text = std::fs::read(&store.file).unwrap();
+        let saved: Value = serde_json::from_slice(&text).unwrap();
+        assert_eq!(
+            [
+                &saved["new"],
+                &saved["screenshot"]["new"],
+                &saved["recording"]["new"]
+            ],
+            [1, 2, 3]
+        );
     }
 
     #[test]

@@ -44,6 +44,7 @@ impl Failure {
             // It is all it takes to act on somebody else's lease.
             holder.remove("lease");
         }
+        details.remove("endedLease");
         Self {
             hint,
             message: text("message"),

@@ -460,7 +460,6 @@ fn the_list_of_avds_says_who_has_them() {
 #[test]
 fn agents_cannot_use_what_others_have() {
     let fixture = Fixture::new();
-    let phone = fixture.data("acquire --phone PHONE1 --purpose tests")["lease"].clone();
     let (file, record) = lease_pixel(&fixture, "2999-01-01T00:00:00.000Z");
     let mut command = fixture.command_of("mcp", "--sdk=/none");
     command.env("ADB_PATH", "/none");
@@ -482,12 +481,7 @@ fn agents_cannot_use_what_others_have() {
         let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
         writeln!(input, "{call}").unwrap();
         let answer = lines.next().unwrap().unwrap();
-        for id in [
-            "0123abcd",
-            phone.as_str().unwrap(),
-            "ignore-lease",
-            "adbuddy lease",
-        ] {
+        for id in ["0123abcd", "ignore-lease", "adbuddy lease"] {
             assert!(!answer.contains(id), "{answer}");
         }
         let answer: Value = serde_json::from_str(&answer).unwrap();
@@ -710,7 +704,7 @@ esac; done\n",
         folder.join("Helpers/adbuddy"),
     )
     .unwrap();
-    let run = |args: &[&str], variables: &[(&str, &str)]| {
+    let command = |args: &[&str]| {
         let like = fixture.command("status");
         let mut command = Command::new(folder.join("Helpers/adbuddy"));
         command.args(args).env_clear();
@@ -719,6 +713,10 @@ esac; done\n",
                 .filter_map(|(name, value)| Some((name, value?))),
         );
         command.env("ADB_PATH", folder.join("adb"));
+        command
+    };
+    let run = |args: &[&str], variables: &[(&str, &str)]| {
+        let mut command = command(args);
         command.stdin(Stdio::null());
         command.envs(variables.iter().copied());
         let output = command.output().unwrap();
@@ -786,6 +784,37 @@ esac; done\n",
     assert_eq!(record(&["--show-taps", "--ignore-lease"]), Value::Null);
     let unknown = record(&["--lease", "00000000"]);
     assert_eq!(unknown["code"], "LEASE_NOT_FOUND");
+
+    // The same for agents.
+    let ask = |arguments: Value| {
+        let mut child = command(&["mcp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let params = json!({ "name": "start_screen_recording", "arguments": arguments });
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+        writeln!(child.stdin.as_ref().unwrap(), "{call}").unwrap();
+        let mut answer = String::new();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        output.read_line(&mut answer).unwrap();
+        assert!(child.wait().unwrap().success());
+        let _ = std::fs::remove_file(folder.join("MacOS/scrcpy-arm64.log"));
+        answer
+    };
+    let refused = ask(json!({ "serial": "PHONE1", "showsTaps": true }));
+    assert!(refused.contains("\"LEASE_HELD\""), "{refused}");
+    assert!(
+        !refused.contains(lease) && !refused.contains("ignore"),
+        "{refused}"
+    );
+    for allowed in [
+        json!({ "serial": "PHONE1", "showsTaps": false }),
+        json!({ "serial": "PHONE1", "showsTaps": true, "lease": lease }),
+    ] {
+        let answer = ask(allowed);
+        assert!(answer.contains("\"isError\":false"), "{answer}");
+    }
     assert_eq!(records(), before);
 
     fixture.data("hold --phone PHONE1");
