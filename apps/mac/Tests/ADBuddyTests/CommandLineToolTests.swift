@@ -265,6 +265,8 @@ final class CommandLineToolTests: XCTestCase {
         for (script, expected) in [
             (failure("MIRROR_FAILED", #"{"recorderOutput":"ERROR: Demuxer error"}"#),
              CommandLineToolError(code: "MIRROR_FAILED", message: "No.\n\nERROR: Demuxer error")),
+            // The message names the file.
+            (failure("OUTPUT_FAILED", #"{"output":"/shots"}"#), .init(code: "OUTPUT_FAILED", message: "No.")),
             (failure("RECORDER_MISSING", "{}"),
              .init(code: "RECORDER_MISSING", message: "Part of ADBuddy is missing. Rebuild or reinstall ADBuddy.")),
             (#"head -n 1 "$contract/mirror.jsonl"; exit 3"#, .mirrorStopped),

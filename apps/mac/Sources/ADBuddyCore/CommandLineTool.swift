@@ -503,8 +503,10 @@ struct CommandLineReply: Sendable {
                 return .init(code: error.code, message: CommandLineToolError.missing.message)
             }
             let details = error.details
-            let output = details?.adbOutput ?? details?.recorderOutput ?? details?.emulatorOutput ?? details?.output
-                ?? details?.adbServer
+            // In these it is a file, which the message names.
+            let isFile = ["OUTPUT_EXISTS", "OUTPUT_FAILED"].contains(error.code)
+            let output = details?.adbOutput ?? details?.recorderOutput ?? details?.emulatorOutput
+                ?? (isFile ? nil : details?.output) ?? details?.adbServer
             // The person can only remove the file that is in the way.
             let file = ["LEASE_CORRUPT_RECORD", "LEASE_CONFLICTING_RECORDS"].contains(error.code)
                 ? details?.file ?? details?.files?.joined(separator: "\n") : nil
