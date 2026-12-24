@@ -48,9 +48,14 @@ pub fn install(args: &InstallArgs) -> Result<Value> {
 }
 
 fn not_opened(error: &Error) -> Value {
-    let message = format!("Installed, but not opened. {}", error.message);
     let said = error.details.get("adbOutput");
-    json!({ "opened": false, "code": error.code, "message": message, "adbOutput": said })
+    // Nobody knows if it was cut off.
+    let (opened, start) = match error.details.get("outcome") {
+        Some(_) => (None, "Installed."),
+        None => (Some(false), "Installed, but not opened."),
+    };
+    let message = format!("{start} {}", error.message);
+    json!({ "opened": opened, "code": error.code, "message": message, "adbOutput": said })
 }
 
 pub fn open_link(args: &OpenLinkArgs) -> Result<Value> {

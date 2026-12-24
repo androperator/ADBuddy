@@ -90,6 +90,8 @@ pub fn install(adb: &Adb, device: &Device, file: &Path, session: Session) -> Res
         let message = format!("{shown} has a name that is no text. Rename the file.");
         return Err(Error::new(Code::ApkInvalid, message).with("file", shown));
     };
+    // Newer versions of adb write the file's name before the reason, and it can hold any text.
+    let reason = |said: &str| reason(&said.replace(path, "")).map(str::to_owned);
     let result = apps::change(adb, device, &["install", "-r", path], session);
     let output = match result {
         Ok(output) => output,
@@ -97,14 +99,14 @@ pub fn install(adb: &Adb, device: &Device, file: &Path, session: Session) -> Res
             // The device's answer may have come just before the end.
             let said = error.details.get("adbOutput").and_then(|it| it.as_str());
             return Err(match said.and_then(reason) {
-                Some(reason) => refused(device, reason).with("adbOutput", said),
+                Some(reason) => refused(device, &reason).with("adbOutput", said),
                 None => error,
             });
         }
     };
     let said = catalog::text(&output);
     match reason(&said) {
-        Some(reason) => Err(apps::with_output(refused(device, reason), &output)),
+        Some(reason) => Err(apps::with_output(refused(device, &reason), &output)),
         None if output.succeeded() && said.lines().any(|line| line.trim() == "Success") => Ok(()),
         None => {
             let message = format!("{} did not say that the app was installed.", device.serial);

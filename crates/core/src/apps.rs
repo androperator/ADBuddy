@@ -147,13 +147,9 @@ fn take(adb: &Adb, device: &Device, package: &str, step: Step, session: Session)
             (command, Some("Events injected:"))
         }
     };
-    let answer = shell(adb, device, &command, session)?;
-    if answer.worked && proof.is_none_or(|it| answer.has_line(&[it])) {
-        return Ok(());
-    }
     let message = format!("{package} on {} {}.", device.serial, step.failure());
     let error = Error::new(Code::AppActionFailed, message);
-    Err(with_output(error, &answer.output))
+    shell(adb, device, &command, session)?.judge(proof, error)
 }
 
 /// Opens a link in `package`, or in the app that Android chooses.
@@ -179,32 +175,57 @@ pub(crate) fn start_activity(
     session: Session,
 ) -> Result<()> {
     let command = format!("am start {intent}");
-    let answer = shell(adb, device, &command, session)?;
-    // Android 13 and older end with 0 even if nothing was opened. What it starts comes first,
-    // with the whole link, so only the start of a line counts.
-    let complaints = [
-        "Error:",
-        "Error type",
-        "Exception",
-        "Security exception",
-        "java.lang.",
-    ];
-    if answer.worked && !answer.has_line(&complaints) {
-        return Ok(());
-    }
     let message = format!("Nothing was opened on {}.", device.serial);
     let error = Error::new(Code::OpenFailed, message);
-    Err(with_output(error, &answer.output))
+    shell(adb, device, &command, session)?.judge(None, error)
 }
 
 /// How a command ended that ran to its end.
 pub(crate) struct Answer {
-    /// Whether its status says so.
-    pub worked: bool,
-    pub output: Output,
+    status: i32,
+    output: Output,
 }
 
+/// How lines start that say that nothing was done. What `am start` opens comes first, with the
+/// whole link, so only the start of a line counts.
+const REFUSALS: [&str; 15] = [
+    "Error:",
+    "Error type",
+    "Exception",
+    "Security exception",
+    "java.lang.",
+    "Failed to set property",
+    "Failure [",
+    "** No activities found",
+    "** SYS_KEYS has no physical keys",
+    "No shell command implementation",
+    "cmd: Can't find service",
+    "/system/bin/sh: ",
+    "setprop: ",
+    "could not set property",
+    "Could not set property",
+];
+
 impl Answer {
+    /// Whether it is done, which the line `proof` says, if there is one. Android 13 and older end
+    /// with 0 even if nothing was opened. If it is neither done nor refused, the error says that
+    /// nobody knows. Other lines mean nothing: any program can print a warning first.
+    pub fn judge(&self, proof: Option<&str>, error: Error) -> Result<()> {
+        let said = catalog::text(&self.output);
+        let is_refused = self.has_line(&REFUSALS)
+            // All that `pm clear` says.
+            || said.lines().any(|line| line.trim() == "Failed")
+            || matches!(self.status, 126 | 127);
+        let is_proven = proof.map_or(!is_refused, |it| self.has_line(&[it]));
+        if self.status == 0 && is_proven {
+            Ok(())
+        } else if is_refused {
+            Err(with_output(error, &self.output))
+        } else {
+            Err(unknown(error, &self.output))
+        }
+    }
+
     fn has_line(&self, starts: &[&str]) -> bool {
         let said = catalog::text(&self.output);
         said.lines()
@@ -233,10 +254,7 @@ pub(crate) fn shell(adb: &Adb, device: &Device, command: &str, session: Session)
         return Err(unknown(error, &output));
     };
     output.stdout = said.into();
-    Ok(Answer {
-        worked: status == 0,
-        output,
-    })
+    Ok(Answer { status, output })
 }
 
 /// Runs an adb command that changes the device. If it was cut off, the error says in `outcome`
@@ -288,6 +306,57 @@ pub(crate) fn with_output(error: Error, output: &Output) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_what_was_done_from_what_was_refused_and_what_nobody_knows() {
+        const NOISE: &str = "WARNING: linker: libdvm.so has text relocations";
+        let judge = |status, stdout: &str, proof| {
+            let output = Output {
+                ending: Ending::Exited(0),
+                stdout: stdout.into(),
+                stderr: NOISE.into(),
+                stderr_bytes: NOISE.len() as u64,
+            };
+            let answer = Answer { status, output };
+            let error = Error::new(Code::AppActionFailed, "No.");
+            match answer.judge(proof, error) {
+                Ok(()) => "done",
+                Err(error) if error.details.contains_key("outcome") => "unknown",
+                Err(_) => "refused",
+            }
+        };
+        let success = Some("Success");
+        for (status, said, proof, expected) in [
+            (0, "Success\r\n", success, "done"),
+            (0, "", None, "done"),
+            (0, "Starting: Intent { dat=Error: }", None, "done"),
+            (0, "Failed\r\n", success, "refused"),
+            (1, "Failure [DELETE_FAILED_X]", success, "refused"),
+            (1, "Failed", success, "refused"),
+            (0, "Error: Activity not started", None, "refused"),
+            (127, "", success, "refused"),
+            (0, "/system/bin/sh: cmd: not found", success, "refused"),
+            (
+                252,
+                "** No activities found to run, monkey aborted.",
+                success,
+                "refused",
+            ),
+            // The program or a part of Android ended in the middle.
+            (137, "", None, "unknown"),
+            (
+                1,
+                "cmd: Failure calling service package: Broken pipe (32)",
+                success,
+                "unknown",
+            ),
+            (1, "Success", success, "unknown"),
+            (0, "", success, "unknown"),
+            (0, "Not Success", success, "unknown"),
+        ] {
+            assert_eq!(judge(status, said, proof), expected, "{status} {said}");
+        }
+    }
 
     #[test]
     fn takes_only_names_that_android_has() {

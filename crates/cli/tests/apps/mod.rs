@@ -292,7 +292,11 @@ fn says_what_a_canceled_installation_may_have_done() {
     let fixture = phone_with("", &format!("am() {{ {WAIT}; }}"));
     add_aapt2(&fixture, BADGING);
     let reply = stopped_at(&fixture, &install, "waiting");
-    assert_eq!(reply.data()["open"]["code"], "CANCELED");
+    let open = &reply.data()["open"];
+    assert_eq!(open["code"], "CANCELED");
+    assert_eq!(open["opened"], Value::Null);
+    let message = "Installed. Canceled. The device may have done it anyway.";
+    assert_eq!(open["message"], message);
 }
 
 #[test]

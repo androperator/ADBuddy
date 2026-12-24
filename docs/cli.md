@@ -363,7 +363,7 @@ removed or downgraded for it.
 
 - `--open` opens the app afterwards. This needs `aapt2` from the Android SDK Build-Tools. If it
   does not work, the app is installed all the same, so `ok` is `true`. `open` then has `opened`
-  `false`, a `code` and a `message`. Without `--open`, `open` is `null`.
+  `false`, a `code` and a `message`; or `null` if it was cut off and nobody knows. Without `--open`, `open` is `null`.
 - `INSTALL_FAILED` has the device's reason in `details.reason`, such as
   `INSTALL_FAILED_VERSION_DOWNGRADE`, if it gave one.
 - It gives up after 10 minutes, or `--timeout`.
@@ -408,8 +408,9 @@ reaches the device exactly as you wrote it. `data` has `device`, `uri` and `pack
 `app current` need its lease if it is leased. DroidSim is not supported. Closing the input does not
 end them.
 
-If a command is interrupted, takes too long or loses the device after it began to change something,
-the error has `details.outcome` `unknown`: the device may have done it anyway.
+If a command is interrupted, takes too long or loses the device when it may have begun to change
+something, the error has `details.outcome` `unknown`: the device may have done it anyway. That is
+also so if the device's answer tells neither that it was done nor why not.
 
 ## `emulator`
 
