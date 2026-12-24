@@ -28,7 +28,7 @@ pub fn unsupported() -> adbuddy_core::Error {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::with_engine;
+pub use mac::{store, with_engine};
 
 pub fn is_supported() -> bool {
     #[cfg(target_os = "macos")]
@@ -67,7 +67,7 @@ mod mac {
         work: impl FnOnce(&Engine) -> Result<T>,
     ) -> Result<T> {
         let host = Host::from_process();
-        let store = Store::new(root(&host, cfg!(debug_assertions))?);
+        let store = store(&host)?;
         let choice = choice(options);
         // Not every command needs them, and one that does says what is missing.
         let adb = Adb::locate(&choice, &host);
@@ -78,6 +78,10 @@ mod mac {
             store,
             cancel: Some(cancel),
         })
+    }
+
+    pub fn store(host: &Host) -> Result<Store> {
+        Ok(Store::new(root(host, cfg!(debug_assertions))?))
     }
 
     pub fn run(command: &Lease) -> Result<Value> {

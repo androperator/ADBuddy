@@ -12,6 +12,7 @@ It is under development. Its commands can still change between development build
 | `adbuddy screenshot --output FILE` | Saves one screen as a PNG |
 | `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. Other `emulator` commands stop, create and delete AVDs and download system images |
 | `adbuddy lease …` | Keeps a phone or emulator for you while you use it. Needs a Mac with Apple silicon |
+| `adbuddy guard …` | Makes `adb` refuse devices that you have not leased. Needs a Mac with Apple silicon |
 | `adbuddy version` | Shows which `adbuddy` this is |
 | `adbuddy capabilities` | Shows what this `adbuddy` can do |
 
@@ -329,6 +330,50 @@ server) and `root` (the folder of the records):
 - `version`: `version`, `commit` (`null` unless it was set when building) and
   `platform` (`{os, arch}`).
 - `capabilities`: `platform`, `commands`, and `leases` (`{available, reason}`).
+
+## `guard`
+
+Leases only work if everyone respects them, and `adb` itself knows nothing of them. The guard
+is a program named `adb` that runs the real one only for a device that you have leased.
+
+```sh
+export PATH="$(adbuddy guard path | jq -r .data.folder):$PATH"
+export ADBUDDY_LEASE=0123abcd
+adb shell getprop ro.build.version.sdk
+```
+
+- `guard path` makes the folder with the guard, beside the `adbuddy` program, and gives its
+  name in `folder`. It changes no settings. Put the folder first on the `PATH` of the agents and
+  scripts that should be held to their leases. Leases work without it too.
+- `guard status` says what `adb` means in the shell that runs it: `active`, `adb` (the first on
+  the `PATH`), `folder` (`null` until `guard path` made it) and `real` (the `adb` that the guard
+  would run, found [as usual](#finding-adb)).
+- `ADBUDDY_LEASE` names your lease. `EMULATOR_LEASE`, which older tools set, works too. Without
+  either, only commands that touch no device run, such as `adb devices`.
+- The device is the leased one. `-s` or `ANDROID_SERIAL` may name it, by the serial that `adb`
+  lists, and naming another is refused.
+- Before each command the guard makes sure of the lease, as `lease check` does. The command then
+  reaches only the connection that was checked, even if another device gets the same serial.
+- Input, output and exit status are those of the real `adb`. A refusal is on stderr, begins with
+  `adb: refused by adbuddy:` and has the exit status 1.
+
+These are refused whatever you have leased, because they concern everyone's devices, could make
+yours unreachable or are not known to be safe:
+
+- `kill-server`, `reconnect`, `connect`, `disconnect`, `pair`, `mdns`, `forward --remove-all`,
+  `keygen`, `tcpip`, `usb`, `attach`, `detach`, `emu`, `sideload`, `remount -R`,
+  `disable-verity` and `enable-verity`
+- `reboot` of an emulator, which would end its lease: use `lease restart`
+- `wait-for-…`, except `wait-for-device` on its own
+- `-a`, `-d`, `-e`, `-t`, `-H`, `-P` and `-L` before the command, and anything the guard does not
+  know
+
+The guard also refuses if its `adb` has another version than the running server, because `adb`
+would then restart the server.
+
+It guards against mistakes, not against someone who wants to get around it: the real `adb` still
+works by its path. It does not see what a command does on the device, so `adb shell reboot` ends
+an emulator's lease, and `adb forward` can take a local port that someone else uses.
 
 ## Error codes
 

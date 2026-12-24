@@ -30,7 +30,12 @@ impl Host {
         self.vars.get(name).filter(|value| !is_blank(value))
     }
 
+    /// Whether this is our program, or another copy of it: two of them would run each other
+    /// forever.
     pub fn is_own_program(&self, path: &Path) -> bool {
+        if path.canonicalize().is_ok_and(|it| it.ends_with("adbuddy")) {
+            return true;
+        }
         let Some(own) = &self.own_program else {
             return false;
         };

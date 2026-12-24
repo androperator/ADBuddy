@@ -33,6 +33,9 @@ pub enum Command {
     /// Reserve phones and emulators on a Mac with Apple silicon
     #[command(subcommand)]
     Lease(Lease),
+    /// Make `adb` refuse devices that you have not leased
+    #[command(subcommand)]
+    Guard(Guard),
     /// Show which adbuddy this is
     Version,
     /// Show what this adbuddy can do
@@ -202,6 +205,14 @@ pub struct StopArgs {
     pub device: Option<String>,
     #[command(flatten)]
     pub sdk: SdkOptions,
+}
+
+#[derive(Subcommand)]
+pub enum Guard {
+    /// Print the folder to put first on the PATH. Its adb runs the real one for leased devices
+    Path,
+    /// Show what adb means in this shell
+    Status,
 }
 
 #[derive(Subcommand)]

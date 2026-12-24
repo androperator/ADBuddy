@@ -15,9 +15,13 @@ pub struct Call {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
-    /// Touches no device, so it needs no lease.
-    Host,
+    /// Asks nobody.
+    Local,
+    /// Asks the server, but touches no device, so it needs no lease.
+    Server,
     Device,
+    /// Waits until the device is there.
+    Wait,
     /// Would end an emulator's lease.
     PhoneOnly,
 }
@@ -70,7 +74,7 @@ pub fn parse(arguments: &[OsString]) -> Result<Call, Why> {
         }
     }
     let rule = match rest.split_first() {
-        None => Rule::Host,
+        None => Rule::Local,
         Some((verb, arguments)) => rule(verb, arguments)?,
     };
     Ok(Call {
@@ -95,9 +99,10 @@ fn rule(verb: &OsStr, arguments: &[OsString]) -> Result<Rule, Why> {
         }
     };
     match verb.to_str().unwrap_or_default() {
-        "help" | "--help" | "version" | "--version" | "start-server" => only(Rule::Host, &[]),
-        "devices" if arguments.is_empty() => Ok(Rule::Host),
-        "devices" => only(Rule::Host, &["-l"]),
+        "help" | "--help" | "version" | "--version" => only(Rule::Local, &[]),
+        "start-server" => only(Rule::Server, &[]),
+        "devices" if arguments.is_empty() => Ok(Rule::Server),
+        "devices" => only(Rule::Server, &["-l"]),
 
         "shell"
         | "exec-out"
@@ -119,7 +124,7 @@ fn rule(verb: &OsStr, arguments: &[OsString]) -> Result<Rule, Why> {
         | "unroot"
         | "reverse" => Ok(Rule::Device),
         "forward" => forward(arguments),
-        "wait-for-device" if arguments.is_empty() => Ok(Rule::Device),
+        "wait-for-device" if arguments.is_empty() => Ok(Rule::Wait),
         "remount" if arguments.is_empty() => Ok(Rule::Device),
         "reboot" => Ok(Rule::PhoneOnly),
 
@@ -139,7 +144,7 @@ fn forward(arguments: &[OsString]) -> Result<Rule, Why> {
     let words: Vec<_> = arguments.iter().map(|word| word.to_str()).collect();
     let is_place = |word: &Option<&str>| word.is_none_or(|word| !word.starts_with('-'));
     match words.as_slice() {
-        [Some("--list")] => Ok(Rule::Host),
+        [Some("--list")] => Ok(Rule::Server),
         [Some("--remove-all"), ..] => Err(Why::AllForwards),
         [Some("--remove" | "--no-rebind"), places @ ..] | places
             if !places.is_empty() && places.iter().all(is_place) =>
@@ -256,18 +261,11 @@ mod tests {
 
     #[test]
     fn only_commands_without_a_device_need_no_lease() {
-        for line in [
-            "",
-            "help",
-            "--help",
-            "version",
-            "--version",
-            "devices",
-            "devices -l",
-            "start-server",
-            "forward --list",
-        ] {
-            assert_eq!(rule_of(line), Ok(Rule::Host), "{line}");
+        for line in ["", "help", "--help", "version", "--version"] {
+            assert_eq!(rule_of(line), Ok(Rule::Local), "{line}");
+        }
+        for line in ["devices", "devices -l", "start-server", "forward --list"] {
+            assert_eq!(rule_of(line), Ok(Rule::Server), "{line}");
         }
         for line in [
             "shell",
@@ -280,11 +278,11 @@ mod tests {
             "forward --remove tcp:1",
             "reverse --remove-all",
             "remount",
-            "wait-for-device",
             "root",
         ] {
             assert_eq!(rule_of(line), Ok(Rule::Device), "{line}");
         }
+        assert_eq!(rule_of("wait-for-device"), Ok(Rule::Wait));
         assert_eq!(rule_of("reboot bootloader"), Ok(Rule::PhoneOnly));
     }
 
