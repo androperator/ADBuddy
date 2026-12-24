@@ -2004,6 +2004,9 @@ fn a_head_unit_cannot_watch_the_keyboard() {
         // SAFETY: both texts end with a zero, and the filter takes one text.
         unsafe { sandbox_check(pid, c"mach-lookup".as_ptr(), GLOBAL_NAME, service.as_ptr()) != 0 }
     };
+    // macOS does not say the same about single kinds of devices.
+    // SAFETY: the text ends with a zero, and there is no filter.
+    let refuses_control = |pid: i32| unsafe { sandbox_check(pid, c"hid-control".as_ptr(), 0) != 0 };
     let fixture = car("exec sleep 60", "");
     let child = fixture
         .head_unit(&["start"])
@@ -2017,6 +2020,8 @@ fn a_head_unit_cannot_watch_the_keyboard() {
     assert!(refuses(window, c"com.apple.tccd.system"));
     assert!(!refuses(window, c"com.apple.windowserver.active"));
     assert!(!refuses(child.id() as i32, c"com.apple.tccd"));
+    assert!(refuses_control(window));
+    assert!(!refuses_control(child.id() as i32));
     said(child_ended(child));
 }
 
@@ -2105,6 +2110,17 @@ fn a_head_unit_says_why_it_ended() {
         "Searching\n\nNo phone"
     );
     fixture.closed_its_tunnel();
+
+    // However much it wrote before.
+    let flood = "yes 'old line' | head -n 20000 >&2; echo 'No phone' >&2; exit 3";
+    let (_, lines) = said(car(flood, "").head_unit(&["start"]).output().unwrap());
+    let output = lines[1]["error"]["details"]["output"].as_str().unwrap();
+    assert!(output.ends_with("\nNo phone"), "{output}");
+
+    // What macOS says to a program that is in a sandbox itself.
+    let refused = "echo 'sandbox-exec: sandbox_apply: Operation not permitted' >&2; exit 71";
+    let (_, lines) = said(car(refused, "").head_unit(&["start"]).output().unwrap());
+    assert_eq!(lines[1]["error"]["code"], "HEAD_UNIT_PROTECTION_MISSING");
 
     // Before there is a tunnel.
     for (answer, code) in [
@@ -2230,14 +2246,18 @@ fn installs_a_head_unit_only_with_consent() {
     fs::remove_dir_all(fixture.path("sdk/extras")).unwrap();
     let install = |args: &[&str]| {
         let args = [&["install"], args].concat();
-        Reply::from(fixture.head_unit(&args).output().unwrap())
+        let tools = fixture.path("other/cmdline-tools/latest/bin");
+        let path = format!("{}:/usr/bin:/bin", tools.display());
+        Reply::from(fixture.head_unit(&args).env("PATH", path).output().unwrap())
     };
     // The files come without the mark of a program.
     fixture.add_program(
-        "sdk/cmdline-tools/latest/bin/sdkmanager",
+        // That of another SDK, as Homebrew puts one on the PATH.
+        "other/cmdline-tools/latest/bin/sdkmanager",
         "echo \"$*\" >>\"$folder/sdkmanager\"
-if [ \"$1\" = 'extras;google;auto' ] && [ -e \"$folder/online\" ]; then
-  mkdir -p \"$folder/sdk/extras/google/auto\"; echo >\"$folder/sdk/extras/google/auto/desktop-head-unit\"
+sdk=${1#--sdk_root=}
+if [ \"$2\" = 'extras;google;auto' ] && [ -e \"$folder/online\" ]; then
+  mkdir -p \"$sdk/extras/google/auto\"; echo >\"$sdk/extras/google/auto/desktop-head-unit\"
 fi",
     );
     let details = install(&[]).error("HEAD_UNIT_NOT_INSTALLED")["details"].clone();
@@ -2255,9 +2275,20 @@ fi",
     let there = |installed: bool| json!({ "executable": program, "installed": installed });
     assert_eq!(install(&["--accept-licenses"]).data(), &there(true));
     let calls = fixture.lines("sdkmanager");
-    assert_eq!(calls, ["--licenses", "extras;google;auto"].repeat(2));
+    let on_sdk = |what| format!("--sdk_root={} {what}", fixture.path("sdk").display());
+    let both = [on_sdk("--licenses"), on_sdk("extras;google;auto")];
+    assert_eq!(calls, [&both[..], &both].concat());
     // Now that it is there, nothing more is asked or run.
     assert_eq!(install(&[]).data(), &there(false));
+    assert_eq!(fixture.lines("sdkmanager"), calls);
+
+    // It would be of no use in an SDK where nobody looks.
+    fs::remove_dir_all(fixture.path("sdk")).unwrap();
+    let error = install(&["--accept-licenses"]);
+    assert_eq!(
+        error.error("HEAD_UNIT_NOT_INSTALLED")["details"]["hasSdk"],
+        false
+    );
     assert_eq!(fixture.lines("sdkmanager"), calls);
 }
 

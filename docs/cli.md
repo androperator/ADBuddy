@@ -428,7 +428,7 @@ as a car would. It works only on macOS.
 | Command | What it does |
 | --- | --- |
 | `status` | `data` has `installed` and `executable`. With `--device`, `androidAuto` has `version` (`null` if the app is not there), `isStub` and `serverRunning` (`null` if the device does not say) |
-| `install` | Downloads the head unit into the SDK. It needs `--accept-licenses`, as [`emulator install-image`](#emulator) does. `data` has `executable` and `installed`, which is `false` if it was there already |
+| `install` | Downloads the head unit into the first Android SDK that `adbuddy` finds, or that of `--sdk`. It needs `--accept-licenses`, as [`emulator install-image`](#emulator) does. `data` has `executable` and `installed`, which is `false` if it was there already |
 | `open settings` | Opens Android Auto's settings on the device |
 | `open store` | Opens Android Auto in Google Play on the device |
 | `start` | Shows the head unit in a window until that closes |
@@ -705,7 +705,7 @@ device.
 | `RECORDING_FAILED` | Nothing was recorded. `details.recorderOutput` has the reason, if scrcpy gave one |
 | `MIRROR_FAILED` | The screen could not be shown. `details.recorderOutput` has the reason, if scrcpy gave one |
 | `HEAD_UNIT_FAILED` | The head unit ended with an error, and `details.output` has what it said. Or `details.step` did not work: `tunnel` (the port to the phone) or `open` |
-| `HEAD_UNIT_NOT_INSTALLED` | The head unit is not in the SDK. `details.license` is `true` if `install` needs `--accept-licenses`, and `false` if installing failed |
+| `HEAD_UNIT_NOT_INSTALLED` | The head unit is not in the SDK. `details.license` is `true` if `install` needs `--accept-licenses`, and `false` if installing failed. `details.hasSdk` is `false` if there is no SDK to install it into |
 | `HEAD_UNIT_PROTECTION_MISSING` | macOS has no `sandbox-exec`, so the head unit was not started |
 | `ADB_QUERY_FAILED` | This Mac or `adb` could not answer something that the lease depends on. Nothing was decided |
 | `ANDROID_AVD_ALREADY_EXISTS` | There is an AVD of this name already |

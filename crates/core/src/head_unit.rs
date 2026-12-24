@@ -151,8 +151,9 @@ impl HeadUnit {
             .args(["-p", PROTECTION])
             .arg(&self.program)
             .arg(format!("--adb=127.0.0.1:{port}"));
-        // Its libraries are beside it.
-        if let Some(folder) = self.program.parent() {
+        // Its libraries are beside it, and not beside a link to it.
+        let real = self.program.canonicalize().ok();
+        if let Some(folder) = real.as_ref().unwrap_or(&self.program).parent() {
             command.current_dir(folder);
         }
         // It takes commands there, and may end when there are no more.
@@ -162,6 +163,8 @@ impl HeadUnit {
         };
         let mut running = Running::start(&mut command, input.into())
             .map_err(|error| failed(format!("Could not start the head unit: {error}")))?;
+        // The reason that it ends for comes last.
+        running.keeps_end = true;
 
         let mut ended = Ended::Closed;
         let mut deadline = None;
@@ -203,6 +206,14 @@ impl HeadUnit {
         let said = said.trim();
         let skipped = said.chars().count().saturating_sub(OUTPUT_KEPT);
         let said: String = said.chars().skip(skipped).collect();
+        // As where this runs in a sandbox itself. The head unit never began.
+        let error = if ending == Ending::Exited(71) && said.contains("sandbox_apply") {
+            let message = "The head unit was not started: macOS refused what keeps it from \
+                           watching the keyboard and the mouse.";
+            Error::new(Code::HeadUnitProtectionMissing, message)
+        } else {
+            error
+        };
         Err(match said.as_str() {
             "" => error,
             said => error.with("output", said),
@@ -240,7 +251,13 @@ impl<'a> Tunnel<'a> {
             // adb picks a free port, so nobody else's is replaced.
             adb.text(&[how, whom, "forward", "tcp:0", &to], session)
         });
-        let answer = answer.map_err(failed)?;
+        let answer = answer.map_err(|error| {
+            let mut error = failed(error);
+            if error.code == Code::Timeout {
+                error.message += " A port of this computer may still lead to the phone.";
+            }
+            error
+        })?;
         match answer.trim().parse() {
             Ok(port) if port != 0 => Ok(Self { adb, device, port }),
             _ => {
@@ -305,34 +322,50 @@ pub fn install(
         Err(error) if error.code == Code::HeadUnitNotInstalled => error,
         Err(error) => return Err(error),
     };
-    let failed = |message: String| Error {
-        code: Code::HeadUnitNotInstalled,
-        message,
-        details: Default::default(),
+    let failed = |message: String| Error::new(Code::HeadUnitNotInstalled, message);
+    // `sdkmanager` may be that of another SDK, where nobody would find what it installs.
+    let Some(sdk) = first_sdk(&missing) else {
+        let message = "There is no Android SDK to install the head unit into.";
+        return Err(with_places(
+            failed(message.into()).with("hasSdk", false),
+            &missing,
+        ));
     };
     if !accept_licenses {
         let message = "Installing the head unit accepts the licenses of the Android SDK.";
         return Err(failed(message.into()).with("license", true));
     }
     let failed = |message| failed(message).with("license", false);
-    let tools = Tools::locate(choice, host);
+    let tools = Tools::locate(choice, host).on(sdk.clone());
     let output = catalog::fetch(&tools, PACKAGE, session, failed)?;
     // Some versions of `sdkmanager` do not mark it as a program.
-    if let Some(sdk) = tools.sdk() {
-        make_program(&sdk.join(PROGRAM));
-    }
+    make_program(&sdk.join(PROGRAM));
     let found = HeadUnit::locate(choice, host).map_err(|_| {
         let message = "sdkmanager ended, but the head unit is not where it should be.";
         let error = failed(message.into()).with("output", catalog::tail(&output));
-        match missing.details.get("searched") {
-            Some(searched) => error.with("searched", searched.clone()),
-            None => error,
-        }
+        with_places(error, &missing)
     })?;
     Ok(Installed {
         executable: found.program,
         installed: true,
     })
+}
+
+/// The first folder that was searched for the head unit as an SDK, if any exists.
+fn first_sdk(missing: &Error) -> Option<PathBuf> {
+    let searched = missing.details.get("searched")?.as_array()?;
+    let programs = searched.iter().filter_map(|it| it.as_str());
+    programs
+        .filter_map(|it| Some(PathBuf::from(it.strip_suffix(PROGRAM)?.strip_suffix('/')?)))
+        .find(|sdk| sdk.is_dir())
+}
+
+/// Adds where the head unit was looked for.
+fn with_places(error: Error, missing: &Error) -> Error {
+    match missing.details.get("searched") {
+        Some(searched) => error.with("searched", searched.clone()),
+        None => error,
+    }
 }
 
 fn make_program(file: &Path) {

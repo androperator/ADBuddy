@@ -215,6 +215,10 @@ fn next_step(error: &Error) -> Option<String> {
             "details.recorderOutput has the reason. If the device restarted or was busy, try once \
              more."
         }
+        Code::HeadUnitNotInstalled if has("hasSdk") => {
+            "Say where the Android SDK is with --sdk or ANDROID_HOME, or install one with Android \
+             Studio."
+        }
         Code::HeadUnitNotInstalled if on("license") => {
             "Nothing was downloaded. Ask the user whether they accept the Android SDK licenses, \
              and only if they do, add --accept-licenses."
@@ -1006,6 +1010,7 @@ mod tests {
                 json!({ "license": true }),
             ),
             ("", HeadUnitNotInstalled, json!({})),
+            ("no SDK", HeadUnitNotInstalled, json!({ "hasSdk": false })),
             ("failed", HeadUnitNotInstalled, json!({ "license": false })),
             ("license", HeadUnitNotInstalled, json!({ "license": true })),
             ("", HeadUnitProtectionMissing, json!({})),

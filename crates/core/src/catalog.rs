@@ -1,6 +1,7 @@
 //! The SDK's system images and device profiles, as `sdkmanager` and `avdmanager` list them.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -23,6 +24,8 @@ pub struct Tools {
     sdkmanager: Result<PathBuf>,
     /// The Java they run with. Without one they look for it themselves.
     java_home: Option<PathBuf>,
+    /// The SDK to work on, if that need not be the one that `sdkmanager` is in.
+    root: Option<PathBuf>,
 }
 
 impl Tools {
@@ -32,6 +35,16 @@ impl Tools {
             avdmanager: find("avdmanager"),
             sdkmanager: find("sdkmanager"),
             java_home: java_home(host, Path::new("/Applications")),
+            root: None,
+        }
+    }
+
+    /// Has `sdkmanager` work on this SDK.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn on(self, sdk: PathBuf) -> Self {
+        Self {
+            root: Some(sdk),
+            ..self
         }
     }
 
@@ -40,15 +53,13 @@ impl Tools {
     }
 
     fn sdkmanager(&self) -> Result<Command> {
-        self.command(&self.sdkmanager)
-    }
-
-    /// The SDK that `sdkmanager` works on.
-    #[cfg(target_os = "macos")]
-    pub(crate) fn sdk(&self) -> Option<PathBuf> {
-        // SDK/cmdline-tools/VERSION/bin/sdkmanager, which may be linked to from elsewhere.
-        let program = self.sdkmanager.as_ref().ok()?.canonicalize().ok()?;
-        program.ancestors().nth(4).map(Path::to_owned)
+        let mut command = self.command(&self.sdkmanager)?;
+        if let Some(sdk) = &self.root {
+            let mut root = OsString::from("--sdk_root=");
+            root.push(sdk);
+            command.arg(root);
+        }
+        Ok(command)
     }
 
     fn command(&self, program: &Result<PathBuf>) -> Result<Command> {
@@ -451,6 +462,7 @@ mod tests {
             avdmanager: Ok("a".into()),
             sdkmanager: Ok("s".into()),
             java_home: Some("/mine".into()),
+            root: None,
         };
         for command in [tools.avdmanager().unwrap(), tools.sdkmanager().unwrap()] {
             let java = ("JAVA_HOME".as_ref(), Some("/mine".as_ref()));
