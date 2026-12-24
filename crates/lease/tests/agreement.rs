@@ -27,10 +27,15 @@ fn operations() -> Vec<Value> {
     ]
 }
 
-/// Whether to run every situation. It takes many minutes, so it is for changes to what the
-/// operations do.
+/// Whether to run every situation. It takes the better part of an hour, so it is for changes
+/// to what the operations do.
 fn everything() -> bool {
-    std::env::var_os("ADBUDDY_EVERY_SITUATION").is_some()
+    std::env::var("ADBUDDY_EVERY_SITUATION").is_ok_and(|value| value == "1")
+}
+
+/// Whether to run every situation that has this in its name, to look into some of them.
+fn is_asked_for(name: &str) -> bool {
+    std::env::var("ADBUDDY_EVERY_SITUATION").is_ok_and(|part| name.contains(&part))
 }
 
 fn hash(text: &str) -> u64 {
@@ -104,7 +109,10 @@ fn scenarios() -> Vec<Value> {
                     let name = format!("{record_name} | {device_name} | {circumstance}");
                     // There are too many for every run, so each run takes the same share.
                     let share = if circumstance.is_empty() { 4 } else { 30 };
-                    if !everything() && !hash(&format!("{name}{operation}")).is_multiple_of(share) {
+                    if !everything()
+                        && !is_asked_for(&name)
+                        && !hash(&format!("{name}{operation}")).is_multiple_of(share)
+                    {
                         continue;
                     }
                     scenarios.push(json!({
@@ -257,21 +265,30 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
         };
         return (!kills(old)).then_some("0.4.0 does not know a launcher that became the emulator");
     }
+    let filed = |outcome: &Value, id: &str| {
+        let records = outcome["records"].as_object().unwrap();
+        records.values().find(|it| it["id"] == id).cloned()
+    };
     let same_records = without_time(new)["records"] == without_time(old)["records"];
     let is_cleared = new["records"] == json!({}) && !new["result"]["ok"].is_null();
     let is_kept = new["records"]["P.json"]["state"] == "stopping"
+        && new["result"]["code"] == "LEASE_NOT_GONE";
+    // The lease that was asked for, whatever its file is called and what lies beside it.
+    let lease = filed(new, LEASE);
+    let is_released = lease.is_none() && !new["result"]["ok"].is_null();
+    let is_stopping = lease.is_some_and(|lease| lease["state"] == "stopping")
         && new["result"]["code"] == "LEASE_NOT_GONE";
     if stops
         && fault("clearMarker")
         && could_not_tell
         && idle_before
         && new["events"] == json!(["kill emulator-5554"])
-        && (is_cleared || is_kept)
+        && (is_released || is_stopping)
     {
         return Some("a stop does not depend on the marker");
     }
     if stops
-        && (fault("listeners") || fault("hostBoot") || named(SHARED))
+        && (fault("listeners") || fault("hostBoot") || named(SHARED) || named(UNNAMED))
         && could_not_tell
         && new["result"]["code"] == "LEASE_NOT_GONE"
         && new["events"] == old["events"]
@@ -295,6 +312,22 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
     {
         return Some("an emulator that adb still lists keeps a deleted AVD's record");
     }
+    if named(UNNAMED)
+        && scenario["world"]["avdList"][0]["name"] == "Q"
+        && sees_renamed_emulator(scenario, old, new)
+    {
+        return Some("an emulator that adb lists by an AVD's former name runs that AVD");
+    }
+    if recovers
+        && scenario["world"]["avdList"] == json!([])
+        && scenario["records"]["P"]["launch"]["phase"] == "exec-failed"
+        && old["result"]["code"] == "LEASE_NOT_GONE"
+        && old["events"] == json!(["SIGTERM 2000", "SIGKILL 2000"])
+        && new["events"] == json!(["SIGTERM 2000"])
+        && is_cleared
+    {
+        return Some("a launch that could not run does not keep a deleted AVD's record");
+    }
     if recovers
         && fault("hostBoot")
         && could_not_tell
@@ -311,6 +344,46 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
         return (stops_less && keeps_record).then_some("0.4.0 trusts a reused process ID");
     }
     None
+}
+
+/// The old version takes the AVD for one that nothing runs, and removes its records. So the
+/// new one may keep some of them, and say why, or end the launch that is still there.
+fn sees_renamed_emulator(scenario: &Value, old: &Value, new: &Value) -> bool {
+    let is_launch_ended = scenario["records"]["P"]["launch"]["phase"] == "exec-failed"
+        && new["events"] == json!(["SIGTERM 2000"]);
+    let records = |outcome: &Value| outcome["records"].as_object().unwrap().clone();
+    let (before, after) = (records(old), records(new));
+    let only_keeps_more = before.iter().all(|(file, it)| after.get(file) == Some(it));
+    if old["events"] != json!([]) || !(new["events"] == json!([]) || is_launch_ended) {
+        return false;
+    }
+    if before.len() < after.len() {
+        let codes = [
+            "LEASE_NOT_GONE",
+            "LEASE_CONFLICTING_RECORDS",
+            "LEASE_RESERVED",
+        ];
+        return only_keeps_more
+            && new["events"] == json!([])
+            && codes.iter().any(|code| new["result"]["code"] == *code);
+    }
+    // Otherwise only the words for how a record went may differ.
+    let without_words = |outcome: &Value| {
+        let mut result = outcome["result"].clone();
+        for part in ["ok", "details"] {
+            for entry in result[part]["records"].as_array_mut().into_iter().flatten() {
+                if ["removed", "discarded", "stopped"]
+                    .iter()
+                    .any(|it| entry["action"] == *it)
+                {
+                    entry["action"] = "gone".into();
+                    entry["signaled"] = Value::Null;
+                }
+            }
+        }
+        result
+    };
+    before == after && without_words(old) == without_words(new)
 }
 
 /// Splits the work, because there are thousands of situations.
@@ -378,7 +451,7 @@ fn does_what_the_published_versions_do() {
             );
         }
         // A reason that no longer occurs has to go. A share may lack a rare one.
-        let reasons = if version == "0.4.0" { 8 } else { 5 };
+        let reasons = if version == "0.4.0" { 10 } else { 7 };
         if everything() && explained.len() != reasons {
             failures += &format!("\n{version} has other reasons: {explained:?}\n");
         }

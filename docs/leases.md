@@ -99,7 +99,9 @@ New details and other wording are fine.
   cannot be read.
 - `recover` clears a deleted AVD's record once the launcher has ended, even if something
   remains in its process group. It already did so for other AVDs.
+  A launcher that could not run the emulator at all does not count either.
 - The record of a deleted AVD also stays while adb still lists an emulator with its name.
+  If the AVD was renamed instead, an emulator listed by its former name still runs it.
 - `recover` does not use signals after it is canceled, and signals a process group only if
   the launch leads it.
 - A worktree counts as deleted only if its folder is not there, not if it cannot be read.
