@@ -151,6 +151,31 @@ const commands = {
     print(input().map((env) => ({ endpoint: attempt(() => resolveEndpoint(env).key), home: leaseAvdHome(env) })));
   },
 
+  // Does one operation as the published program would, on stand-ins for adb and the emulator.
+  operate: async (root, emulatorPath, name) => {
+    const { createLeaseEngine } = await load("factory");
+    const engine = createLeaseEngine({ root, emulatorPath, env: process.env });
+    try {
+      print({ ok: (await engine[name](input())) ?? null });
+    } catch (error) {
+      if (typeof error.code !== "string") throw error;
+      print({ code: error.code, message: error.message, details: error.details ?? null });
+    }
+  },
+
+  // Does one operation as the published program would, on stand-ins for adb and the emulator.
+  operate: async (root, emulatorPath, name, request) => {
+    const { createLeaseEngine } = await load("factory");
+    const engine = createLeaseEngine({ root, emulatorPath, env: process.env });
+    const [, method, phone] = /^(.*?)(Phone)?$/.exec(name);
+    try {
+      print({ ok: (await (phone ? engine.phones : engine)[method](JSON.parse(request))) ?? null });
+    } catch (error) {
+      if (typeof error.code !== "string") throw error;
+      print({ code: error.code, message: error.message, details: error.details ?? null });
+    }
+  },
+
   containment: async () => print((await load("containment")).packagedContainmentAllowlist()),
 
   // What it knows about a process, and whether it takes it for a running launch.

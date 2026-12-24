@@ -1,5 +1,8 @@
 #![allow(dead_code, reason = "each test file uses part of this")]
 
+#[cfg(target_os = "macos")]
+pub mod stand_ins;
+
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
