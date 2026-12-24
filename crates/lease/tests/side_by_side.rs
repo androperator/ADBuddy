@@ -291,6 +291,8 @@ fn an_emulator_goes_from_one_to_the_other() {
 fn a_start_without_a_lease_keeps_the_other_away() {
     // Such a start takes the first port that is free, so for a moment this uses a port that
     // real emulators use too.
+    let turn = turn("first-port");
+    turn.lock().unwrap();
     for (a, b) in PAIRS {
         let sdk = Sdk::new(BECOMES);
         sdk.android.is_booted.store(false, Ordering::SeqCst);

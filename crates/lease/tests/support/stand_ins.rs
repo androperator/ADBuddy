@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adbuddy_core::adb::{Adb, AdbSource};
 use adbuddy_core::host::Host;
@@ -156,10 +156,11 @@ fn reply(stream: &mut TcpStream, output: &str) {
 /// A console port that no other test has while the file is open, also none that runs in
 /// another copy of this repository.
 pub fn take_port() -> (File, u16) {
-    loop {
+    // Other runs may be using them all.
+    let give_up = Instant::now() + Duration::from_secs(900);
+    while Instant::now() < give_up {
         for port in [5578, 5580, 5582, 5584] {
-            let file = std::env::temp_dir().join(format!("adbuddy-test-port-{port}"));
-            let file = File::create(file).unwrap();
+            let file = turn(&format!("port-{port}"));
             // A real emulator may have it.
             if file.try_lock().is_ok() && TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
                 return (file, port);
@@ -167,6 +168,12 @@ pub fn take_port() -> (File, u16) {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    panic!("emulators use every port this test could take");
+}
+
+/// A file to lock, so that what only one test on this Mac may do is done by one.
+pub fn turn(name: &str) -> File {
+    File::create(std::env::temp_dir().join(format!("adbuddy-test-{name}"))).unwrap()
 }
 
 pub fn mac(adb: &Path, emulator: &Path, adb_port: u16, avd_home: &Path) -> Mac {
@@ -290,11 +297,16 @@ impl Sdk {
 
 impl Drop for Sdk {
     fn drop(&mut self) {
-        if std::thread::panicking() && self.root.join("devices/logs").exists() {
-            eprintln!("the emulator's log: {}", self.log());
-        }
         if let Some((_, pid, _)) = self.android.emulator() {
             signal(pid, libc::SIGKILL);
+        }
+        // Another panic here would end the other tests too.
+        if std::thread::panicking() {
+            let logs = std::fs::read_dir(self.root.join("devices/logs"));
+            for log in logs.into_iter().flatten().flatten() {
+                let text = std::fs::read_to_string(log.path());
+                eprintln!("the emulator's log: {text:?}");
+            }
         }
     }
 }
