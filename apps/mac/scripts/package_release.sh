@@ -236,6 +236,8 @@ https://github.com/clawperator/adbuddy/releases/download/v$VERSION/$SOURCES_NAME
 The source archive is distributed alongside the app ZIP on the same release.
 See README.md and Licenses/ in this directory for notices and license texts.
 SOURCES
+  /usr/bin/codesign --force --options runtime "$TIMESTAMP_OPTION" --identifier "$BUNDLE_ID.media" \
+    --sign "$SIGNING_IDENTITY" "$APP_CONTENTS/Helpers/adbuddy-media"
   /usr/bin/codesign --force --options runtime "$TIMESTAMP_OPTION" --identifier "$BUNDLE_ID.command-line" \
     --sign "$SIGNING_IDENTITY" "$APP_CONTENTS/Helpers/adbuddy"
   for architecture in "${ARCHITECTURES[@]}"; do

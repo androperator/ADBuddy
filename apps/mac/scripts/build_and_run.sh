@@ -127,6 +127,7 @@ PLIST
 "$ROOT_DIR/scripts/prepare_emulator_backend.sh" "$APP_CONTENTS"
 "$ROOT_DIR/scripts/prepare_recording_backend.sh" "$APP_CONTENTS"
 "$ROOT_DIR/scripts/prepare_command_line.sh" "$APP_CONTENTS"
+/usr/bin/codesign --force --options runtime --identifier "$BUNDLE_ID.media" --sign - "$APP_CONTENTS/Helpers/adbuddy-media"
 /usr/bin/codesign --force --options runtime --identifier "$BUNDLE_ID.command-line" --sign - "$APP_CONTENTS/Helpers/adbuddy"
 /usr/bin/codesign --force --sign - "$APP_MACOS/scrcpy-$(uname -m)"
 /usr/bin/codesign --force --sign - "$APP_BUNDLE"
