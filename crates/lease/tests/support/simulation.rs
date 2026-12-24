@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use adbuddy_core::Code;
+use adbuddy_core::emulator::{Mode, Which};
 use adbuddy_core::process::Cancel;
 use adbuddy_core::wire;
 use adbuddy_lease::acquire::{Request, Wanted};
@@ -20,7 +21,7 @@ use adbuddy_lease::boot::Start;
 use adbuddy_lease::engine::Engine;
 use adbuddy_lease::host::{Listed, Lookup, Process};
 use adbuddy_lease::launch::{Journal, Outcome};
-use adbuddy_lease::ordinary::{self, Mode, Which};
+use adbuddy_lease::ordinary;
 use adbuddy_lease::phones;
 use adbuddy_lease::records::{Identity, Launch, LaunchProcess, Owner, SdkOperation};
 use adbuddy_lease::store::{Section, Store};

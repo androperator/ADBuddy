@@ -1,0 +1,20 @@
+#!/bin/sh
+# Stands in for adb, with one emulator that runs while a file `running` names its AVD.
+folder=$(cd "$(dirname "$0")" && pwd)
+echo "$*" >>"$folder/calls"
+running=$(cat "$folder/running" 2>/dev/null)
+case "$*" in
+devices*)
+    echo "List of devices attached"
+    echo "PHONE1 device usb:1-1 product:p model:Pixel_9 device:tokay transport_id:7"
+    if [ -n "$running" ]; then
+        echo "emulator-5554 device product:s model:sdk device:emu transport_id:8"
+    fi
+    ;;
+"-s emulator-5554 emu avd name") printf '%s\r\nOK\r\n' "$running" ;;
+"-s emulator-5554 emu avd path") printf '%s/avd/%s.avd\r\nOK\r\n' "$folder" "$running" ;;
+"-s emulator-5554 emu kill") [ -e "$folder/stuck" ] || rm "$folder/running" ;;
+"-s emulator-5554 shell getprop sys.boot_completed") [ -e "$folder/slow" ] || echo 1 ;;
+"-s emulator-5554 shell settings"*) [ ! -e "$folder/locked" ] ;;
+*) exit 1 ;;
+esac

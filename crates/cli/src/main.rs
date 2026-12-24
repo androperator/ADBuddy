@@ -1,4 +1,5 @@
 mod args;
+mod emulator;
 mod hints;
 mod lease;
 mod reply;
@@ -50,6 +51,7 @@ fn main() -> ExitCode {
         Command::Lease(command) => answer_with(lease::run(&command), |data| {
             hints::for_lease(&command, data)
         }),
+        Command::Emulator(command) => answer(emulator::run(&command)),
         Command::Version => answer(Ok(version())),
         Command::Capabilities => answer(Ok(capabilities())),
     }

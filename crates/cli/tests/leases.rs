@@ -51,9 +51,13 @@ impl Fixture {
     }
 
     fn command(&self, args: &str) -> Command {
+        self.command_of("lease", args)
+    }
+
+    fn command_of(&self, group: &str, args: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_adbuddy"));
         command
-            .arg("lease")
+            .arg(group)
             .args(args.split(' '))
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -393,4 +397,23 @@ fn a_cancel_while_the_adb_server_starts_changes_nothing() {
         assert_eq!(reply["error"]["code"], "CANCELED", "{args}: {reply}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), record.to_string());
     }
+}
+
+#[test]
+fn emulators_start_and_stop_beside_leases() {
+    let it = Fixture::new();
+    let fails = |args: &str, code: &str| {
+        let reply = reply(&mut it.command_of("emulator", args));
+        assert_eq!(reply["error"]["code"], code, "{args}: {reply}");
+        assert!(reply["error"]["hint"].is_string(), "{args}: {reply}");
+    };
+    fails("start Missing", "EMULATOR_NOT_FOUND");
+    // There is no emulator program in this fixture.
+    fails("start Pixel", "ANDROID_SDK_TOOL_MISSING");
+    fails("start Pixel --lease 0123abcd", "LEASE_NOT_FOUND");
+    fails("stop Pixel", "EMULATOR_NOT_RUNNING");
+    fails("stop --device PHONE1", "EMULATOR_NOT_RUNNING");
+    it.data("maintenance on");
+    fails("start Pixel", "LEASE_MAINTENANCE");
+    fails("stop Pixel", "LEASE_MAINTENANCE");
 }

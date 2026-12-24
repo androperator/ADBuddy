@@ -23,13 +23,20 @@ pub fn run(command: &Lease) -> Result<Value> {
         return mac::run(command);
     }
     let _ = command;
-    Err(adbuddy_core::Error::new(
-        adbuddy_core::Code::LeaseUnsupportedPlatform,
-        "Leases work only on Macs with Apple silicon.",
-    ))
+    Err(unsupported())
 }
 
-fn is_supported() -> bool {
+pub fn unsupported() -> adbuddy_core::Error {
+    adbuddy_core::Error::new(
+        adbuddy_core::Code::LeaseUnsupportedPlatform,
+        "Leases work only on Macs with Apple silicon.",
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub use mac::with_engine;
+
+pub fn is_supported() -> bool {
     #[cfg(target_os = "macos")]
     return adbuddy_lease::host::is_apple_silicon();
     #[cfg(not(target_os = "macos"))]
@@ -58,19 +65,31 @@ mod mac {
     use crate::args::{AcquireArgs, Form, Lease, SdkOptions, StartOptions, Switch};
     use crate::{cancel_on_signal, choice};
 
-    pub fn run(command: &Lease) -> Result<Value> {
+    /// Runs `work` with everything that concerns this Mac's leases.
+    pub fn with_engine<T>(
+        options: &SdkOptions,
+        work: impl FnOnce(&Engine) -> Result<T>,
+    ) -> Result<T> {
         let host = Host::from_process();
         let store = store(&host)?;
-        let choice = choice(options(command));
+        let choice = choice(options);
         // Not every command needs them, and one that does says what is missing.
         let adb = Adb::locate(&choice, &host);
         let world = Mac::new(adb, sdk::emulator(&choice, &host), &host)?;
         let cancel = cancel_on_signal()?;
-        let engine = Engine {
+        work(&Engine {
             world: &world,
             store,
             cancel: Some(cancel),
-        };
+        })
+    }
+
+    pub fn run(command: &Lease) -> Result<Value> {
+        with_engine(options(command), |engine| run_with(engine, command))
+    }
+
+    fn run_with(engine: &Engine, command: &Lease) -> Result<Value> {
+        let host = Host::from_process();
         // A phone or an emulator, whichever the lease is for.
         let is_phone = |lease: &str| Ok::<_, Error>(engine.phone_of(lease)?.is_some());
         Ok(match command {
@@ -78,7 +97,7 @@ mod mac {
                 Some(phone) => json!(engine.acquire_phone(&phones::Request {
                     phone: phone.clone(),
                     purpose: args.purpose.clone(),
-                    owner: owner(args, &host, cancel)?,
+                    owner: owner(args, &host, engine.cancel)?,
                     time: args.ttl,
                     wait: args.wait.unwrap_or_default(),
                     reclaim: args.reclaim,
@@ -87,7 +106,7 @@ mod mac {
                     wanted: wanted(args),
                     port: args.port,
                     purpose: args.purpose.clone(),
-                    owner: owner(args, &host, cancel)?,
+                    owner: owner(args, &host, engine.cancel)?,
                     time: args.ttl,
                     wait: args.wait.unwrap_or_default(),
                     start: start(&args.start),
@@ -196,7 +215,7 @@ mod mac {
         }
     }
 
-    fn owner(args: &AcquireArgs, host: &Host, cancel: &Cancel) -> Result<Owner> {
+    fn owner(args: &AcquireArgs, host: &Host, cancel: Option<&Cancel>) -> Result<Owner> {
         const LABELS: [&str; 3] = [
             "ANDROPERATOR_LEASE_OWNER",
             "CLAUDE_SESSION_ID",
@@ -218,7 +237,9 @@ mod mac {
                 return Err(Error::new(Code::Usage, message));
             }
             (None, Some(_)) => None,
-            (None, None) => git_worktree(cancel).or_else(|| std::env::current_dir().ok()),
+            (None, None) => cancel
+                .and_then(git_worktree)
+                .or_else(|| std::env::current_dir().ok()),
         };
         Ok(Owner {
             label: args.owner.clone().or(label),

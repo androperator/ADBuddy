@@ -14,6 +14,8 @@ const CANNOT_TELL: &str = "Retry once in a few seconds. If it fails again, repor
     ADB server: others share it.";
 const IN_BETWEEN: &str = "It is starting or stopping. Retry once in a minute. If it is still in \
     that state, use another AVD and tell the user.";
+const STILL_CHANGING: &str = "It is starting or stopping. Retry once in a minute. If nothing \
+    changes, report it to the user.";
 const NOT_YOURS_ANYMORE: &str = "This lease no longer covers the running device. Stop sending it \
     commands.";
 
@@ -316,6 +318,14 @@ fn next_step(error: &Error) -> Option<String> {
                 names.stop()
             ));
         }
+        // Without a lease, the emulator is left as it is.
+        Code::EmulatorBootTimeout if !details.contains_key("leaseKept") => {
+            return Some(format!(
+                "It may only need longer. Run `adbuddy emulator start {avd} --reuse \
+                 --boot-timeout 5m` once. If that fails too, run `adbuddy emulator stop {avd}` \
+                 and report the emulator's output, in details.log if you started it, to the user."
+            ));
+        }
         Code::EmulatorBootTimeout => {
             "No lease was kept. Acquire again once with --boot-timeout 5m. If that fails too, use \
              another AVD and report details.log, the emulator's output, to the user."
@@ -333,6 +343,26 @@ fn next_step(error: &Error) -> Option<String> {
             "Read details.log, the emulator's output, for the cause. Nothing was left behind, so \
              you can start it once more. If it exits again, use another AVD and report the cause \
              to the user."
+        }
+        Code::EmulatorAlreadyRunning if on("retryable") => STILL_CHANGING,
+        Code::EmulatorAlreadyRunning => {
+            "Someone may be using it. Add --reuse to use it as it is. Stop it only if you started \
+             it, or the user says so."
+        }
+        Code::EmulatorNotFound => "Run adbuddy avds to see the AVDs and what is wrong with them.",
+        Code::EmulatorNotRunning if on("retryable") => STILL_CHANGING,
+        Code::EmulatorNotRunning => "Run adbuddy devices to see what is running.",
+        Code::EmulatorSetupFailed => {
+            "The emulator is up and stays. Repeat the command once with --reuse, and without \
+             --mode. If that fails too, go on without Developer Options or report it to the user."
+        }
+        Code::EmulatorStopFailed => {
+            "Run adbuddy devices to see whether it is still there. If it is, repeat the command \
+             once. If that fails too, report it to the user."
+        }
+        Code::EmulatorUnknownAvd => {
+            "Something else runs this emulator, such as Gradle or another account. Leave it alone, \
+             or ask the user."
         }
         Code::LeaseNotGone if has("lease") => {
             return Some(format!(
@@ -429,6 +459,12 @@ fn next_step(error: &Error) -> Option<String> {
                 "You still hold this lease. If you are done, run {}. To go on, run {}.",
                 names.stop(),
                 names.restart()
+            ));
+        }
+        Code::Canceled if has("avd") && !has("lease") => {
+            return Some(format!(
+                "If you do not need the emulator, run `adbuddy emulator stop {avd}`. To go on, run \
+                 `adbuddy emulator start {avd} --reuse`."
             ));
         }
         Code::AdbFailed
@@ -768,6 +804,24 @@ mod tests {
                 EmulatorStartFailed,
                 mine(json!({ "exited": true, "leaseKept": false })),
             ),
+            ("no lease", EmulatorBootTimeout, avd.clone()),
+            ("", EmulatorAlreadyRunning, avd.clone()),
+            (
+                "in between",
+                EmulatorAlreadyRunning,
+                json!({ "retryable": true }),
+            ),
+            ("", EmulatorNotFound, avd.clone()),
+            ("", EmulatorNotRunning, avd.clone()),
+            (
+                "in between",
+                EmulatorNotRunning,
+                json!({ "retryable": true }),
+            ),
+            ("", EmulatorSetupFailed, avd.clone()),
+            ("", EmulatorStopFailed, avd.clone()),
+            ("", EmulatorUnknownAvd, json!({ "serial": "emulator-5554" })),
+            ("no lease", Canceled, avd.clone()),
             ("own", LeaseNotGone, mine(json!({ "recover": true }))),
             (
                 "reclaiming",
@@ -906,7 +960,9 @@ mod tests {
             for command in commands(&hint) {
                 // Until there is something to offer, that is the older tool.
                 if command != "androperator-emulator lease" {
-                    lease_command(&command.replace("--lease ID", "--lease 0123abcd"));
+                    let line = command.replace("--lease ID", "--lease 0123abcd");
+                    let parsed = Cli::try_parse_from(line.split(' '));
+                    assert!(parsed.is_ok(), "{line}: {:?}", parsed.err());
                 }
             }
         }

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use serde::Serialize;
+use adbuddy_core::emulator::{self, DEVELOPER_OPTIONS, Mode, Running, Stopped, Which};
 
 use crate::acquire::{in_use, port_busy};
 use crate::avds;
@@ -19,17 +19,6 @@ use crate::{Code, Error, Result};
 /// How long past its time limit a start may still hold the AVD if it died.
 const GRACE: Duration = Duration::from_secs(60);
 
-/// How Android begins.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    /// As after a power cut, with the data kept.
-    Cold,
-    /// Where the emulator last stopped, if it saved that.
-    Quick,
-    /// As new.
-    Wipe,
-}
-
 #[derive(Clone, Debug)]
 pub struct Request {
     pub avd: String,
@@ -43,30 +32,6 @@ pub struct Request {
     /// Turn on Developer Options and USB debugging.
     pub developer_options: bool,
     pub boot_limit: Duration,
-}
-
-/// An emulator with Android up.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Running {
-    pub avd: String,
-    pub serial: String,
-    /// Whether it was this call that started it.
-    pub started: bool,
-    /// Where the emulator writes its output, if this call started it.
-    pub log: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub enum Which {
-    Avd(String),
-    Serial(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Stopped {
-    pub avd: String,
-    pub serial: String,
-    pub stopped: bool,
 }
 
 /// An emulator that ran already.
@@ -84,30 +49,6 @@ struct Found {
 enum Begun {
     Found(Found),
     Launched(String, Boot),
-}
-
-impl Mode {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Cold => "cold",
-            Self::Quick => "quick",
-            Self::Wipe => "wipe",
-        }
-    }
-
-    fn options(self, headless: bool) -> Vec<String> {
-        let mut options = match self {
-            Self::Cold => vec!["-no-snapshot-load"],
-            Self::Quick => vec![],
-            Self::Wipe => vec!["-wipe-data"],
-        };
-        // The crash reporter would leave the process group, by which a launch is known.
-        options.extend(["-no-boot-anim", "-crash-report-mode", "disabled"]);
-        if headless {
-            options.extend(["-no-window", "-no-audio"]);
-        }
-        options.into_iter().map(str::to_owned).collect()
-    }
 }
 
 impl Engine<'_> {
@@ -332,31 +273,15 @@ impl Engine<'_> {
     /// Changes settings on an emulator that was just found to be the right one. The lock is
     /// still held, so it is not someone else's yet.
     fn set_up(&self, running: Running, request: &Request) -> Result<Running> {
-        const COMMAND: &str = "settings put global development_settings_enabled 1 && \
-                               settings put global adb_enabled 1";
         if !request.developer_options {
             return Ok(running);
         }
-        let problem = match self.world.shell(&running.serial, COMMAND) {
+        let problem = match self.world.shell(&running.serial, DEVELOPER_OPTIONS) {
             Ok(output) if output.exit_code == 0 => return Ok(running),
             Ok(output) => format!("it ended with status {}", output.exit_code),
             Err(problem) => problem,
         };
-        let refusal = Refusal::new(
-            Code::EmulatorSetupFailed,
-            format!(
-                "{} runs, but Developer Options could not be turned on: {problem}",
-                running.avd
-            ),
-        )
-        .with("avd", running.avd)
-        .with("serial", running.serial)
-        .with("started", running.started);
-        Err(match running.log {
-            Some(log) => refusal.with("log", log),
-            None => refusal,
-        }
-        .into())
+        Err(emulator::setup_failed(&running, &problem).into())
     }
 
     /// The caller canceled, but the emulator goes on. If it is up already, its reservation

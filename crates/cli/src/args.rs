@@ -27,6 +27,9 @@ pub enum Command {
     Avds,
     /// Save one screen as a PNG
     Screenshot(ScreenshotArgs),
+    /// Start or stop an emulator
+    #[command(subcommand)]
+    Emulator(Emulator),
     /// Reserve phones and emulators, so that nobody else uses them meanwhile
     #[command(subcommand, hide = !cfg!(feature = "test-leases"))]
     Lease(Lease),
@@ -75,6 +78,64 @@ pub struct ScreenshotArgs {
     pub display: Option<String>,
     #[command(flatten)]
     pub adb: AdbOptions,
+}
+
+#[derive(Subcommand)]
+pub enum Emulator {
+    /// Start an AVD, and wait until Android on it is up
+    Start(StartArgs),
+    /// Stop an emulator that nobody has leased
+    Stop(StopArgs),
+}
+
+#[derive(Args)]
+pub struct StartArgs {
+    /// The AVD's name
+    #[arg(value_name = "NAME", value_parser = parse_text)]
+    pub name: String,
+    /// How Android begins. Default: cold
+    #[arg(long, value_name = "MODE")]
+    pub mode: Option<StartMode>,
+    /// Without a window or sound. A lease's emulator never has them here
+    #[arg(long)]
+    pub headless: bool,
+    /// If it runs already, use it as it is
+    #[arg(long)]
+    pub reuse: bool,
+    /// Start the emulator of this lease of yours, if it is not running
+    #[arg(long, value_name = "ID", value_parser = parse_lease, conflicts_with = "mode")]
+    pub lease: Option<String>,
+    /// Turn on Developer Options and USB debugging
+    #[arg(long)]
+    pub developer_options: bool,
+    /// Give up if Android is not up after this long. Default: 3m
+    #[arg(long, value_name = "TIME", value_parser = parse_time)]
+    pub boot_timeout: Option<Duration>,
+    #[command(flatten)]
+    pub sdk: SdkOptions,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum StartMode {
+    /// As after a power cut, with the data kept
+    Cold,
+    /// Where it last stopped, if the emulator saved that
+    Quick,
+    /// As new. This erases the AVD's data
+    Wipe,
+}
+
+#[derive(Args)]
+#[command(group = clap::ArgGroup::new("which").required(true).args(["name", "device"]))]
+pub struct StopArgs {
+    /// The AVD's name
+    #[arg(value_name = "NAME", value_parser = parse_text)]
+    pub name: Option<String>,
+    /// The emulator's serial, instead of a name
+    #[arg(long, value_name = "SERIAL", value_parser = parse_text)]
+    pub device: Option<String>,
+    #[command(flatten)]
+    pub sdk: SdkOptions,
 }
 
 #[derive(Subcommand)]
