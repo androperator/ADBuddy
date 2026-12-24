@@ -363,7 +363,8 @@ removed or downgraded for it.
 
 - `--open` opens the app afterwards. This needs `aapt2` from the Android SDK Build-Tools. If it
   does not work, the app is installed all the same, so `ok` is `true`. `open` then has `opened`
-  `false`, a `code` and a `message`; or `null` if it was cut off and nobody knows. Without `--open`, `open` is `null`.
+  `false`, a `code` and a `message`. If opening was cut off, `opened` is `null`. Without
+  `--open`, `open` is `null`.
 - `INSTALL_FAILED` has the device's reason in `details.reason`, such as
   `INSTALL_FAILED_VERSION_DOWNGRADE`, if it gave one.
 - It gives up after 10 minutes, or `--timeout`.

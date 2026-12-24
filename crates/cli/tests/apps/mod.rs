@@ -340,6 +340,23 @@ fn a_device_that_goes_away_leaves_the_outcome_open() {
 }
 
 /// The connection breaks while the device's shell runs something. adb does not say so.
+/// It ends with 0 and counts the event, even if Android did not let it open the app.
+#[test]
+fn an_app_that_android_did_not_start_was_not_started() {
+    for (problem, outcome) in [
+        ("SecurityException", Value::Null),
+        ("RemoteException", json!("unknown")),
+    ] {
+        let monkey = format!(
+            "monkey() {{ echo '** Error: {problem} while injecting event.' >&2; echo 'Events injected: 1'; }}"
+        );
+        let reply = phone_with("", &monkey).does(&["app", "start", "com.a"]);
+        let details = &reply.error("APP_ACTION_FAILED")["details"];
+        assert_eq!(details["step"], "start");
+        assert_eq!(details["outcome"], outcome);
+    }
+}
+
 #[test]
 fn a_connection_that_breaks_leaves_the_outcome_open() {
     let clear: &[&str] = &["app", "clear", "com.a"];

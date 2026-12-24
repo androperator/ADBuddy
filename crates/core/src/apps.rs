@@ -144,7 +144,7 @@ fn take(adb: &Adb, device: &Device, package: &str, step: Step, session: Session)
             let icon = "android.intent.category.LAUNCHER";
             // It refuses to run on a device without physical keys if it may press one.
             let command = format!("monkey -p {app} -c {icon} --pct-syskeys 0 1");
-            (command, Some("Events injected:"))
+            (command, Some("Events injected: 1"))
         }
     };
     let message = format!("{package} on {} {}.", device.serial, step.failure());
@@ -188,7 +188,7 @@ pub(crate) struct Answer {
 
 /// How lines start that say that nothing was done. What `am start` opens comes first, with the
 /// whole link, so only the start of a line counts.
-const REFUSALS: [&str; 15] = [
+const REFUSALS: [&str; 17] = [
     "Error:",
     "Error type",
     "Exception",
@@ -196,7 +196,9 @@ const REFUSALS: [&str; 15] = [
     "java.lang.",
     "Failed to set property",
     "Failure [",
+    "Failure - ",
     "** No activities found",
+    "** Error: SecurityException",
     "** SYS_KEYS has no physical keys",
     "No shell command implementation",
     "cmd: Can't find service",
@@ -216,7 +218,9 @@ impl Answer {
             // All that `pm clear` says.
             || said.lines().any(|line| line.trim() == "Failed")
             || matches!(self.status, 126 | 127);
-        let is_proven = proof.map_or(!is_refused, |it| self.has_line(&[it]));
+        // `monkey` goes on and ends with 0 when an app does not start. Only its problems start so.
+        let is_done = |it| self.has_line(&[it]) && !self.has_line(&["** "]);
+        let is_proven = proof.map_or(!is_refused, is_done);
         if self.status == 0 && is_proven {
             Ok(())
         } else if is_refused {
@@ -342,7 +346,20 @@ mod tests {
                 success,
                 "refused",
             ),
+            (
+                0,
+                "** Error: SecurityException while injecting event.\nEvents injected: 1",
+                Some("Events injected: 1"),
+                "refused",
+            ),
+            (1, "Failure - not installed for 0", success, "refused"),
             // The program or a part of Android ended in the middle.
+            (
+                0,
+                "** Error: RemoteException while injecting event.\nEvents injected: 1",
+                Some("Events injected: 1"),
+                "unknown",
+            ),
             (137, "", None, "unknown"),
             (
                 1,
