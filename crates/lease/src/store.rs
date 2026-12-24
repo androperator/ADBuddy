@@ -100,6 +100,10 @@ impl Store {
         let deadline = Instant::now() + wait;
         let lock = self.prepare()?;
         loop {
+            // Whatever the lock is for has not begun.
+            if cancel.is_some_and(Cancel::is_requested) {
+                return Err(Error::Canceled);
+            }
             // SAFETY: `flock` takes no pointers, and `lock` is open.
             if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
                 return Ok(Section { store: self, lock });
@@ -113,9 +117,6 @@ impl Store {
                     &self.lock_file(),
                     format!("cannot lock: {error}"),
                 ));
-            }
-            if cancel.is_some_and(Cancel::is_requested) {
-                return Err(Error::Canceled);
             }
             if Instant::now() >= deadline {
                 return Err(Error::LockTimeout {

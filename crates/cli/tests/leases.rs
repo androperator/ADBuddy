@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -296,6 +296,8 @@ fn notes_who_leases_from_where() {
     let found = owner(fixture.command(acquire).current_dir(here.join("avd")));
     assert_eq!(found["worktree"], here.to_str().unwrap());
 
+    // One that is not there would end the lease at once.
+    fixture.fails(&format!("{acquire} --worktree avdd"), "USAGE");
     // Whoever checks later does so from another folder.
     let found = owner(&mut fixture.command(&format!("{acquire} --worktree avd --owner x")));
     assert_eq!(found["worktree"], here.join("avd").to_str().unwrap());
@@ -355,7 +357,7 @@ fn a_cancel_while_the_adb_server_starts_changes_nothing() {
     let adb = folder.join("adb");
     std::fs::write(&adb, "#!/bin/sh\ntouch \"$0.started\"\nexec sleep 60\n").unwrap();
     std::fs::set_permissions(&adb, PermissionsExt::from_mode(0o755)).unwrap();
-    // A launch that is still there, for a lease that has ended.
+    // `recover` may clear it, because its time is over.
     let record = json!({
         "schema": 2, "kind": "lease", "avd": "Pixel", "path": folder.join("avd/Pixel.avd"),
         "createdAt": "2020-01-01T00:00:00.000Z", "updatedAt": "2020-01-01T00:00:00.000Z",
@@ -378,7 +380,9 @@ fn a_cancel_while_the_adb_server_starts_changes_nothing() {
             .arg(&adb)
             .stdout(Stdio::piped());
         let child = command.spawn().unwrap();
+        let give_up = Instant::now() + Duration::from_secs(20);
         while !started.exists() {
+            assert!(Instant::now() < give_up, "{args} did not start adb");
             std::thread::sleep(Duration::from_millis(10));
         }
         // SAFETY: It only sends a signal, to a child that has not been waited for.

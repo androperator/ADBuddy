@@ -208,10 +208,8 @@ mod mac {
         let worktree = match (&args.worktree, &args.owner_host) {
             (Some(folder), _) if folder.is_absolute() => Some(folder.clone()),
             (Some(folder), None) if !folder.as_os_str().is_empty() => {
-                let folder = folder
-                    .canonicalize()
-                    .or_else(|_| std::path::absolute(folder));
-                Some(folder.map_err(|error| {
+                // One that is not there would end the lease at once.
+                Some(folder.canonicalize().map_err(|error| {
                     Error::new(Code::Usage, format!("--worktree cannot be used: {error}"))
                 })?)
             }

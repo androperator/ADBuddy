@@ -396,6 +396,8 @@ fn file_ready(
     session: Session,
     replaced: Option<Held>,
 ) -> Result<Outcome> {
+    // Marking it took time. The mark alone means nothing.
+    fleet.engine.refuse_if_canceled()?;
     let reclaimed = replaced.as_ref().and_then(leased_id);
     let state = LeaseState::Ready { session };
     let mut record = new_lease(fleet, avd, request, lease, place, None, state);

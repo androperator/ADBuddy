@@ -217,6 +217,7 @@ impl Engine<'_> {
         if !stop && !held.is_stopping() {
             match &state {
                 Ok(DeviceState::Ours(_)) => {
+                    self.refuse_if_canceled()?;
                     held.clear_marker()
                         .map_err(|cannot| cannot.refusal().with("lease", lease))?;
                     held.into_idle()?;

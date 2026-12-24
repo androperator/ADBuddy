@@ -811,6 +811,13 @@ fn nothing_begins_once_it_is_canceled() {
     assert_eq!(it.records(), json!({}));
     assert_eq!(it.world.events(), Vec::<String>::new());
 
+    let it = phone_situation(Some("hold"));
+    let before = it.phone_records();
+    it.cancel.request();
+    let unhold = json!({ "name": "unhold", "phone": "PHONE1" });
+    assert_eq!(it.run(&unhold)["code"], "CANCELED");
+    assert_eq!(it.phone_records(), before);
+
     let it = situation("ready lease, adopted", "other emulator", json!({}));
     let before = it.records();
     it.cancel.request();
@@ -819,59 +826,97 @@ fn nothing_begins_once_it_is_canceled() {
     assert_eq!(it.world.events(), Vec::<String>::new());
 }
 
-/// Cancels at every point of an operation in turn. Unless a stop or a boot is on record by
-/// then, none begins. The only exception is while the record of it is made: that takes up to
-/// three steps, for its ID and times, and no time.
+/// Cancels at every point of an operation in turn. As long as nothing has changed by then,
+/// nothing does, and no emulator is stopped or started unless that is on record already. The
+/// only exception is while a record is made, which takes no time. That is up to three steps,
+/// for its ID and times, and one more for a release, which clears its mark first.
 fn cancels_anywhere(new: impl Fn() -> Situation, name: &str, operation: &Value) {
-    let is_begun = |records: &Value| {
-        let mut records = records.as_object().unwrap().values();
+    let at = format!("{name} | {operation}");
+    let is_begun = |state: &Value| {
+        let mut records = state[0].as_object().unwrap().values();
         records.any(|it| it["state"] == "stopping" || it["state"] == "booting")
     };
     let mut late = Vec::new();
     for steps in 0.. {
         let it = new();
-        let before = std::rc::Rc::new(std::cell::RefCell::new(None));
-        let (seen, cancel, store) = (before.clone(), it.cancel.clone(), it.store.clone());
+        let root = it.store.root().to_owned();
+        let state = move |world: &simulation::Simulation| {
+            let mut events = world.events();
+            events.retain(|event| !event.starts_with("read"));
+            let files = |name| Situation::files(root.join(name));
+            json!([files("leases"), files("phones"), events])
+        };
+        let first = state(&it.world);
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (then, cancel, look) = (seen.clone(), it.cancel.clone(), state.clone());
         let on_step = move |world: &simulation::Simulation| {
             cancel.request();
-            let records = Situation::files(store.root().join("leases"));
-            seen.replace(Some((records, world.events())));
+            then.replace(Some(look(world)));
         };
         it.world.on_step.replace(Some((steps, Box::new(on_step))));
         let result = it.run(operation);
-        let Some((records, events)) = before.take() else {
-            assert!(steps > 10, "{name} | {operation}: {result}");
-            assert!(result["code"].is_null(), "{name} | {operation}: {result}");
-            assert!(late.len() <= 3, "{name} | {operation}: {late:#?}");
+        let last = state(&it.world);
+        let Some(then) = seen.take() else {
+            assert!(steps > 0, "{at}: {result}");
+            assert!(result["code"].is_null() && last != first, "{at}: {result}");
+            assert!(late.len() <= 4, "{at}: {late:#?}");
             return;
         };
-        if !is_begun(&records) && (it.world.events() != events || is_begun(&it.records())) {
-            let events = it.world.events();
-            late.push(format!("step {steps}: {result}, {events:?}"));
+        let changed = then == first && last != first;
+        let begun = !is_begun(&then) && then[2] != last[2];
+        if changed || begun {
+            late.push(format!("step {steps}: {result}, {last}"));
+        } else if last == first {
+            assert_eq!(result["code"], "CANCELED", "{at} | step {steps}");
         }
     }
+}
+
+/// A phone after `before`, if anything.
+fn phone_situation(before: Option<&str>) -> Situation {
+    let phones = json!([{ "serial": "PHONE1", "hardware": "PHONE1", "bootId": "boot" }]);
+    let world = world(&device("nothing"), json!({ "phones": phones }));
+    let it = Situation::new(&json!({ "records": {}, "world": world }));
+    if let Some(name) = before {
+        let done = it.run(&json!({ "name": name, "phone": "PHONE1" }));
+        assert!(done["ok"].is_object(), "{done}");
+    }
+    it
 }
 
 #[test]
 fn nothing_begins_after_a_cancel_at_any_point() {
     let ready = "ready lease, seen launch";
     let expired = "expired ready lease, seen launch";
-    let reclaim = acquire(json!({ "reclaim": true }));
+    let mut cases = Vec::new();
+    for device in ["launched emulator", "hung launched emulator"] {
+        cases.push((ready, device, release(true)));
+        cases.push((ready, device, restart()));
+        cases.push((expired, device, recover()));
+    }
+    let taking = json!({ "takeRunning": true, "reclaim": true });
+    cases.extend([
+        (ready, "launched emulator", release(false)),
+        ("idle", "other emulator", acquire(json!({}))),
+        (expired, "launched emulator", acquire(taking)),
+        (expired, "nothing", acquire(json!({ "reclaim": true }))),
+    ]);
     std::thread::scope(|scope| {
-        for device in ["launched emulator", "hung launched emulator"] {
-            for (lease, operation) in [
-                (ready, release(true)),
-                (ready, restart()),
-                (expired, recover()),
-            ] {
-                let new = move || situation(lease, device, json!({}));
-                scope.spawn(move || cancels_anywhere(new, device, &operation));
-            }
+        for (lease, device, operation) in cases {
+            let new = move || situation(lease, device, json!({}));
+            scope.spawn(move || cancels_anywhere(new, device, &operation));
         }
-        let new = || situation(expired, "nothing", json!({}));
-        scope.spawn(move || cancels_anywhere(new, "nothing", &reclaim));
         let new = || free(json!({}));
         scope.spawn(move || cancels_anywhere(new, "free", &acquire(json!({}))));
+        for (before, name) in [
+            (None, "acquirePhone"),
+            (None, "hold"),
+            (Some("acquirePhone"), "hold"),
+        ] {
+            let operation = json!({ "name": name, "phone": "PHONE1" });
+            let new = move || phone_situation(before);
+            scope.spawn(move || cancels_anywhere(new, "phone", &operation));
+        }
     });
 }
 
