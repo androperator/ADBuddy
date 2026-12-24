@@ -18,7 +18,9 @@ new keyframe, with fresh codec headers and timestamps starting at zero. It does
 not restart capture or re-encode video. Rotation within the locked canvas and
 encoder restarts that retain the same dimensions do not create another clip.
 Each finalized clip is exposed through a numbered temporary filename; unfinished
-files are excluded. Swift preserves completed clips on a later failure, names
+files are excluded. This works on disks without hard links, such as exFAT, and also
+after the program that started the recorder is gone. The recorder says when the
+first clip has started. Swift preserves completed clips on a later failure, names
 and frames them separately, and reports the session once.
 The existing three-minute limit remains. The selected percentage limits the
 longest dimension; the encoder may round dimensions to its required alignment.

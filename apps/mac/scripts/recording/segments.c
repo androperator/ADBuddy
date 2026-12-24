@@ -3,6 +3,10 @@
  * Keep the upstream transport and packet queue; start a new MP4 at a keyframe
  * when the encoded dimensions change. No decoder, encoder, or server restart.
  */
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 struct adbuddy_segment {
@@ -47,12 +51,14 @@ adbuddy_finish_segment(struct adbuddy_segment *segment, int64_t next_pts) {
     }
     avformat_free_context(segment->ctx);
     segment->ctx = NULL;
-    // Only completed MP4s are exposed to the Swift service. link() refuses to
-    // replace an existing file, even if the destination appears during capture.
-    if (ok && link(segment->partial_path, segment->path) < 0) {
+    // Only completed MP4s get their final name. Both names belong to this recording
+    // alone, so nothing is replaced. Hard links would not work on every disk, such as exFAT.
+    if (!ok) {
+        unlink(segment->partial_path);
+    } else if (rename(segment->partial_path, segment->path) < 0) {
+        LOGE("Could not name the clip %s: %s", segment->partial_path, strerror(errno));
         ok = false;
     }
-    unlink(segment->partial_path);
     if (ok) {
         LOGI("ADBuddy clip saved: %s (%dx%d)", segment->path,
              segment->width, segment->height);
@@ -131,6 +137,9 @@ adbuddy_record_segments(struct sc_recorder *recorder) {
         LOGE("ADBuddy segmented recording requires video-only capture at orientation 0");
         return false;
     }
+    // If the program that reads our messages is gone, the next one must not end us
+    // before the clip is finished.
+    signal(SIGPIPE, SIG_IGN);
     // The upstream packet sink initializes codec parameters on this context.
     recorder->ctx = avformat_alloc_context();
     if (!recorder->ctx) {
@@ -193,6 +202,11 @@ adbuddy_record_segments(struct sc_recorder *recorder) {
             if (!ok) {
                 av_packet_free(&packet);
                 break;
+            }
+            if (count == 1) {
+                LOGI("ADBuddy recording started");
+                // Through a pipe, the message would otherwise wait for the end.
+                fflush(stdout);
             }
         }
         if (!adbuddy_write_previous(&segment, packet->pts)) {
