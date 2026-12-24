@@ -19,11 +19,14 @@ codes. `crates/lease` is device leases for emulators and phones: the shared lock
 starting a program that is on record before it runs, and every lease operation.
 [How leases work](leases.md) has the rules.
 
-Only a release build uses the leases of the Mac it runs on. A development build refuses,
-so no test can touch them, whatever it forgets. `ADBUDDY_TEST_LEASE_ROOT` names another
-folder for either build, but only one with a file `made-for-tests` in it, which the real one
-never has. Anything that runs a release build to check it has to set that variable, as
-`scripts/check_cli.sh` does.
+Only a build made with `--release` uses the leases of the Mac it runs on, and that includes
+the prereleases. A debug build refuses, so no test can touch them, whatever it forgets.
+`ADBUDDY_TEST_LEASE_ROOT` names another folder for either build, but only one with a file
+`made-for-tests` in it, which the real one never has. Such a folder knows nothing of who has
+leased this Mac's devices. So it also needs an adb server and an AVD folder of its own, named
+by `ANDROID_ADB_SERVER_PORT` and `ANDROID_AVD_HOME`, and `adbuddy` refuses the usual ones.
+Anything that runs a release build to check it has to set all three, as `scripts/check_cli.sh`
+does.
 
 The lease files are shared with `@androperator/emulator` 0.4, so their fields, folder
 and lock cannot change while anyone still uses that. The tests in `crates/lease` run

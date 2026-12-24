@@ -3,8 +3,7 @@
 //! One folder per account holds a lock and one small file per device in use. Everything
 //! that changes a lease, or a leased device, does so while holding the lock.
 //!
-//! The `adbuddy` command does not offer leases yet. They exist only on Macs, so elsewhere this
-//! crate is empty.
+//! Leases exist only on Macs, so elsewhere this crate is empty.
 #![cfg(target_os = "macos")]
 
 pub mod acquire;

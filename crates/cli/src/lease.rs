@@ -39,7 +39,6 @@ pub fn is_supported() -> bool {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::ffi::{OsStr, OsString};
     use std::path::PathBuf;
     use std::process::Command;
     use std::time::{Duration, Instant};
@@ -49,12 +48,12 @@ mod mac {
     use adbuddy_core::process::{self, Cancel, Limits};
     use adbuddy_core::{Code, Error, Result, sdk};
     use adbuddy_lease::acquire::{Request, Wanted};
-    use adbuddy_lease::avds;
     use adbuddy_lease::boot::Start;
     use adbuddy_lease::engine::Engine;
     use adbuddy_lease::records::Owner;
     use adbuddy_lease::store::{LOCK_WAIT, Store};
     use adbuddy_lease::{Mac, phones};
+    use adbuddy_lease::{avds, endpoint};
     use serde_json::{Value, json};
 
     use crate::args::{AcquireArgs, Form, Lease, SdkOptions, StartOptions, Switch};
@@ -68,8 +67,7 @@ mod mac {
         work: impl FnOnce(&Engine) -> Result<T>,
     ) -> Result<T> {
         let host = Host::from_process();
-        let named = host.vars.get(TEST_ROOT).map(OsString::as_os_str);
-        let store = Store::new(root(named, cfg!(debug_assertions))?);
+        let store = Store::new(root(&host, cfg!(debug_assertions))?);
         let choice = choice(options);
         // Not every command needs them, and one that does says what is missing.
         let adb = Adb::locate(&choice, &host);
@@ -162,25 +160,35 @@ mod mac {
         }
     }
 
-    /// The folder with the leases. A development build never uses the real one, so that no
-    /// test can, whatever it forgets.
-    fn root(named: Option<&OsStr>, is_development: bool) -> Result<PathBuf> {
-        let not_ready = |message: String| Error::new(Code::LeasesNotReady, message);
-        let Some(named) = named.map(PathBuf::from) else {
-            if is_development {
-                let message = "A development build of adbuddy does not use this Mac's leases.";
-                return Err(not_ready(message.into()));
+    /// The folder with the leases. A debug build never uses the real one, so that no test can,
+    /// whatever it forgets.
+    fn root(host: &Host, is_debug_build: bool) -> Result<PathBuf> {
+        let not_ready = |message: &str| Err(Error::new(Code::LeasesNotReady, message));
+        let Some(named) = host.vars.get(TEST_ROOT).map(PathBuf::from) else {
+            if is_debug_build {
+                return not_ready("A debug build of adbuddy does not use this Mac's leases.");
             }
             return Store::default_root().ok_or_else(|| {
                 Error::new(Code::LeaseStoreError, "This account has no home folder.")
             });
         };
         // Whatever names a path has, only a folder made for tests has this in it.
-        if named.is_absolute() && named.join("made-for-tests").is_file() {
-            return Ok(named);
+        if !named.is_absolute() || !named.join("made-for-tests").is_file() {
+            return not_ready("ADBUDDY_TEST_LEASE_ROOT does not name a folder made for tests.");
         }
-        let message = format!("{TEST_ROOT} does not name a folder made for tests.");
-        Err(not_ready(message))
+        // There, nothing says which of this Mac's devices and AVDs someone has leased.
+        if endpoint::resolve(host)? == 5037 {
+            return not_ready(
+                "Leases for tests need an adb server of their own, named by \
+                 ANDROID_ADB_SERVER_PORT.",
+            );
+        }
+        if avds::home(host) == avds::home(&Host::default()) {
+            return not_ready(
+                "Leases for tests need an AVD folder of their own, named by ANDROID_AVD_HOME.",
+            );
+        }
+        Ok(named)
     }
 
     fn wanted(args: &AcquireArgs) -> Wanted {
@@ -263,26 +271,57 @@ mod mac {
 
     #[cfg(test)]
     mod tests {
+        use std::path::Path;
+
         use super::*;
 
-        #[test]
-        fn only_a_released_program_uses_the_real_leases() {
-            let folder = tempfile::tempdir().unwrap();
-            let real = Store::default_root().unwrap();
-            assert_eq!(root(None, false).unwrap(), real);
-            assert_eq!(root(None, true).unwrap_err().code, Code::LeasesNotReady);
+        fn host(vars: &[(&str, &Path)]) -> Host {
+            let vars = vars.iter().map(|(name, value)| {
+                let value = value.as_os_str().to_owned();
+                ((*name).to_owned(), value)
+            });
+            Host {
+                vars: vars.collect(),
+                ..Host::default()
+            }
+        }
 
-            for is_development in [true, false] {
-                let path = folder.path().join(is_development.to_string());
-                let refused = [OsStr::new(""), OsStr::new("leases"), path.as_os_str()];
-                for named in refused.into_iter().chain([real.as_os_str()]) {
-                    let error = root(Some(named), is_development).unwrap_err();
-                    assert_eq!(error.code, Code::LeasesNotReady, "{named:?}");
+        #[test]
+        fn only_a_release_build_uses_the_real_leases() {
+            let real = Store::default_root().unwrap();
+            assert_eq!(root(&host(&[]), false).unwrap(), real);
+            let refused = |host: &Host, is_debug_build| {
+                let error = root(host, is_debug_build).unwrap_err();
+                assert_eq!(error.code, Code::LeasesNotReady, "{host:?}");
+            };
+            refused(&host(&[]), true);
+
+            let folder = tempfile::tempdir().unwrap();
+            let (made, link) = (folder.path().join("made"), folder.path().join("link"));
+            std::fs::create_dir(&made).unwrap();
+            std::fs::write(made.join("made-for-tests"), "").unwrap();
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let port = ("ANDROID_ADB_SERVER_PORT", Path::new("1"));
+            let avds = ("ANDROID_AVD_HOME", folder.path());
+            for is_debug_build in [true, false] {
+                let missing = folder.path().join("missing");
+                for named in [Path::new(""), Path::new("made"), &missing, &real, &link] {
+                    refused(&host(&[(TEST_ROOT, named), port, avds]), is_debug_build);
                 }
-                std::fs::create_dir(&path).unwrap();
-                std::fs::write(path.join("made-for-tests"), "").unwrap();
-                let named = root(Some(path.as_os_str()), is_development);
-                assert_eq!(named.unwrap(), path);
+                let own = (TEST_ROOT, made.as_path());
+                assert_eq!(
+                    root(&host(&[own, port, avds]), is_debug_build).unwrap(),
+                    made
+                );
+
+                // Its leases say nothing about this Mac's own devices and AVDs.
+                refused(&host(&[own, avds]), is_debug_build);
+                let usual = ("ANDROID_ADB_SERVER_PORT", Path::new("5037"));
+                refused(&host(&[own, usual, avds]), is_debug_build);
+                refused(&host(&[own, port]), is_debug_build);
+                let usual = adbuddy_lease::avds::home(&Host::default()).unwrap();
+                let usual = ("ANDROID_AVD_HOME", usual.as_path());
+                refused(&host(&[own, port, usual]), is_debug_build);
             }
         }
     }

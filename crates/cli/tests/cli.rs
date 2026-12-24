@@ -388,7 +388,7 @@ fn starts_no_emulator_where_that_needs_leases() {
         &["emulator", "stop", "None"],
     ] {
         let code = if is_supported {
-            // This is a development build, and no folder for tests is named.
+            // This is a debug build, and no folder for tests is named.
             "LEASES_NOT_READY"
         } else {
             "EMULATOR_NOT_FOUND"

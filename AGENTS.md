@@ -55,7 +55,9 @@ npm ci --ignore-scripts --prefix crates/lease/tests/old-engines
 
 Never run these tests with `--release`, and never run a release build's `lease` or `emulator`
 commands to try something out: it uses this Mac's real leases, which other people and agents
-depend on. Set `ADBUDDY_TEST_LEASE_ROOT` to a folder with a file `made-for-tests` in it.
+depend on. To try them safely, set all three of these: `ADBUDDY_TEST_LEASE_ROOT` to a folder
+with a file `made-for-tests` in it, `ANDROID_AVD_HOME` to another temporary folder, and
+`ANDROID_ADB_SERVER_PORT` to a port where no adb server with other people's devices runs.
 
 To run only some of the lease tests, run `cargo build --examples` first. They use a
 program from there, and would otherwise use an old one. After changing what a lease

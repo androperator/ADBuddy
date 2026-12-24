@@ -15,7 +15,7 @@ It is under development. Its commands can still change between development build
 | `adbuddy version` | Shows which `adbuddy` this is |
 | `adbuddy capabilities` | Shows what this `adbuddy` can do |
 
-Only `emulator` changes anything on a device or an AVD. Run a command with `--help` for its options.
+Only `emulator` and `lease` change anything on a device or an AVD. Run a command with `--help` for its options.
 
 ## Installing
 
@@ -277,7 +277,7 @@ adbuddy lease release --lease 1a2b3c4d
 ### Results
 
 `expiresAt` is a time in UTC and `expiresInSeconds` counts from now. A lease that has expired
-has a negative number.
+has a negative number. What is not known, or does not apply, is `null`.
 
 | Command | `data` for an emulator | `data` for a phone |
 | --- | --- | --- |
@@ -304,7 +304,7 @@ has a negative number.
   stopped and the record removed), `discarded` (another emulator runs the AVD now, so only the
   record was removed), `removed`, `skipped` or `kept`; `code` says why it was one of the last
   two. `inconsistent` is what an interrupted SDK command may have left behind, and
-  `groupMembers` are processes that may be left of it.
+  `groupMembers` are processes that may be left of a removed emulator or command.
 
 `status` has `avds`, `phones`, `orphans`, `unidentified`, `maintenance`, `endpoint` (the `adb`
 server) and `root` (the folder of the records):
@@ -317,7 +317,8 @@ server) and `root` (the folder of the records):
   `idle` (left running by a finished lease), `reserved`, `stopping`, `unleased-running`, `hold`
   or `corrupt`.
 - The `holder` of an AVD also describes records that are not leases, so it has `kind`,
-  `recordState`, `note` and `heldAs` (the name the record is filed under) as well.
+  `recordState`, `note` and `heldAs` (the name the record is filed under) as well. If `kind`
+  is not `lease`, its `lease` is only the record's own ID, and nobody is named.
 - `orphans` are records of AVDs that are not there, with `holder` and `recordFiles`.
   `unidentified` are devices that did not say what they are, with `serial` and `reason`.
 
@@ -390,7 +391,7 @@ server) and `root` (the folder of the records):
 | `LEASE_STORE_ERROR` | The lease files cannot be used |
 | `LEASE_UNSUPPORTED_PLATFORM` | Leases need a Mac with Apple silicon |
 | `LEASE_WRONG_DEVICE` | The lease is for another device |
-| `LEASES_NOT_READY` | This is a development build of `adbuddy`, or `ADBUDDY_TEST_LEASE_ROOT` is set. See [the architecture page](architecture.md#parts) |
+| `LEASES_NOT_READY` | This `adbuddy` was built without `--release`, or `ADBUDDY_TEST_LEASE_ROOT` is set to something it cannot use. See [the architecture page](architecture.md#parts) |
 | `PHONE_NOT_CONNECTED` | No connected phone answers by this name |
 | `PHONE_ON_HOLD` | The phone's owner keeps everyone off it |
 | `PHONE_UNIDENTIFIED` | It cannot be told which phone this is |

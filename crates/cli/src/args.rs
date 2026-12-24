@@ -385,11 +385,9 @@ pub enum Switch {
     Off,
 }
 
-/// Leaves out what this build does not offer yet.
 pub fn command_names() -> Vec<String> {
     Cli::command()
         .get_subcommands()
-        .filter(|command| !command.is_hide_set())
         .map(|command| command.get_name().to_owned())
         .collect()
 }
