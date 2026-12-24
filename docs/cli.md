@@ -337,7 +337,8 @@ Leases only work if everyone respects them, and `adb` itself knows nothing of th
 is a program named `adb` that runs the real one only for a device that you have leased.
 
 ```sh
-export PATH="$(adbuddy guard path | jq -r .data.folder):$PATH"
+adbuddy guard path                        # {"ok":true,"data":{"folder":"/some/where/guard"}}
+export PATH="/some/where/guard:$PATH"
 export ADBUDDY_LEASE=0123abcd
 adb shell getprop ro.build.version.sdk
 ```
@@ -353,7 +354,11 @@ adb shell getprop ro.build.version.sdk
 - The device is the leased one. `-s` or `ANDROID_SERIAL` may name it, by the serial that `adb`
   lists, and naming another is refused.
 - Before each command the guard makes sure of the lease, as `lease check` does. The command then
-  reaches only the connection that was checked, even if another device gets the same serial.
+  goes to the connection that was checked, even if another device gets the same serial.
+- `adb wait-for-device` waits for the leased device, at most until the lease ends. Use it after
+  `adb root` and `adb unroot`, which do not wait for the device themselves here.
+- After installing another version of `adbuddy`, run `guard path` again and look at `guard
+  status`: without the folder, `adb` is the real one again.
 - Input, output and exit status are those of the real `adb`. A refusal is on stderr, begins with
   `adb: refused by adbuddy:` and has the exit status 1.
 
@@ -373,7 +378,9 @@ would then restart the server.
 
 It guards against mistakes, not against someone who wants to get around it: the real `adb` still
 works by its path. It does not see what a command does on the device, so `adb shell reboot` ends
-an emulator's lease, and `adb forward` can take a local port that someone else uses.
+an emulator's lease, and `adb forward` can take or remove a local port that someone else uses.
+If the server restarts just after the check, a command can fail or, in theory, reach another
+device.
 
 ## Error codes
 

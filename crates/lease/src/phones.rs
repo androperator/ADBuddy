@@ -226,13 +226,6 @@ impl Device {
     }
 }
 
-fn wrong_phone(lease: &str, phone: &str) -> Refusal {
-    let message = format!("Lease {lease} is for {phone}.");
-    Refusal::new(Code::LeaseWrongDevice, message)
-        .with("lease", lease)
-        .with("phone", phone)
-}
-
 fn unidentified(transports: &[Transport]) -> Vec<Unidentified> {
     let silent = transports.iter().filter_map(|transport| {
         Some(Unidentified {
@@ -600,16 +593,33 @@ impl Engine<'_> {
         }))
     }
 
+    /// The lease's phone, which has to be the one that the caller names, if any.
+    fn leased_phone(
+        &self,
+        transports: &[Transport],
+        lease: &str,
+        phone: &str,
+        serial: Option<&str>,
+    ) -> Result<Connected> {
+        let found = connected(transports, phone, serial)?;
+        if serial.is_some_and(|serial| found.serial != serial) {
+            return Err(Refusal::new(
+                Code::LeaseWrongDevice,
+                format!("Lease {lease} is for {phone}."),
+            )
+            .with("lease", lease)
+            .with("phone", phone)
+            .with("transports", found.transports)
+            .into());
+        }
+        Ok(found)
+    }
+
     /// Makes sure that the caller still holds the lease, and that its phone answers. A
     /// phone that restarted is still the same phone.
     pub fn check_phone(&self, lease: &str, serial: Option<&str>) -> Result<Checked> {
         let (phone, _) = self.phone_lease_in_force(&self.lock()?, lease)?;
-        let found = connected(&self.transports()?, &phone, serial)?;
-        if serial.is_some_and(|serial| found.serial != serial) {
-            return Err(wrong_phone(lease, &phone)
-                .with("transports", found.transports)
-                .into());
-        }
+        let found = self.leased_phone(&self.transports()?, lease, &phone, serial)?;
         // Reading the phone took time, and the lease may have ended meanwhile.
         let (_, expires) = self.phone_lease_in_force(&self.lock()?, lease)?;
         Ok(Checked {
@@ -626,16 +636,10 @@ impl Engine<'_> {
         // Over USB, adb knows a phone by its hardware serial.
         let usual = device.unwrap_or(&phone);
         let mut transports = self.transports_that(|serial| serial == usual)?;
-        if device.is_none() && connected(&transports, &phone, None).is_err() {
+        if connected(&transports, &phone, device).is_err() {
             transports = self.transports()?;
         }
-        if let (Some(serial), [only]) = (device, transports.as_slice())
-            && let Ok((_, at_its_end)) = &only.device
-            && !matches!(at_its_end, Device::Phone { phone: this, .. } if *this == phone)
-        {
-            return Err(wrong_phone(lease, &phone).with("serial", serial).into());
-        }
-        let found = connected(&transports, &phone, device)?;
+        let found = self.leased_phone(&transports, lease, &phone, device)?;
         let mut answered = transports
             .iter()
             .filter(|it| it.serial == found.serial)

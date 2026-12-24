@@ -223,15 +223,18 @@ fn a_permit_is_for_the_leased_phone_and_its_connection() {
     assert_eq!(it.world.events()[asked..], ["read PHONE1", "read PHONE1"]);
     assert_eq!(refused("PHONE3"), Code::LeaseWrongDevice);
     assert_eq!(refused("10.0.0.6:5555"), Code::LeaseWrongDevice);
-    assert_eq!(refused("PHONE2"), Code::PhoneNotConnected);
-    assert_eq!(refused(WIFI), Code::PhoneNotConnected);
-    assert_eq!(refused("emulator-5554"), Code::PhoneNotConnected);
+    // Also if nothing answers there: the leased phone is connected.
+    for device in ["PHONE2", WIFI, "emulator-5554"] {
+        assert_eq!(refused(device), Code::LeaseWrongDevice);
+    }
 
     // Without its cable it has to be looked for.
     others(WIFI);
     for device in [None, Some(WIFI)] {
         assert_eq!(permit(device).unwrap(), (WIFI.into(), 102, true));
     }
+    assert_eq!(refused(PHONE), Code::LeaseWrongDevice);
+    it.world.replace("phones", json!([]));
     assert_eq!(refused(PHONE), Code::PhoneNotConnected);
     assert_eq!(it.phone_records(), before);
 }

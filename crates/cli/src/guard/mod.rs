@@ -17,15 +17,14 @@ use adbuddy_core::process::{Cancel, Stopped};
 use adbuddy_core::{Code, Error, wire};
 use adbuddy_lease::engine::{Engine, Permit};
 use adbuddy_lease::host::{Lookup, Process, listeners, look_up};
-use adbuddy_lease::world::World;
 use adbuddy_lease::{Mac, endpoint};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use verbs::{Call, Rule};
 
 use crate::{hints, lease, signals};
 
-/// Set to the guard's own process ID, which the program it becomes keeps.
-const GUARD_PID: &str = "ADBUDDY_GUARD_PID";
+/// Set for whatever the guard runs. An `adb` that is a script may lead back to the guard.
+const GUARDED: &str = "ADBUDDY_GUARDED";
 /// The second is what the older tool calls it.
 const LEASE: [&str; 2] = ["ADBUDDY_LEASE", "EMULATOR_LEASE"];
 const ANSWER: Duration = Duration::from_secs(10);
@@ -36,9 +35,12 @@ pub fn is_called() -> bool {
     name.is_some_and(|name| Path::new(&name).file_name().is_some_and(|it| it == "adb"))
 }
 
+#[derive(Debug)]
 struct Refused {
     message: String,
     hint: Option<String>,
+    /// What hints refer to.
+    details: Map<String, Value>,
 }
 
 impl Refused {
@@ -46,6 +48,7 @@ impl Refused {
         Self {
             message: message.into(),
             hint: Some(hint.into()),
+            details: Map::new(),
         }
     }
 }
@@ -56,7 +59,13 @@ impl<E: Into<Error>> From<E> for Refused {
         let code = json!(error.code);
         Self {
             message: format!("{} ({})", error.message, code.as_str().unwrap_or_default()),
-            hint: hints::for_error(&error),
+            hint: match error.code {
+                Code::AdbNotFound => Some(
+                    "Set ADB_PATH to the adb in an Android SDK's platform-tools folder.".into(),
+                ),
+                _ => hints::for_error(&error),
+            },
+            details: error.details,
         }
     }
 }
@@ -72,6 +81,9 @@ pub fn run() -> ExitCode {
             if let Some(hint) = refused.hint {
                 eprintln!("hint: {hint}");
             }
+            if !refused.details.is_empty() {
+                eprintln!("details: {}", Value::Object(refused.details));
+            }
             ExitCode::FAILURE
         }
     }
@@ -82,8 +94,7 @@ fn guard(host: &Host, arguments: &[OsString]) -> Result<ExitCode, Refused> {
     if !lease::is_supported() {
         return Err(lease::unsupported().into());
     }
-    let own_pid = std::process::id().to_string();
-    if host.vars.get(GUARD_PID).is_some_and(|pid| *pid == *own_pid) {
+    if host.vars.contains_key(GUARDED) {
         return Err(Refused::new(
             "The adb that it found leads back to adbuddy.",
             "Set ADB_PATH to the adb in an Android SDK's platform-tools folder.",
@@ -91,19 +102,19 @@ fn guard(host: &Host, arguments: &[OsString]) -> Result<ExitCode, Refused> {
     }
     let adb = Adb::locate(&Choice::default(), host)?;
     if call.rule == Rule::Local {
-        return Err(become_adb(&adb, &[], &call));
+        return Err(become_adb(&adb, Command::new(&adb.path), &call));
     }
     let port = endpoint::resolve(host).map_err(Error::from)?;
-    // Whatever else the environment says, this is the server that was checked.
-    let port_option = ["-P".to_owned(), port.to_string()];
     if call.rule == Rule::Server {
         check_version(&adb, port, server(port)?.as_ref())?;
-        return Err(become_adb(&adb, &port_option, &call));
+        return Err(become_adb(&adb, adb.command_for(port), &call));
     }
 
     let lease = named_lease(host)?;
     let store = lease::store(host)?;
-    let world = Mac::new(Ok(adb.clone()), Err(no_emulator()), host).map_err(Error::from)?;
+    // It must not start a server by itself, which could end one of another version.
+    let no_adb = Error::new(Code::AdbQueryFailed, "The adb server does not answer.");
+    let world = Mac::new(Err(no_adb), Err(no_emulator()), host).map_err(Error::from)?;
     let engine = Engine {
         world: &world,
         store,
@@ -112,13 +123,11 @@ fn guard(host: &Host, arguments: &[OsString]) -> Result<ExitCode, Refused> {
     let device = call.device.as_ref().or_else(|| host.var("ANDROID_SERIAL"));
     let device = device.map(|device| device.to_string_lossy());
     loop {
-        world.prepare(None).map_err(Error::from)?;
-        let before = known_server(port)?;
-        check_version(&adb, port, Some(&before))?;
+        let before = checked_server(&adb, port)?;
         let permit = match engine.permit(&lease, device.as_deref()) {
             Ok(permit) => permit,
             // This is what the caller waits for. It ends with the lease at the latest.
-            Err(error) if call.rule == Rule::Wait && error.code() == Code::PhoneNotConnected => {
+            Err(error) if call.rule == Rule::Wait && is_away(error.code()) => {
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
             }
@@ -135,10 +144,19 @@ fn guard(host: &Host, arguments: &[OsString]) -> Result<ExitCode, Refused> {
             return Ok(ExitCode::SUCCESS);
         }
         check_kind(call.rule, &permit)?;
-        let [option, port] = port_option;
-        let target = [option, port, "-t".into(), permit.transport.to_string()];
-        return Err(become_adb(&adb, &target, &call));
+        let mut command = adb.command_for(port);
+        command.args(["-t", &permit.transport.to_string()]);
+        return Err(become_adb(&adb, command, &call));
     }
+}
+
+/// Whether the device may only be restarting, or its adb: a phone is not connected then, and
+/// an emulator is not listed or does not answer.
+fn is_away(code: Code) -> bool {
+    matches!(
+        code,
+        Code::PhoneNotConnected | Code::AdbQueryFailed | Code::LeaseBootUnconfirmed
+    )
 }
 
 fn no_emulator() -> Error {
@@ -194,6 +212,29 @@ fn server(port: u16) -> Result<Option<Process>, Refused> {
     }
 }
 
+/// The running server, once it is certain that `adb` will not replace it. Starts one only if
+/// there is none.
+fn checked_server(adb: &Adb, port: u16) -> Result<Process, Refused> {
+    let mut running = server(port)?;
+    if running.is_none() {
+        check_version(adb, port, None)?;
+        said_by(adb, adb.command_for(port).arg("start-server"))?;
+        running = server(port)?;
+    }
+    let running = running.ok_or_else(|| unknown_server(port))?;
+    check_version(adb, port, Some(&running))?;
+    Ok(running)
+}
+
+fn said_by(adb: &Adb, command: &mut Command) -> Result<String, Refused> {
+    let cancel = Cancel::new().map_err(|error| Error::new(Code::AdbFailed, error.to_string()))?;
+    let session = Session {
+        deadline: Instant::now() + Duration::from_secs(30),
+        cancel: &cancel,
+    };
+    Ok(adb.text_of(command.env(GUARDED, "1"), session)?)
+}
+
 fn known_server(port: u16) -> Result<Process, Refused> {
     server(port)?.ok_or_else(|| unknown_server(port))
 }
@@ -218,12 +259,7 @@ fn check_version(adb: &Adb, port: u16, server: Option<&Process>) -> Result<(), R
         Err(Stopped::Failed(_)) if server.is_none() => return Ok(()),
         Err(_) => return Err(unknown_server(port)),
     };
-    let cancel = Cancel::new().map_err(|error| Error::new(Code::AdbFailed, error.to_string()))?;
-    let session = Session {
-        deadline: Instant::now() + ANSWER,
-        cancel: &cancel,
-    };
-    let text = adb.text(&["version"], session)?;
+    let text = said_by(adb, Command::new(&adb.path).arg("version"))?;
     let own = text
         .lines()
         .find_map(|line| line.strip_prefix("Android Debug Bridge version "))
@@ -258,14 +294,13 @@ fn is_running(adb: &Path, server: &Process) -> bool {
 }
 
 /// Returns only if that failed.
-fn become_adb(adb: &Adb, target: &[String], call: &Call) -> Refused {
-    let error = Command::new(&adb.path)
-        .args(target)
+fn become_adb(adb: &Adb, mut command: Command, call: &Call) -> Refused {
+    command
         .args(&call.command)
         // The device is named already.
         .env_remove("ANDROID_SERIAL")
-        .env(GUARD_PID, std::process::id().to_string())
-        .exec();
+        .env(GUARDED, "1");
+    let error = command.exec();
     Error::new(Code::AdbFailed, format!("Could not run adb: {error}"))
         .with("adb", adb.path.to_string_lossy())
         .into()
@@ -332,4 +367,42 @@ fn folder(host: &Host) -> adbuddy_core::Result<PathBuf> {
     folder
         .map(|folder| folder.join("guard"))
         .ok_or_else(|| Error::new(Code::OutputFailed, "Could not find adbuddy's own folder."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waits_only_for_what_can_come_back() {
+        for code in [
+            Code::PhoneNotConnected,
+            Code::AdbQueryFailed,
+            Code::LeaseBootUnconfirmed,
+        ] {
+            assert!(is_away(code));
+        }
+        for code in [
+            Code::LeaseNotFound,
+            Code::LeaseExpired,
+            Code::LeaseWrongDevice,
+            Code::LeaseRebooted,
+            Code::EmulatorNotRunning,
+        ] {
+            assert!(!is_away(code));
+        }
+    }
+
+    #[test]
+    fn only_a_phone_may_be_restarted_from_within() {
+        let permit = |is_phone| Permit {
+            serial: "S".into(),
+            transport: 1,
+            is_phone,
+        };
+        assert!(check_kind(Rule::PhoneOnly, &permit(true)).is_ok());
+        assert!(check_kind(Rule::Device, &permit(false)).is_ok());
+        let refused = check_kind(Rule::PhoneOnly, &permit(false)).unwrap_err();
+        assert!(refused.hint.unwrap().contains("adbuddy lease restart"));
+    }
 }

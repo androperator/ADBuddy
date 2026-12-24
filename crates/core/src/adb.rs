@@ -90,6 +90,22 @@ impl Adb {
             .with("searched", sdk::searched(&candidates)))
     }
 
+    /// Uses the server on `port` of this computer, whatever the environment says. `-P` alone
+    /// would leave the host to a variable.
+    pub fn command_for(&self, port: u16) -> Command {
+        let mut command = Command::new(&self.path);
+        for name in [
+            "ANDROID_SERIAL",
+            "ADB_SERVER_SOCKET",
+            "ANDROID_ADB_SERVER_ADDRESS",
+            "ANDROID_ADB_SERVER_PORT",
+        ] {
+            command.env_remove(name);
+        }
+        command.args(["-P", &port.to_string()]);
+        command
+    }
+
     /// Runs adb and returns what happened. An error means it could not be run at all.
     pub fn run<S: AsRef<OsStr>>(
         &self,
@@ -97,11 +113,20 @@ impl Adb {
         stdout_limit: usize,
         session: Session,
     ) -> Result<Output> {
+        let mut command = Command::new(&self.path);
+        // Targets are always named in the arguments.
+        command.args(args).env_remove("ANDROID_SERIAL");
+        self.run_command(&mut command, stdout_limit, session)
+    }
+
+    fn run_command(
+        &self,
+        command: &mut Command,
+        stdout_limit: usize,
+        session: Session,
+    ) -> Result<Output> {
         process::run(
-            Command::new(&self.path)
-                .args(args)
-                // Targets are always named in the arguments.
-                .env_remove("ANDROID_SERIAL"),
+            command,
             Limits {
                 deadline: session.deadline,
                 stdout: stdout_limit,
@@ -116,7 +141,13 @@ impl Adb {
 
     /// Runs adb for a text reply. Any ending but success is an error.
     pub fn text<S: AsRef<OsStr>>(&self, args: &[S], session: Session) -> Result<String> {
-        let output = self.run(args, TEXT_LIMIT, session)?;
+        self.text_of(Command::new(&self.path).args(args), session)
+    }
+
+    /// As [`Adb::text`], for a command that the caller has put together.
+    pub fn text_of(&self, command: &mut Command, session: Session) -> Result<String> {
+        command.env_remove("ANDROID_SERIAL");
+        let output = self.run_command(command, TEXT_LIMIT, session)?;
         if output.succeeded() {
             return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
         }

@@ -540,7 +540,7 @@ impl Guard {
         std::fs::create_dir_all(&sdk).unwrap();
         let text = format!(
             "#!/bin/sh\nif [ \"$1\" = version ]; then echo 'Android Debug Bridge version 1.0.{version}'; exit; fi\n\
-             echo \"$@\" >> \"$0.calls\"\nprintf 'serial=%s' \"$ANDROID_SERIAL\"\ncat\nexit 7\n"
+             echo \"$ADB_SERVER_SOCKET$ANDROID_ADB_SERVER_ADDRESS$ANDROID_ADB_SERVER_PORT$@\" >> \"$0.calls\"\nprintf 'serial=%s' \"$ANDROID_SERIAL\"\ncat\nexit 7\n"
         );
         std::fs::write(sdk.join("adb"), text).unwrap();
         std::fs::set_permissions(sdk.join("adb"), PermissionsExt::from_mode(0o755)).unwrap();
@@ -640,10 +640,10 @@ fn the_guard_keeps_commands_off_everything_else() {
     };
     guard.refuses(&mut guard.command("shell"), "no lease is named");
     guard.refuses(&mut with("kill-server"), "everyone's devices");
-    guard.refuses(&mut with("-s PHONE2 shell"), "PHONE_NOT_CONNECTED");
+    guard.refuses(&mut with("-s PHONE2 shell"), "LEASE_WRONG_DEVICE");
     guard.refuses(
-        with("shell").env("ANDROID_SERIAL", "PHONE2"),
-        "PHONE_NOT_CONNECTED",
+        with("wait-for-device").env("ANDROID_SERIAL", "emulator-5554"),
+        "LEASE_WRONG_DEVICE",
     );
     guard.refuses(
         with("shell").env("EMULATOR_LEASE", "0123abcd"),
@@ -674,9 +674,10 @@ fn what_touches_no_device_needs_no_lease_but_the_right_version() {
         Some(7)
     );
     assert_eq!(guard.command("help").status().unwrap().code(), Some(7));
+    // Help asks no server, so its variables are left alone.
     assert_eq!(
         guard.calls(),
-        [format!("-P {port} devices -l"), "help".into()]
+        [format!("-P {port} devices -l"), format!("{port}help")]
     );
 
     // It would end the server that everyone uses.
@@ -715,15 +716,63 @@ fn the_guard_never_runs_itself() {
         "ADB_INVALID",
     );
 
-    // Something in between that hides it.
+    // Something in between that hides it. It gives up by itself, should the guard not.
     let script = folder.join("wrapper");
-    let text = format!("#!/bin/sh\nexec '{}' \"$@\"\n", copy.join("adb").display());
-    std::fs::write(&script, text).unwrap();
-    std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
-    guard.refuses(
-        guard.command("help").env("ADB_PATH", script),
-        "leads back to adbuddy",
-    );
+    for exec in ["exec", ""] {
+        let text = format!(
+            "#!/bin/sh\necho >> \"$0.runs\"\n[ $(wc -l < \"$0.runs\") -gt 9 ] && exit\n{exec} '{}' \"$@\"\n",
+            copy.join("adb").display()
+        );
+        std::fs::write(&script, text).unwrap();
+        std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
+        guard.refuses(
+            guard.command("help").env("ADB_PATH", &script),
+            "leads back to adbuddy",
+        );
+        let runs = folder.join("wrapper.runs");
+        assert_eq!(std::fs::read(&runs).unwrap(), b"\n");
+        std::fs::remove_file(runs).unwrap();
+    }
+}
+
+#[test]
+fn the_guard_starts_no_server_beside_one_that_is_busy() {
+    let guard = Guard::new(40);
+    let lease = guard.lease();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = [0; 16];
+            // Closes every other request, such as the one for the list of devices.
+            if stream.read_exact(&mut request).is_ok() && &request == b"000chost:version" {
+                stream.write_all(b"OKAY00040029").unwrap();
+            }
+        }
+    });
+    let mut command = guard.command("shell");
+    command
+        .env("ADBUDDY_LEASE", &lease)
+        .env("ANDROID_ADB_SERVER_PORT", port.to_string());
+    // An adb of version 40 would end it.
+    guard.refuses(&mut command, "running adb server version 41");
+}
+
+#[test]
+fn the_real_adb_uses_the_server_that_was_checked() {
+    let guard = Guard::new(41);
+    let lease = guard.lease();
+    let port = guard.fixture.adb_port;
+    for (args, expected) in [("shell", "-t 1 shell"), ("devices", "devices")] {
+        let mut command = guard.command(args);
+        command
+            .env("ADBUDDY_LEASE", &lease)
+            .env("ADB_SERVER_SOCKET", format!("tcp:{port}"))
+            .env("ANDROID_ADB_SERVER_ADDRESS", "10.0.0.1");
+        assert_eq!(command.status().unwrap().code(), Some(7));
+        assert_eq!(guard.calls(), [format!("-P {port} {expected}")]);
+    }
 }
 
 #[test]
