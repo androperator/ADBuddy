@@ -156,9 +156,7 @@ current product contract; they are not an outstanding implementation plan.
   that it is not running; disable launch while deletion is in progress and
   show deletion failures in a native alert.
 - Offer a prototype **Create Android Emulator** window from the main-window toolbar.
-  Use the pinned bundled `@androperator/emulator` helper with catalog
-  capabilities and an externally installed Node.js 24+ runtime. Settings provides explicit helper,
-  Node and Java path overrides for development, with checked version and paths.
+  Use the bundled `adbuddy` command, which needs no Node.js.
 - Select a hardware type first (Phone, Tablet, Foldable, TV, Automotive, Android Auto, Wear OS,
   Desktop, XR, Glasses, or Other), then a profile from that type and a matching
   native-architecture image. AVD types come from the SDK catalog; Android Auto is always available.
@@ -168,7 +166,8 @@ current product contract; they are not an outstanding implementation plan.
 - Suggest names in the form `Nexus_10_API_37.2`, updating with device and image
   selection while preserving manually entered names. Require a unique name and
   internal-storage capacity, defaulting to 24 GB.
-  Never replace existing AVDs or accept SDK licenses automatically. Report
+  Never replace existing AVDs. Ask before downloading an image, because that accepts the SDK's
+  licenses, and link to the terms. Report
   prerequisite and license failures visibly. Offer **Create** and **Create & Start** actions, with **Create & Start** as the
   default Return-key action. Create leaves the emulator stopped; Create & Start
   launches it after successful creation. Use the red close button or Escape to cancel.
@@ -437,20 +436,12 @@ prebuilding abstractions for these possible extensions.
 
 ## Emulator helper distribution
 
-Emulator creation and Android Auto
-use ADBuddy's pinned bundled helper with external Node.js 24+. Settings supports explicit helper-package/compiled-CLI
+Android Auto uses
+ADBuddy's pinned bundled helper with external Node.js 24+. Settings supports explicit helper-package/compiled-CLI
 and Node executable overrides for local development, and displays the checked
 helper version and paths. Invalid or incompatible overrides report actionable
 errors without fallback. Normal launches never discover a sibling checkout or
 global helper. Android SDK tools, system images and Java remain external.
-
-### Emulator Node.js prerequisite
-
-When Node.js is missing, unusable, or older than version 24, the creation window
-shows dedicated installation guidance with a link to the official Node.js installation
-webpage. **Check Again** repeats discovery after installation, while **Choose Existing
-Node…** opens Settings for an executable override. Creation stays unavailable
-until the runtime and emulator tools pass validation.
 
 ### Opt-in macOS emulator appearance
 

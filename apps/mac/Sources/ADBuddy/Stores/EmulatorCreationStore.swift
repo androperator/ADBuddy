@@ -159,6 +159,10 @@ final class EmulatorCreationStore {
             didCreate(request.name)
         } catch {
             errorMessage = error.localizedDescription
+            // It was removed meanwhile. Trying again asks whether to download it.
+            if error.code == "SYSTEM_IMAGE_NOT_INSTALLED", let index = images.firstIndex(where: { $0.id == image.id }) {
+                images[index].installed = false
+            }
             didCreate(nil) // Reconcile partial creation rather than assuming failure left nothing behind.
             AppLogger.emulator.error("Emulator creation failed")
         }

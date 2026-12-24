@@ -106,7 +106,7 @@ public struct EmulatorLease: Decodable, Equatable, Sendable {
     }
 }
 
-/// What stopped the emulator helper from creating an emulator or using a phone, in words for people. The
+/// What stopped the emulator helper from using a device, in words for people. The
 /// helper's own text and hints are written for commands.
 public enum EmulatorLeaseMessage {
     public static func text(

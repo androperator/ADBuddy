@@ -82,6 +82,19 @@ final class EmulatorCreationStoreTests: XCTestCase {
         XCTAssertEqual(emulators.changes.filter { $0 == .install("new") }.count, 1)
     }
 
+    func testAnImageThatWasRemovedMeanwhileCanBeDownloadedAgain() async {
+        let emulators = TestEmulatorCreation()
+        emulators.createFailure = .init(code: "SYSTEM_IMAGE_NOT_INSTALLED", message: "It is gone.")
+        let store = await readyStore(emulators)
+        store.name = "Mine"
+        await store.create(existingNames: []) { XCTAssertNil($0) }
+        XCTAssertNil(store.imageToLicense)
+
+        await store.create(existingNames: []) { _ in XCTFail("Nothing was created") }
+        XCTAssertEqual(store.imageToLicense?.id, "old")
+        XCTAssertFalse(emulators.changes.contains(.install("old")))
+    }
+
     func testANameThatIsTakenChangesNothing() async {
         let emulators = TestEmulatorCreation()
         let store = await readyStore(emulators)

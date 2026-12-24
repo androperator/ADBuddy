@@ -503,7 +503,8 @@ struct CommandLineReply: Sendable {
                 return .init(code: error.code, message: CommandLineToolError.missing.message)
             }
             let details = error.details
-            let output = details?.adbOutput ?? details?.recorderOutput ?? details?.emulatorOutput ?? details?.adbServer
+            let output = details?.adbOutput ?? details?.recorderOutput ?? details?.emulatorOutput ?? details?.output
+                ?? details?.adbServer
             // The person can only remove the file that is in the way.
             let file = ["LEASE_CORRUPT_RECORD", "LEASE_CONFLICTING_RECORDS"].contains(error.code)
                 ? details?.file ?? details?.files?.joined(separator: "\n") : nil
@@ -658,6 +659,8 @@ struct CommandLineReply: Sendable {
                 let adbOutput: String?
                 let recorderOutput: String?
                 let emulatorOutput: String?
+                /// What a program of the Android SDK said.
+                let output: String?
                 let file: String?
                 let files: [String]?
                 /// Why the ADB server did not start.

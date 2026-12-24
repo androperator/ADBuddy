@@ -16,13 +16,11 @@ public struct EmulatorHelperInvocation: Sendable {
     public let node: String
     public let script: String
     public let environment: [String: String]
-    public let usesBundledHelper: Bool
 
-    public init(node: String, script: String, environment: [String: String], usesBundledHelper: Bool = false) {
+    public init(node: String, script: String, environment: [String: String]) {
         self.node = node
         self.script = script
         self.environment = environment
-        self.usesBundledHelper = usesBundledHelper
     }
 
     public static func resolveNode(
@@ -106,7 +104,7 @@ public struct EmulatorHelperInvocation: Sendable {
             }?.path
         }
         return Self(node: node, script: URL(fileURLWithPath: script).resolvingSymlinksInPath().path,
-                    environment: childEnvironment, usesBundledHelper: override.isEmpty)
+                    environment: childEnvironment)
     }
 }
 
@@ -176,10 +174,6 @@ public struct EmulatorHelperClient: Sendable {
     }) {
         self.invocation = invocation
         self.execute = execute
-    }
-
-    func replacing(_ invocation: EmulatorHelperInvocation) -> EmulatorHelperClient {
-        EmulatorHelperClient(invocation: invocation, execute: execute)
     }
 
     @discardableResult

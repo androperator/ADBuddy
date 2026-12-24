@@ -4,7 +4,6 @@ struct EmulatorCreationView: View {
     let dismiss: () -> Void
     let creationStateChanged: (Bool) -> Void
     @Environment(\.openSettings) private var openSettings
-    @Environment(\.openURL) private var openURL
     @Environment(AppPreferences.self) private var preferences
     @Environment(DeviceStore.self) private var deviceStore
     @Environment(EmulatorStore.self) private var emulatorStore
@@ -56,9 +55,6 @@ struct EmulatorCreationView: View {
         ) { image in
             Button("Accept and Download") {
                 create(startAfterCreation: startsAfterCreation, licensesAcceptedFor: image.id)
-            }
-            Button("Read the License Terms") {
-                openURL(URL(string: "https://developer.android.com/studio/terms")!)
             }
             Button("Cancel", role: .cancel) {}
         } message: { image in
@@ -151,8 +147,14 @@ struct EmulatorCreationView: View {
             }
             GridRow {
                 Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-                Text("Disk space is used as needed, rather than reserved upfront.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Disk space is used as needed, rather than reserved upfront.").foregroundStyle(.secondary)
+                    if store.selectedImage?.installed == false {
+                        // Not in the question itself: any button of an alert closes it.
+                        Link("Read the Android SDK license terms", destination: URL(string: "https://developer.android.com/studio/terms")!)
+                    }
+                }
+                .font(.caption).fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity)

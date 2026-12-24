@@ -450,7 +450,7 @@ A Java home folder from Settings is passed on as `JAVA_HOME`. Without one the co
 ## Android Auto's helper
 
 `DesktopHeadUnitService` runs the bundled JavaScript helper's commands for Android Auto with
-Node.js 24 or newer. It is the only user of `EmulatorHelperInvocation`, which takes the paths in
+Node.js 24 or newer. `EmulatorHelperInvocation` takes the paths in
 Settings first and otherwise `Contents/Resources/Emulator/package/dist/cli.js`. It never looks for
 helpers on PATH or in neighboring checkouts, and a path that does not work fails without a fallback.
 See [bundle provenance](../vendor/emulator/README.md).
