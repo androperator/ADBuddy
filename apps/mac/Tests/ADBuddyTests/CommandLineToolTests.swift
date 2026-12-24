@@ -409,8 +409,9 @@ final class CommandLineToolTests: XCTestCase {
         head -n 1 "$contract/record.jsonl"; echo yes >"$folder/started"
         cat >/dev/null; sleep 0.3; tail -n 2 "$contract/record.jsonl"
         """#)
-        let (tool, request) = (tool, request())
-        let recording = Task { await Self.record(tool, request) }
+        let tool = tool
+        let request = request()
+        let recording = Task { await CommandLineToolTests.record(tool, request) }
         try await wait(for: "started")
         recording.cancel()
         let (stages, result) = await recording.value
