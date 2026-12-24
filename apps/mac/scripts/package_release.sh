@@ -252,7 +252,7 @@ SOURCES
     expected_architectures="$(printf '%s\n' "${ARCHITECTURES[@]}" | sort)"
     [[ "$actual_architectures" == "$expected_architectures" ]] || fail "unexpected architectures in $binary"
   done
-  "$ROOT_DIR/scripts/check_command_line.sh" "$APP_BUNDLE" "${ARCHITECTURES[@]}"
+  "$ROOT_DIR/scripts/check_command_line.sh" --with-recorder "$APP_BUNDLE" "${ARCHITECTURES[@]}"
   /usr/bin/codesign --verify --deep --strict --verbose "$APP_BUNDLE"
 
   /usr/bin/ditto -c -k --keepParent --norsrc "$APP_BUNDLE" "$ARCHIVE_PATH"

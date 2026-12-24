@@ -1,0 +1,2 @@
+{"protocolVersion":1,"event":"started","data":{"device":{"kind":"physical","serial":"PHONE1"},"pid":4711}}
+{"protocolVersion":1,"ok":true,"data":{"ended":"closed"}}

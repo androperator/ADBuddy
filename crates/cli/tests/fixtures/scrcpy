@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands in for scrcpy in the app's folder, as `adb` does for adb.
+folder=$(dirname "$0")/..
+for argument; do echo "$argument"; done >>"$folder/shown"
+echo "$ADB|$SCRCPY_SERVER_PATH|$SCRCPY_ICON_DIR|${ANDROID_SERIAL-unset}|${ADBUDDY_RECORDING_SEGMENTS-unset}" >>"$folder/environment"
+. "$folder/scrcpy"

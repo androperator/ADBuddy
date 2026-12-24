@@ -228,6 +228,74 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertEqual(kill(pid, 0), 0)
     }
 
+    // MARK: Mirroring
+
+    @MainActor
+    private static func mirror(
+        _ tool: CommandLineTool, _ sdk: AndroidSDK, _ access: MirrorAccess = .control
+    ) async -> (started: [Int32], result: MirrorResult) {
+        var started: [Int32] = []
+        let result = await tool.mirror(device: "-S 1", sdk: sdk, access: access) { started.append($0) }
+        return (started, result)
+    }
+
+    func testMirrorsUntilTheWindowCloses() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/mirror.jsonl""#)
+        for (access, option) in [
+            (MirrorAccess.control, ""), (.viewOnly, "--view-only\n"), (.controlDespiteLease, "--ignore-lease\n"),
+        ] {
+            let (started, result) = await Self.mirror(tool, sdk, access)
+            XCTAssertEqual(started, [4711])
+            XCTAssertNoThrow(try result.get())
+            XCTAssertEqual(try text("arguments"), "mirror\n--sdk=/my sdk\n--device=-S 1\n\(option)")
+        }
+    }
+
+    func testAMirrorOfSomebodyElsesDeviceSaysWhoHasIt() async throws {
+        try write(#"cat "$contract/lease-held.json"; exit 1"#)
+        guard case let .failure(error) = await Self.mirror(tool, sdk).result else { return XCTFail("It was allowed") }
+        XCTAssertTrue(error.isAboutLease)
+        XCTAssertEqual(error.message, "PHONE1 is leased for tests.\n\nIn use by: /work")
+    }
+
+    func testAMirrorThatFailsSaysWhy() async throws {
+        let failure = { (code: String, details: String) in
+            #"echo '{"protocolVersion":1,"ok":false,"error":{"code":"\#(code)","message":"No.","details":\#(details)}}'; exit 1"#
+        }
+        for (script, expected) in [
+            (failure("MIRROR_FAILED", #"{"recorderOutput":"ERROR: Demuxer error"}"#),
+             CommandLineToolError(code: "MIRROR_FAILED", message: "No.\n\nERROR: Demuxer error")),
+            (failure("RECORDER_MISSING", "{}"),
+             .init(code: "RECORDER_MISSING", message: "Part of ADBuddy is missing. Rebuild or reinstall ADBuddy.")),
+            (#"head -n 1 "$contract/mirror.jsonl"; exit 3"#, .mirrorStopped),
+        ] {
+            try write(script)
+            guard case let .failure(error) = await Self.mirror(tool, sdk).result else { return XCTFail(script) }
+            XCTAssertEqual(error, expected)
+            XCTAssertFalse(error.isAboutLease)
+        }
+        try FileManager.default.removeItem(at: program)
+        guard case .failure(.missing) = await Self.mirror(tool, sdk).result else { return XCTFail("There is no program") }
+    }
+
+    /// So that the app does not quit before its mirrors are closed.
+    func testCancelingAMirrorWaitsForItsEnd() async throws {
+        try write(#"""
+        head -n 1 "$contract/mirror.jsonl"; echo yes >"$folder/started"
+        cat >/dev/null; sleep 0.3; echo yes >"$folder/ended"; tail -n 1 "$contract/mirror.jsonl"
+        """#)
+        let tool = tool
+        let sdk = sdk
+        // Swift 6.3 cannot compile this with `Self`.
+        let mirroring = Task { await CommandLineToolTests.mirror(tool, sdk) }
+        try await wait(for: "started")
+        mirroring.cancel()
+        let (started, result) = await mirroring.value
+        XCTAssertEqual(started, [4711])
+        XCTAssertNoThrow(try result.get())
+        XCTAssertEqual(try text("ended"), "yes\n")
+    }
+
     // MARK: Helpers
 
     private static let contract = URL(fileURLWithPath: #filePath)

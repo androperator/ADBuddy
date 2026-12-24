@@ -526,6 +526,124 @@ fn only_one_of_two_makes_an_avd() {
     );
 }
 
+// Changing a device
+
+/// Compares with the saved refusal that the Mac app's tests read. What differs from run to
+/// run is taken from there. After an intended change, copy the new text into the file.
+#[track_caller]
+fn is_as_the_app_reads_it(error: &Value) {
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/contract/lease-held.json");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let mut error = error.clone();
+    let holder = &mut error["details"]["holder"];
+    let saved_holder = &saved["error"]["details"]["holder"];
+    for name in ["lease", "expiresAt", "expiresInSeconds", "owner"] {
+        assert_eq!(
+            holder[name].is_string(),
+            saved_holder[name].is_string(),
+            "{name}"
+        );
+        holder[name] = saved_holder[name].clone();
+    }
+    // Only for people.
+    error["hint"] = saved["error"]["hint"].clone();
+    let answer = json!({ "protocolVersion": 1, "ok": false, "error": error });
+    assert_eq!(answer, saved, "{} should be:\n{answer}", file.display());
+}
+
+/// Changing a device, for which `mirror` stands here.
+#[test]
+fn only_the_holder_may_change_a_leased_device() {
+    let fixture = Fixture::new();
+    let folder = fixture.folder.path();
+    let write = |name: &str, text: &str| {
+        let file = folder.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    write(
+        "adb",
+        "#!/bin/sh\nprintf 'List of devices attached\\nPHONE1 device model:M transport_id:1\\n\\n'\n",
+    );
+    write("MacOS/scrcpy-arm64", "#!/bin/sh\necho shown >>\"$0.log\"\n");
+    write("Resources/Recording/arm64/scrcpy-server", "");
+    write("Helpers/none", "");
+    std::fs::hard_link(
+        env!("CARGO_BIN_EXE_adbuddy"),
+        folder.join("Helpers/adbuddy"),
+    )
+    .unwrap();
+    let mirror_with = |args: &[&str], variables: &[(&str, &str)]| {
+        let like = fixture.command("status");
+        let mut command = Command::new(folder.join("Helpers/adbuddy"));
+        command.arg("mirror").args(args).env_clear();
+        command.envs(
+            like.get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        );
+        command.env("ADB_PATH", folder.join("adb"));
+        command.stdin(Stdio::null());
+        command.envs(variables.iter().copied());
+        let output = command.output().unwrap();
+        let last = output.stdout.split(|byte| *byte == b'\n').rev().nth(1);
+        let last: Value = serde_json::from_slice(last.unwrap()).unwrap();
+        let log = folder.join("MacOS/scrcpy-arm64.log");
+        let was_shown = std::fs::remove_file(log).is_ok();
+        assert_eq!(last["ok"], was_shown, "{last}");
+        last["error"].clone()
+    };
+    let mirror = |args: &[&str], lease: Option<&str>| {
+        let variable = lease.map(|lease| ("ADBUDDY_LEASE", lease));
+        mirror_with(args, variable.as_slice())
+    };
+    let records = || {
+        let mut files = Vec::new();
+        for part in ["leases", "phones"] {
+            for file in std::fs::read_dir(fixture.root().join(part)).unwrap() {
+                let file = file.unwrap().path();
+                files.push((file.clone(), std::fs::read(file).unwrap()));
+            }
+        }
+        files
+    };
+
+    assert_eq!(mirror(&[], None), Value::Null);
+    let lease = fixture.data("acquire --phone PHONE1 --purpose tests")["lease"].clone();
+    let lease = lease.as_str().unwrap();
+    let before = records();
+
+    let refused = mirror(&[], None);
+    assert_eq!(refused["code"], "LEASE_HELD");
+    assert_eq!(refused["details"]["holder"]["purpose"], "tests");
+    is_as_the_app_reads_it(&refused);
+    let hint = refused["hint"].as_str().unwrap();
+    assert!(!hint.contains("ignore") && !hint.contains(lease), "{hint}");
+
+    assert_eq!(mirror(&["--lease", lease], None), Value::Null);
+    assert_eq!(mirror(&[], Some(lease)), Value::Null);
+    assert_eq!(mirror(&["--view-only"], None), Value::Null);
+    assert_eq!(mirror(&["--ignore-lease"], None), Value::Null);
+    let unknown = mirror(&["--lease", "00000000"], Some(lease));
+    assert_eq!(unknown["code"], "LEASE_NOT_FOUND");
+    let two = [("ADBUDDY_LEASE", lease), ("EMULATOR_LEASE", "00000000")];
+    let conflict = mirror_with(&[], &two);
+    assert_eq!(conflict["code"], "USAGE");
+    assert_eq!(conflict["hint"], "Set only ADBUDDY_LEASE.");
+    let elsewhere = [("ADB_SERVER_SOCKET", "tcp:10.0.0.9:5037")];
+    assert_eq!(
+        mirror_with(&[], &elsewhere)["code"],
+        "LEASE_REMOTE_ENDPOINT"
+    );
+    assert_eq!(records(), before);
+
+    fixture.data("hold --phone PHONE1");
+    assert_eq!(mirror(&[], None)["code"], "PHONE_ON_HOLD");
+    assert_eq!(mirror(&[], Some(lease))["code"], "PHONE_ON_HOLD");
+    assert_eq!(mirror(&["--view-only"], None), Value::Null);
+}
+
 // The guard
 
 /// A folder with the guard, and an `adb` that says how it was called.

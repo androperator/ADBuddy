@@ -31,6 +31,9 @@ pub enum Code {
     ImageProcessingFailed,
     /// The program that draws on images is not beside this one.
     MediaHelperMissing,
+    /// The program that shows and records screens is not a part of this app.
+    RecorderMissing,
+    MirrorFailed,
 
     // Emulators and leases. Older tools use the same names.
     /// This Mac could not answer a question that a decision depends on.

@@ -3,7 +3,9 @@ mod emulator;
 #[cfg(target_os = "macos")]
 mod guard;
 mod hints;
+mod input;
 mod lease;
+mod mirror;
 mod reply;
 mod screenshot;
 mod signals;
@@ -15,6 +17,7 @@ use std::time::{Duration, Instant};
 use adbuddy_core::adb::{Adb, Choice, Session};
 use adbuddy_core::host::Host;
 use adbuddy_core::media::Helper;
+use adbuddy_core::mirror::Scrcpy;
 use adbuddy_core::process::Cancel;
 use adbuddy_core::{Code, Error, Result, avds, devices};
 use clap::Parser;
@@ -56,6 +59,7 @@ fn main() -> ExitCode {
                 Err(error) => fail(stream, &error),
             }
         }
+        Command::Mirror(args) => answer(mirror::run(&args)),
         Command::Lease(command) => answer_with(lease::run(&command), |data| {
             hints::for_lease(&command, data)
         }),
@@ -136,9 +140,8 @@ fn version() -> Value {
     })
 }
 
-/// Frames, labels and copies of half the size.
-fn framing() -> Value {
-    let problem = Helper::locate(&Host::from_process()).err();
+fn availability<T>(found: Result<T>) -> Value {
+    let problem = found.err();
     json!({
         "available": problem.is_none(),
         "reason": problem.map(|error| error.message),
@@ -146,10 +149,13 @@ fn framing() -> Value {
 }
 
 fn capabilities() -> Value {
+    let host = Host::from_process();
     json!({
         "platform": platform(),
         "commands": args::command_names(),
         "leases": lease::capability(),
-        "framing": framing(),
+        // Frames, labels and copies of half the size.
+        "framing": availability(Helper::locate(&host)),
+        "mirroring": availability(Scrcpy::locate(&host)),
     })
 }

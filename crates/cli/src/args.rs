@@ -30,6 +30,8 @@ pub enum Command {
     Avds,
     /// Save one screen as a PNG
     Screenshot(ScreenshotArgs),
+    /// Show a device in a window, and control it from there
+    Mirror(MirrorArgs),
     /// Start, stop, create and delete emulators
     #[command(subcommand)]
     Emulator(Emulator),
@@ -99,6 +101,31 @@ pub struct ScreenshotArgs {
     pub display: Option<String>,
     #[command(flatten)]
     pub adb: AdbOptions,
+}
+
+#[derive(Args)]
+pub struct MirrorArgs {
+    /// The device's serial. Default: ANDROID_SERIAL, or the only device that is ready
+    #[arg(long, value_name = "SERIAL")]
+    pub device: Option<String>,
+    /// Only show it. This needs no lease
+    #[arg(long, conflicts_with_all = ["lease", "ignore_lease"])]
+    pub view_only: bool,
+    #[command(flatten)]
+    pub lease: LeaseUse,
+    #[command(flatten)]
+    pub sdk: SdkOptions,
+}
+
+/// For commands that change a device which somebody else may have leased.
+#[derive(Args)]
+pub struct LeaseUse {
+    /// Your lease on the device. Default: ADBUDDY_LEASE
+    #[arg(long, value_name = "ID", value_parser = parse_lease)]
+    pub lease: Option<String>,
+    /// Go ahead whoever has the device. Only for a person who was asked
+    #[arg(long, conflicts_with = "lease")]
+    pub ignore_lease: bool,
 }
 
 #[derive(Subcommand)]

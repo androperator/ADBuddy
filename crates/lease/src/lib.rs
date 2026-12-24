@@ -24,6 +24,7 @@ pub mod records;
 mod recover;
 pub mod status;
 pub mod store;
+mod taken;
 pub mod time;
 mod view;
 pub mod world;

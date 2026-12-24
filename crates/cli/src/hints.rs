@@ -164,6 +164,7 @@ fn next_step(error: &Error) -> Option<String> {
     }
 
     let hint = match error.code {
+        Code::Usage if has("setOnly") => "Set only ADBUDDY_LEASE.",
         Code::Usage => "Run adbuddy --help, or --help after a command.",
         Code::AdbNotFound => {
             "Install Android SDK Platform-Tools, or say where adb is with --adb, --sdk or \
@@ -197,6 +198,14 @@ fn next_step(error: &Error) -> Option<String> {
         Code::OutputExists => "Choose another file, or add --overwrite to replace it.",
         Code::MediaHelperMissing | Code::ImageProcessingFailed => {
             "Leave out --frame, --label and --half-size to get the image as it is on the device."
+        }
+        Code::RecorderMissing => {
+            "Run the adbuddy in ADBuddy.app, at Contents/Helpers/adbuddy. Without a window, use \
+             adbuddy screenshot."
+        }
+        Code::MirrorFailed => {
+            "details.recorderOutput has the reason. If the device restarted or was busy, try once \
+             more."
         }
         Code::CaptureFailed | Code::InvalidImage => {
             "Try again. If you used --display, check the ID. Do not use a partial file as a \

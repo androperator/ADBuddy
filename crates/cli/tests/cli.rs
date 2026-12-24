@@ -365,6 +365,7 @@ fn describes_itself() {
             "devices",
             "avds",
             "screenshot",
+            "mirror",
             "emulator",
             "lease",
             "guard",
@@ -1629,6 +1630,250 @@ fn refuses_a_program_that_is_not_adb() {
     Fixture::new("echo hello")
         .run(&["devices"])
         .error("ADB_FAILED");
+}
+
+// Showing a device in a window
+
+#[cfg(target_arch = "aarch64")]
+const RECORDER: &str = "arm64";
+#[cfg(not(target_arch = "aarch64"))]
+const RECORDER: &str = std::env::consts::ARCH;
+
+/// Has a window, and sleeps through signals as the real one can.
+const WINDOW: &str = "trap '' TERM INT HUP
+sleep 60 & echo $! >\"$folder/helper\"
+echo $$ >\"$folder/window\"
+wait";
+
+/// The command inside an app, whose scrcpy runs `scenario`. Nobody has leased anything.
+fn app(devices: &[&str], scenario: &str) -> Fixture {
+    let fixture = Fixture::listing(devices, CONTRACT_IDENTITIES);
+    fs::create_dir(fixture.path("bin")).unwrap();
+    fs::hard_link(PROGRAM, fixture.path("bin/adbuddy")).unwrap();
+    fixture.link("scrcpy", &format!("MacOS/scrcpy-{RECORDER}"));
+    let server = format!("Resources/Recording/{RECORDER}/scrcpy-server");
+    fixture.write(&server, "");
+    fixture.write("scrcpy", scenario);
+    fixture.write("leases/made-for-tests", "");
+    fixture
+}
+
+impl Fixture {
+    fn mirror(&self, args: &[&str]) -> Command {
+        let mut command = self.command(&[&["mirror"], args].concat());
+        command
+            .env("ADBUDDY_TEST_LEASE_ROOT", self.path("leases"))
+            .env("ANDROID_AVD_HOME", self.path("avd"))
+            // Nothing answers there, and with no leases nobody asks.
+            .env("ANDROID_ADB_SERVER_PORT", "1")
+            .env("ADBUDDY_RECORDING_SEGMENTS", "1");
+        command
+    }
+
+    #[track_caller]
+    fn never_showed(&self) {
+        assert_eq!(self.lines("shown"), Vec::<String>::new());
+    }
+}
+
+/// The lines of a mirror, once it and all it started have ended.
+#[track_caller]
+fn said(output: Output) -> (Option<i32>, Vec<Value>) {
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines = text
+        .lines()
+        .map(|line| one_object(format!("{line}\n").as_bytes()));
+    (output.status.code(), lines.collect())
+}
+
+#[test]
+fn mirror_shows_a_device_until_its_window_closes() {
+    let fixture = app(&[PHONE], "echo $$ >\"$folder/window\"; exit 0");
+    let mut command = fixture.mirror(&[]);
+    let (exit, lines) = said(command.env("ANDROID_SERIAL", "PHONE1").output().unwrap());
+    let pid: u32 = fixture.wait_for("window").parse().unwrap();
+    let device = json!({ "serial": "PHONE1", "kind": "physical" });
+    let started = json!({ "protocolVersion": 1, "event": "started",
+        "data": { "device": device, "pid": pid } });
+    let ended = json!({ "protocolVersion": 1, "ok": true, "data": { "ended": "closed" } });
+    assert_eq!((exit, lines), (Some(0), vec![started, ended]));
+    assert_eq!(
+        fixture.lines("shown"),
+        [
+            "--serial=PHONE1",
+            "--window-title=Pixel 9 — ADBuddy",
+            "--no-audio",
+            "--video-codec=h264",
+            "--no-clipboard-autosync",
+        ]
+    );
+    let root = fixture.root.to_str().unwrap();
+    let resources = format!("{root}/Resources/Recording/{RECORDER}");
+    assert_eq!(
+        fixture.lines("environment"),
+        [format!(
+            "{root}/adb|{resources}/scrcpy-server|{resources}|unset|unset"
+        )]
+    );
+}
+
+#[test]
+fn mirror_can_only_show_an_emulator() {
+    let fixture = app(&CONTRACT_DEVICES, "exit 0");
+    let args = ["--device", "emulator-5554", "--view-only"];
+    let (exit, _) = said(fixture.mirror(&args).output().unwrap());
+    assert_eq!(exit, Some(0));
+    let shown = fixture.lines("shown");
+    assert!(shown.contains(&"--no-control".into()), "{shown:?}");
+    assert!(
+        shown.contains(&"--window-title=Tablet — ADBuddy".into()),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn mirror_closes_its_window_when_it_is_asked_to_end() {
+    for how in ["input", "SIGTERM", "SIGINT"] {
+        let fixture = app(&[PHONE], WINDOW);
+        let mut command = fixture.mirror(&[]);
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let window = fixture.wait_for("window");
+        let asked = Instant::now();
+        match how {
+            "SIGTERM" => signal(&child, libc::SIGTERM),
+            "SIGINT" => signal(&child, libc::SIGINT),
+            _ => drop(child.stdin.take()),
+        }
+        let input = child.stdin.take();
+        let (exit, lines) = said(child.wait_with_output().unwrap());
+        drop(input);
+        assert_eq!(exit, Some(0), "{how}");
+        assert_eq!(lines[1]["data"], json!({ "ended": "requested" }), "{how}");
+        assert!(asked.elapsed() < Duration::from_secs(3), "{how}");
+        assert!(is_gone(&window) && is_gone(&fixture.wait_for("helper")));
+    }
+}
+
+#[test]
+fn mirror_goes_on_without_any_input() {
+    // `/dev/null` is what a script or an agent gives it.
+    let fixture = app(&[PHONE], "sleep 1; exit 0");
+    let (_, lines) = said(fixture.mirror(&[]).output().unwrap());
+    assert_eq!(lines[1]["data"], json!({ "ended": "closed" }));
+}
+
+#[test]
+fn mirror_closes_its_window_if_nobody_reads() {
+    let fixture = app(&[PHONE], WINDOW);
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = fixture.mirror(&[]).stdout(writer).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    // It may have been too early to say its ID.
+    // Not those of another test, whose folder only starts the same.
+    let root = format!("{}/", fixture.root.display());
+    let left = Command::new("pgrep").args(["-f", &root]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&left.stdout), "");
+}
+
+#[test]
+fn mirror_can_be_canceled_before_it_shows_anything() {
+    let fixture = app(&[PHONE], "exit 0");
+    fixture.write("scenario", "echo $$ >\"$folder/looking\"; exec sleep 60");
+    let mut command = fixture.mirror(&[]);
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let adb = fixture.wait_for("looking");
+    drop(child.stdin.take());
+    Reply::from(child.wait_with_output().unwrap()).error("CANCELED");
+    assert!(is_gone(&adb));
+    fixture.never_showed();
+}
+
+#[test]
+fn mirror_says_why_it_ended() {
+    // The status and the words are those of scrcpy 4.1's `scrcpy.h` and `scrcpy.c`.
+    for (scenario, code, said_there) in [
+        (
+            "echo 'WARN: Device disconnected' >&2; exit 2",
+            "DEVICE_NOT_READY",
+            json!("WARN: Device disconnected"),
+        ),
+        (
+            "echo 'ERROR: Demuxer error' >&2; exit 1",
+            "MIRROR_FAILED",
+            json!("ERROR: Demuxer error"),
+        ),
+        ("kill -9 $$", "MIRROR_FAILED", Value::Null),
+    ] {
+        let fixture = app(&[PHONE], scenario);
+        let (exit, lines) = said(fixture.mirror(&[]).output().unwrap());
+        assert_eq!((exit, lines.len()), (Some(1), 2), "{lines:?}");
+        let error = &lines[1]["error"];
+        assert_eq!(error["code"], code);
+        assert_eq!(error["details"]["recorderOutput"], said_there);
+    }
+}
+
+#[test]
+fn mirror_refuses_before_it_shows_anything() {
+    let refused = |fixture: &Fixture, args: &[&str], code: &str| {
+        Reply::from(fixture.mirror(args).output().unwrap()).error(code);
+        fixture.never_showed();
+    };
+    let fixture = app(&CONTRACT_DEVICES, "exit 0");
+    refused(&fixture, &["--device", "PHONE2"], "DEVICE_NOT_READY");
+    refused(&fixture, &["--device", "PHONE3"], "DEVICE_NOT_FOUND");
+    refused(
+        &fixture,
+        &["--device", "emulator-5560"],
+        "UNSUPPORTED_DEVICE",
+    );
+    refused(&fixture, &[], "DEVICE_AMBIGUOUS");
+    for args in [
+        ["--view-only", "--ignore-lease"],
+        ["--lease=aa", "--ignore-lease"],
+    ] {
+        let output = fixture.mirror(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
+
+    let missing = Fixture::listing(&[PHONE], "");
+    refused(&missing, &[], "RECORDER_MISSING");
+    assert_eq!(missing.lines("calls"), Vec::<String>::new());
+    fixture.write(&format!("Resources/Recording/{RECORDER}/scrcpy-server"), "");
+    fs::remove_dir_all(fixture.path("Resources")).unwrap();
+    refused(&fixture, &["--device", "PHONE1"], "RECORDER_MISSING");
+}
+
+#[test]
+fn says_whether_it_can_mirror() {
+    let able = app(&[], "").run(&["capabilities"]);
+    let yes = json!({ "available": true, "reason": null });
+    assert_eq!(able.data()["mirroring"], yes);
+    let unable = Fixture::new("").run(&["capabilities"]);
+    assert_eq!(unable.data()["mirroring"]["available"], false);
+    assert!(unable.data()["mirroring"]["reason"].is_string());
+}
+
+#[test]
+fn a_mirror_matches_the_contract() {
+    let fixture = app(&[PHONE], "echo $$ >\"$folder/window\"; exit 0");
+    let output = fixture.mirror(&[]).output().unwrap();
+    let pid = format!("\"pid\":{}", fixture.wait_for("window"));
+    let answer = String::from_utf8(output.stdout).unwrap();
+    let answer = answer.replace(&pid, "\"pid\":4711");
+    matches_contract(&fixture, "mirror.jsonl", &answer);
 }
 
 // Documentation

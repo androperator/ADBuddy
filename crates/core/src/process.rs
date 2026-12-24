@@ -270,6 +270,10 @@ impl Running {
         }
     }
 
+    pub(crate) fn id(&self) -> u32 {
+        self.group.child.id()
+    }
+
     /// Kills what is left of the group, and says how the program itself ended.
     pub(crate) fn finish(&mut self) -> Ending {
         match self.group.finish() {

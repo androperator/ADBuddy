@@ -11,6 +11,7 @@ pub mod emulator;
 pub mod error;
 pub mod host;
 pub mod media;
+pub mod mirror;
 pub mod process;
 pub mod screenshot;
 pub mod screenshot_files;

@@ -81,6 +81,8 @@ current product contract; they are not an outstanding implementation plan.
   remain available.
 - Closing a mirror ends that session. Quitting ADBuddy stops its mirror sessions.
   Report launch and device-disconnection failures with a native alert.
+- If an agent or another tool has leased the device, say who has it before opening
+  a window, and offer **View Only**, **Continue Anyway**, and **Cancel**.
 - Use the bundled helper and resolved Android SDK ADB; no separate scrcpy
   installation is required. Mirroring does not start or replace screen recording.
 
@@ -386,6 +388,8 @@ Check SDK discovery when launching outside an interactive shell as well.
   mirror two devices and confirm each action selects the correct window.
 - Close and reopen a mirror, disconnect a mirrored device, and quit ADBuddy
   with mirrors open. Confirm session cleanup and actionable disconnect feedback.
+- Lease a phone with `adbuddy lease acquire` and mirror it from the app. Confirm
+  that the alert names the holder and that each of its three choices works.
 - Double-click a physical device to mirror it and an emulator to reveal its
   existing host window. Verify screenshots and recordings still work while
   mirroring, including orientation changes.

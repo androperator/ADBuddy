@@ -87,7 +87,7 @@ AppPreferences -> Finder reveal preference -> MediaFinderRevealService
 DeviceStore -> MediaNotificationService -> macOS notification center
 AppPreferences -> recording options -> ScreenRecordingService
 DeviceStore -> ScreenRecordingService -> bundled scrcpy capture -> local MP4
-DeviceStore -> DeviceMirrorStore -> ScrcpyMirroring -> standalone scrcpy window
+DeviceStore -> DeviceMirrorStore -> CommandLineTool -> bundled adbuddy mirror -> standalone scrcpy window
 ScreenRecordingService -> AVFoundation -> framed MP4 export
 DeviceStore discovery by serial -> LogcatWindowView -> LogcatStore
 DeviceStore changes -> EmulatorStore -> AndroidEmulatorService
@@ -447,12 +447,16 @@ available.
 
 ## Device mirror sessions
 
-`DeviceMirrorStore` owns one cancellable task and helper process identifier per
+`DeviceMirrorStore` owns one cancellable task and window process identifier per
 mirrored serial. It reserves the serial before launch, activates an existing
-helper on repeated requests, and removes the session when the helper exits.
-`ScrcpyMirroring` uses `ProcessRunner` with an explicit SDK ADB environment and
-shares bundled-helper resolution with recording. The app waits for mirror
-cancellation on normal quit. Mirror windows belong to the scrcpy process.
+window on repeated requests, and removes the session when the window closes.
+Each session is one [`adbuddy mirror`](../../../docs/cli.md#mirror), which runs the
+bundled scrcpy and says which process has the window. Canceling closes that command's
+input, which makes it close the window. That also happens if the app crashes. The app
+waits for its mirrors to close on normal quit.
+
+The command refuses a device that somebody else has leased. The app then asks the person
+at the Mac, and runs it again with `--view-only` or `--ignore-lease` as they choose.
 
 ## Emulator creation prototype
 
