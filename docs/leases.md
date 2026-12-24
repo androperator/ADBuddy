@@ -150,6 +150,19 @@ the wait for it as if its time had run out: the error is `LEASE_NOT_GONE`, and `
 no more signals.
 The record stays, and says what was going on.
 
+## Without a lease
+
+`emulator start` and `emulator stop` follow the same rules.
+
+- A start files a reservation with its launch before anything runs, as a lease would. It lasts
+  for the time limit and a minute more, and ends as soon as Android is up. From then on the
+  emulator runs without a lease, and an idle one is no longer handed on.
+- Neither touches an AVD that someone has leased, even if that lease is no longer in force, or
+  that is reserved.
+- A start that takes too long or is canceled leaves its emulator. One that ends early leaves
+  nothing, or a reservation in state `failed` if that cannot be shown.
+- A start for a lease works like `restart`, but only if the lease's emulator is not running.
+
 ## Differences from version 0.4
 
 These are on purpose. `tests/agreement.rs` puts both in the same situations and accepts no
@@ -192,6 +205,16 @@ New details and other wording are fine.
 - `acquire` and `restart` do not return `endpoint`. `status` does.
 - If several processes listen on an emulator's port, their IDs are in the message, not in
   `listeners`.
+- An AVD that is gone or has another name does not start for its lease.
+- A start without a lease writes on a reservation that failed why it did. The reservation
+  stays until nothing of the launch is left.
+- A start without a lease that takes too long is `EMULATOR_BOOT_TIMEOUT`, where 0.4 has
+  `EMULATOR_START_FAILED` if adb never listed the emulator. If only Developer Options failed,
+  it is `EMULATOR_SETUP_FAILED`, not `ADB_QUERY_FAILED`.
+- A start waits for an idle emulator that does not answer yet, and it stays idle until Android
+  is up.
+- A stop by serial that only had to finish an earlier one is `EMULATOR_NOT_RUNNING`, not
+  `ADB_QUERY_FAILED`.
 
 Version 0.4.0 also lacks three fixes from 0.4.1: it does not know a launcher that became the
 emulator, it trusts a process ID that was reused, and it waits for what waiting cannot

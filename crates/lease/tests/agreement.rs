@@ -195,7 +195,7 @@ fn starts_and_stops() -> Vec<Value> {
 
 #[test]
 fn starts_and_stops_as_the_published_versions_do() {
-    compare(&starts_and_stops(), [0, 0]);
+    compare(&starts_and_stops(), [12, 9]);
 }
 
 /// What may happen between asking for an emulator and having it.
@@ -578,16 +578,6 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
     let recovers = operation["name"] == "recover";
     let could_not_tell = old["result"]["code"] == "ADB_QUERY_FAILED";
     let idle_before = old["events"] == json!([]);
-    let without_time = |outcome: &Value| {
-        let mut outcome = outcome.clone();
-        outcome["clock"] = Value::Null;
-        for record in outcome["records"].as_object_mut().unwrap().values_mut() {
-            if let Some(record) = record.as_object_mut() {
-                record.remove("updatedAt");
-            }
-        }
-        outcome
-    };
     if version == "0.4.0"
         && without_time(old) == without_time(new)
         && old["clock"].as_i64() > new["clock"].as_i64()
@@ -756,7 +746,7 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
     if ["start", "stop"]
         .iter()
         .any(|name| operation["name"] == *name)
-        && let Some(reason) = explain_start_or_stop(scenario, old, new)
+        && let Some(reason) = explain_start_or_stop(version, scenario, old, new)
     {
         return Some(reason);
     }
@@ -851,7 +841,23 @@ fn sees_renamed_emulator(scenario: &Value, old: &Value, new: &Value) -> bool {
     before == after && without_words(old) == without_words(new)
 }
 
-fn explain_start_or_stop(scenario: &Value, old: &Value, new: &Value) -> Option<&'static str> {
+fn without_time(outcome: &Value) -> Value {
+    let mut outcome = outcome.clone();
+    outcome["clock"] = Value::Null;
+    for record in outcome["records"].as_object_mut().unwrap().values_mut() {
+        if let Some(record) = record.as_object_mut() {
+            record.remove("updatedAt");
+        }
+    }
+    outcome
+}
+
+fn explain_start_or_stop(
+    version: &str,
+    scenario: &Value,
+    old: &Value,
+    new: &Value,
+) -> Option<&'static str> {
     // The older ones never write why a start failed.
     let mut unnoted = new.clone();
     for record in unnoted["records"].as_object_mut()?.values_mut() {
@@ -862,6 +868,14 @@ fn explain_start_or_stop(scenario: &Value, old: &Value, new: &Value) -> Option<&
     let new = &unnoted;
     if old == new {
         return Some("a start that failed leaves a note");
+    }
+    if version == "0.4.0"
+        && old["result"]["code"] == new["result"]["code"]
+        && new["result"]["details"]["exited"] == true
+        && new["events"] == old["events"]
+        && without_time(new)["records"] == without_time(old)["records"]
+    {
+        return Some("0.4.0 does not notice that an emulator ended");
     }
     let (old_code, new_code) = (&old["result"]["code"], &new["result"]["code"]);
     let changed = |path: &str, value: Value| {

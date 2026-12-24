@@ -333,7 +333,14 @@ fn describes_itself() {
     let capabilities = fixture.run(&["capabilities"]);
     assert_eq!(
         capabilities.data()["commands"],
-        json!(["devices", "avds", "screenshot", "version", "capabilities"])
+        json!([
+            "devices",
+            "avds",
+            "screenshot",
+            "emulator",
+            "version",
+            "capabilities"
+        ])
     );
     assert_eq!(capabilities.data()["leases"]["available"], false);
     let help = fixture.command(&["--help"]).output().unwrap();
