@@ -75,7 +75,7 @@ final class DeviceMirrorStore {
             case .success:
                 AppLogger.mirroring.info("Device mirror closed")
             case let .failure(error):
-                AppLogger.mirroring.error("Device mirror failed: \(error.message, privacy: .public)")
+                AppLogger.mirroring.error("Device mirror failed: \(error.code ?? error.message, privacy: .public)")
                 reportFailure("\(device.displayName): mirroring ended. Check the device connection and try again.\n\n\(error.message)")
             }
         }

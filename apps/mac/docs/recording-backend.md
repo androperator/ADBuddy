@@ -138,7 +138,8 @@ and disabled where applicable:
 - Show taps returning to its original Android setting after recording;
 - quitting ADBuddy while it records and while it draws frames: the clips are saved, and the
   frames follow;
-- the question before showing taps on a device that somebody else has leased.
+- the question before showing taps on a device that somebody else has leased;
+- rotation and folding.
   Start a recording in portrait, enter fullscreen landscape playback, then
   return to portrait. Confirm content rotates within the same video canvas
   without shrinking into a portrait letterbox, with and without framing.

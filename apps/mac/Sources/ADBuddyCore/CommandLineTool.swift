@@ -93,7 +93,7 @@ public protocol ScreenRecording: Sendable {
     ) async -> ScreenRecordingResult
 }
 
-public struct CommandLineToolError: Error, Equatable, Sendable {
+public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
     /// The command's own code, if it gave one.
     public let code: String?
     public let message: String
@@ -102,6 +102,8 @@ public struct CommandLineToolError: Error, Equatable, Sendable {
         self.code = code
         self.message = message
     }
+
+    public var errorDescription: String? { message }
 
     /// Somebody else has the device, or may have it.
     public var isAboutLease: Bool {
@@ -357,9 +359,9 @@ struct CommandLineReply: Sendable {
             // An alert has no room for more.
             let more = output.map { String($0.suffix(4_000)) }
                 ?? (owner?.label ?? owner?.worktree).map { "In use by: \($0)" } ?? ""
-            let trimmed = more.trimmingCharacters(in: .whitespacesAndNewlines)
-            let message = trimmed.isEmpty ? error.message : "\(error.message)\n\n\(trimmed)"
-            return .init(code: error.code, message: message)
+            let parts = [error.message, error.details?.showTaps ?? "", more]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            return .init(code: error.code, message: parts.filter { !$0.isEmpty }.joined(separator: "\n\n"))
         }
     }
 
@@ -398,7 +400,10 @@ struct CommandLineReply: Sendable {
         guard let saved = try? JSONDecoder().decode(Body<SavedRecording>.self, from: line).data,
               !saved.clips.isEmpty else { return nil }
         let warnings = saved.warnings.map { warning in
-            let name = warning.file.map { URL(fileURLWithPath: $0).lastPathComponent }
+            let name = warning.file.map { path in
+                // This one is still in a hidden folder.
+                warning.code == "CLIP_NOT_MOVED" ? path : URL(fileURLWithPath: path).lastPathComponent
+            }
             return name.map { "\($0): \(warning.message)" } ?? warning.message
         }
         return .success(ScreenRecordingCaptureOutput(
@@ -436,6 +441,8 @@ struct CommandLineReply: Sendable {
                 }
                 let adbOutput: String?
                 let recorderOutput: String?
+                /// The setting may still be on.
+                let showTaps: String?
                 let holder: Holder?
             }
             let code: String
@@ -459,6 +466,7 @@ struct CommandLineReply: Sendable {
             let original: String?
         }
         struct Warning: Decodable {
+            let code: String
             let message: String
             let file: String?
         }

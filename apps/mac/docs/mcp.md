@@ -78,7 +78,8 @@ set `ADBUDDY_LEASE` for the server. Somebody else's lease is refused; record wit
 Omitted recording options use saved defaults. Unknown arguments are rejected.
 Tool responses include both `structuredContent` and a text content block
 containing the same JSON. Check `isError` before using a result; tool failures
-provide an `error` message. A saved result with a `warning` is still a success.
+provide an `error` message, and often a `code` to decide by, as in
+[the command's guide](../../../docs/cli.md). A saved result with a `warning` is still a success.
 
 ## Local setup
 

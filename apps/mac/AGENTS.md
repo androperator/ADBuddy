@@ -60,8 +60,8 @@ Read `docs/logcat.md` before planning or changing Logcat behavior.
 - Parse other ADB output into typed models. Views must not consume raw text.
 - Treat no devices, unauthorized devices, offline devices, missing SDK tools,
   and failed ADB invocations as visible states, not silent failures.
-- Take screenshots with the bundled `adbuddy` command through `CommandLineTool`. It also names
-  and saves the files.
+- Take screenshots and record screens with the bundled `adbuddy` command through
+  `CommandLineTool`. It also names and saves the files.
 
 ## Preferences and files
 

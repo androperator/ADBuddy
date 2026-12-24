@@ -3,7 +3,6 @@ import Foundation
 
 enum ADBuddyMCPServiceError: LocalizedError, Sendable {
     case sdkUnavailable(AndroidSDKFailure)
-    case adbFailure(String)
     case emulatorFailure(AndroidEmulatorFailure)
     case deviceNotFound(String)
     case deviceUnavailable(String)
@@ -18,7 +17,7 @@ enum ADBuddyMCPServiceError: LocalizedError, Sendable {
         switch self {
         case .sdkUnavailable(let failure):
             failure.detail
-        case .adbFailure(let message), .recordingStartFailed(let message), .recordingStopFailed(let message):
+        case .recordingStartFailed(let message), .recordingStopFailed(let message):
             message
         case .emulatorFailure(let failure):
             failure.detail
@@ -198,7 +197,7 @@ actor ADBuddyMCPService {
             }
             return try encodedPayload(payload)
         case .failure(let error):
-            throw ADBuddyMCPServiceError.adbFailure(error.message)
+            throw error
         }
     }
 
@@ -209,7 +208,7 @@ actor ADBuddyMCPService {
         showsTaps: Bool?,
         lease: String?
     ) async throws -> Data {
-        guard !recordings.values.contains(where: { $0.serial == serial && !$0.hasEnded }) else {
+        guard !recordings.values.contains(where: { $0.serial == serial && !$0.isOver }) else {
             throw ADBuddyMCPServiceError.recordingAlreadyActive(serial)
         }
 
@@ -235,12 +234,14 @@ actor ADBuddyMCPService {
             let result = await recorder.record(request) { stage in
                 switch stage {
                 case .started: hasStarted.reach()
-                case .saved: isSaved.reach()
+                case .saved:
+                    isSaved.reach()
+                    Task { await self.deviceIsFree(after: recordingID) }
                 }
             }
             hasStarted.giveUp()
             isSaved.giveUp()
-            recordings[recordingID]?.hasEnded = true
+            deviceIsFree(after: recordingID)
             return result
         }
         recordings[recordingID] = ManagedRecording(serial: serial, task: task, isSaved: isSaved)
@@ -251,7 +252,7 @@ actor ADBuddyMCPService {
             guard case .failure(let error) = result else {
                 throw ADBuddyMCPServiceError.recordingStartFailed("The recording ended before it started.")
             }
-            throw ADBuddyMCPServiceError.recordingStartFailed(error.message)
+            throw error
         }
         AppLogger.recording.info("MCP screen recording started")
         return try encodedPayload([
@@ -259,6 +260,10 @@ actor ADBuddyMCPService {
             "serial": serial,
             "state": "recording",
         ])
+    }
+
+    private func deviceIsFree(after recordingID: String) {
+        recordings[recordingID]?.isOver = true
     }
 
     /// Also gives the result of a recording that has ended by itself.
@@ -299,7 +304,7 @@ actor ADBuddyMCPService {
             }
             return try encodedPayload(response)
         case .failure(let error):
-            throw ADBuddyMCPServiceError.recordingStopFailed(error.message)
+            throw error
         }
     }
 
@@ -319,7 +324,7 @@ actor ADBuddyMCPService {
         case .success(let devices):
             return (sdk, devices)
         case .failure(let error):
-            throw ADBuddyMCPServiceError.adbFailure(error.message)
+            throw error
         }
     }
 
@@ -379,7 +384,8 @@ private struct ManagedRecording: Sendable {
     let serial: String
     let task: Task<ScreenRecordingResult, Never>
     let isSaved: Milestone
-    var hasEnded = false
+    /// The device is free again, even if frames are still drawn.
+    var isOver = false
 }
 
 private extension DeviceConnectionState {

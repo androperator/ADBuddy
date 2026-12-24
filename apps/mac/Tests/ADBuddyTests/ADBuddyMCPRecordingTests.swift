@@ -56,12 +56,26 @@ final class ADBuddyMCPRecordingTests: XCTestCase {
         XCTAssertEqual(recorder.stopped, 0)
     }
 
+    func testAnotherRecordingNeedNotWaitForTheFrames() async throws {
+        let recorder = TestRecorder([TestRecorder.clips("a.mp4"), TestRecorder.clips("b.mp4")])
+        recorder.finishes = false
+        let service = service(recorder)
+        _ = try await start(service)
+        while (try? await start(service)) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        recorder.finishes = true
+    }
+
     func testAFailedStartSaysWhyAndAllowsAnother() async throws {
         let recorder = TestRecorder([
             .failure(.init(code: "LEASE_HELD", message: "PHONE is leased for tests.")), TestRecorder.clips("a.mp4"),
         ])
         let service = service(recorder)
-        await expectFailure("PHONE is leased for tests.") { try await self.start(service) }
+        let refusal = await ADBuddyMCPServer(service: service).callTool(
+            ["name": "start_screen_recording", "arguments": ["serial": "PHONE", "showsTaps": true]] as [String: Any]
+        )
+        XCTAssertEqual(refusal["structuredContent"] as? [String: String], [
+            "code": "LEASE_HELD", "error": "PHONE is leased for tests.",
+        ])
         _ = try await start(service)
     }
 

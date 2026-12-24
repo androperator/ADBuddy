@@ -358,6 +358,8 @@ final class CommandLineToolTests: XCTestCase {
             (#"cat "$contract/record-failed.jsonl"; exit 1"#,
              CommandLineToolError(code: "RECORDING_FAILED", message: "Nothing could be recorded."),
              [ScreenRecordingStage.started]),
+            (#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"RECORDING_FAILED","message":"Nothing.","details":{"showTaps":"Show taps is still on.","recorderOutput":" gone "}}}'; exit 1"#,
+             .init(code: "RECORDING_FAILED", message: "Nothing.\n\nShow taps is still on.\n\ngone"), []),
             (#"head -n 2 "$contract/record.jsonl"; exit 3"#, .recordingStopped, [.started, .saved]),
             (#"echo '{"protocolVersion":1,"ok":true,"data":{"clips":[],"warnings":[]}}'"#, .recordingStopped, []),
         ] {
@@ -371,6 +373,17 @@ final class CommandLineToolTests: XCTestCase {
             return XCTFail("It was allowed")
         }
         XCTAssertTrue(error.isAboutLease)
+    }
+
+    /// Finder does not show the folder it is in.
+    func testSaysWhereAClipIsThatCouldNotBeMoved() async throws {
+        try write(#"""
+        echo '{"protocolVersion":1,"ok":true,"data":{"clips":[{"output":"/shots/.hidden/1.mp4"}],"warnings":[
+        {"code":"CLIP_NOT_MOVED","message":"It stays here.","file":"/shots/.hidden/1.mp4"},
+        {"code":"FRAME_FAILED","message":"No frame.","file":"/shots/.hidden/1.mp4"}]}}' | tr -d '\n'; echo
+        """#)
+        let saved = try await Self.record(tool, request()).result.get()
+        XCTAssertEqual(saved.warning, "/shots/.hidden/1.mp4: It stays here. 1.mp4: No frame.")
     }
 
     /// Nothing that was recorded is lost by stopping.
