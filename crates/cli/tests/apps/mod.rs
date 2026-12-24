@@ -20,7 +20,6 @@ case "$1" in
 shell) shift; exec sh -c "folder='$folder'; . '$folder/device'; $*";;
 install) echo "${ADB_INSTALL_DEFAULT_INCREMENTAL-unset}" >>"$folder/incremental"
   printf 'Performing Streamed Install\nSuccess\n';;
-uninstall) echo Success;;
 esac
 "#;
 
@@ -59,11 +58,16 @@ impl Fixture {
         Reply::from(self.using(args).output().unwrap())
     }
 
-    /// The commands that change the device.
+    /// The commands that change the device. Each in its shell has to say how it ended.
     fn changes(&self) -> Vec<String> {
         let calls = self.lines("calls").into_iter();
         calls
             .filter(|call| !call.starts_with("devices") && !call.contains("dumpsys"))
+            .map(|call| match call.strip_suffix("; echo adbuddy:ended:$?") {
+                Some(command) => command.into(),
+                None if call.contains(" install ") => call,
+                None => panic!("{call} does not say how it ended"),
+            })
             .collect()
     }
 }
@@ -338,21 +342,26 @@ fn a_connection_that_breaks_leaves_the_outcome_open() {
     let uninstall = &["app", "uninstall", "com.a"][..];
     let start = &["app", "start", "com.a"][..];
     let link = &["open-link", "app:x"][..];
-    let begins = "am() { echo 'Starting: Intent { dat=Error: }'; exit 255; }";
-    for (args, more, device) in [
-        (clear, "", "pm() { exit 255; }"),
-        (uninstall, "exit 255", ""),
-        (start, "", "monkey() { exit 255; }"),
-        (&["app", "stop", "com.a"], "", "am() { exit 255; }"),
-        (link, "", "am() { exit 255; }"),
-        (link, "", begins),
-        // Android 6 and older have no exit status to miss.
-        (clear, "", "pm() { exit 0; }"),
-        (start, "", "monkey() { exit 0; }"),
-        (link, "", "am() { exit 0; }"),
-        // adb itself is killed.
-        (clear, "kill -9 $$", ""),
-    ] {
+    // What newer versions print before they do anything.
+    let monkey = "monkey() { echo '  bash arg: -p'; echo 'args: [-p]' >&2; exit";
+    let begins = "am() { echo 'Starting: Intent { dat=Error: }'; exit";
+    let mut cases = vec![(clear, "kill -9 $$", String::new())];
+    // adb ends with 0 for Android 6 and older.
+    for status in [255, 0] {
+        for (args, device) in [
+            (clear, "pm() { exit"),
+            (uninstall, "pm() { exit"),
+            (uninstall, "pm() { echo Success; exit"),
+            (start, "monkey() { exit"),
+            (start, monkey),
+            (&["app", "stop", "com.a"], "am() { exit"),
+            (link, "am() { exit"),
+            (link, begins),
+        ] {
+            cases.push((args, "", format!("{device} {status}; }}")));
+        }
+    }
+    for (args, more, device) in &cases {
         let fixture = phone_with(more, device);
         let reply = fixture.does(args);
         assert_eq!(reply.exit, Some(1), "{args:?} {device}");
@@ -366,6 +375,23 @@ fn a_connection_that_breaks_leaves_the_outcome_open() {
         assert_eq!(error["details"]["outcome"], "unknown", "{args:?} {device}");
         let hint = error["hint"].as_str().unwrap();
         assert!(hint.contains("may have been done"), "{hint}");
+    }
+}
+
+#[test]
+fn an_app_is_installed_only_if_the_device_says_so() {
+    for said in [
+        "exit 0",
+        "exit 255",
+        "echo 'Performing Push Install'; echo 'a.apk: 1 file pushed'; exit 0",
+        "echo 'Error: Could not access the Package Manager. Is the system running?'; exit 0",
+        "echo Success; exit 1",
+    ] {
+        let more = format!("[ \"$1\" != install ] || {{ {said}; }}");
+        let reply = phone_with(&more, "").does(&["install", "a.apk", "--open"]);
+        let details = &reply.error("INSTALL_FAILED")["details"];
+        assert_eq!(details["outcome"], "unknown", "{said}");
+        assert_eq!(details["reason"], Value::Null, "{said}");
     }
 }
 
@@ -409,7 +435,7 @@ esac";
 
 #[test]
 fn acts_on_the_app_that_is_named_or_in_front() {
-    const LAUNCHER: &str = "-c android.intent.category.LAUNCHER 1";
+    const LAUNCHER: &str = "-c android.intent.category.LAUNCHER --pct-syskeys 0 1";
     let shell = |command: &str| format!("-t 7 shell {command}");
     for (app, named) in [
         ("com.example", "com.example"),
@@ -434,7 +460,7 @@ fn acts_on_the_app_that_is_named_or_in_front() {
     let fixture = phone_with("", "");
     let uninstall = ["app", "uninstall", "com.example"];
     matches(&fixture, "app.json", &mut fixture.using(&uninstall));
-    assert_eq!(fixture.changes(), ["-t 7 uninstall com.example"]);
+    assert_eq!(fixture.changes(), ["-t 7 shell pm uninstall 'com.example'"]);
 }
 
 #[test]
@@ -469,6 +495,12 @@ fn says_which_step_failed() {
     for (device, args, step) in [
         ("pm() { echo Failed; }", ["clear", "com.a"], "clear"),
         ("pm() { return 1; }", ["clear", "com.a"], "clear"),
+        // Its last words do not matter then.
+        (
+            "pm() { echo Success; return 255; }",
+            ["clear", "com.a"],
+            "clear",
+        ),
         ("am() { return 1; }", ["restart", "com.a"], "stop"),
     ] {
         let fixture = phone_with("", device);
@@ -478,8 +510,8 @@ fn says_which_step_failed() {
         assert_eq!(details["done"], json!([]), "{device}");
         assert_eq!(fixture.changes().len(), 1);
     }
-    let refuse = "echo 'Failure [DELETE_FAILED_INTERNAL_ERROR]'; exit 1";
-    let reply = phone_with(refuse, "").does(&["app", "uninstall", "com.a"]);
+    let refuse = "pm() { echo 'Failure [DELETE_FAILED_INTERNAL_ERROR]'; }";
+    let reply = phone_with("", refuse).does(&["app", "uninstall", "com.a"]);
     let details = &reply.error("APP_ACTION_FAILED")["details"];
     assert_eq!(
         details["adbOutput"],

@@ -1,6 +1,7 @@
 //! Finds, starts, stops, clears and removes apps, and opens links.
 
 use serde_json::Value;
+use std::time::Instant;
 
 use crate::adb::{self, Adb, Session, quoted};
 use crate::catalog;
@@ -13,8 +14,8 @@ const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 /// How much of what adb said is kept in an error.
 const OUTPUT_KEPT: usize = 4_000;
 
-/// How `am start` begins, before it does anything.
-const STARTING: &str = "Starting: ";
+/// What the device's shell prints after a command, followed by the command's status.
+const ENDED: &str = "adbuddy:ended:";
 
 /// What can be done to an app. Each is one command to the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,34 +135,25 @@ pub fn perform(
 
 fn take(adb: &Adb, device: &Device, package: &str, step: Step, session: Session) -> Result<()> {
     let app = quoted(package);
-    let command = match step {
-        Step::Stop => format!("am force-stop {app}"),
-        Step::Clear => format!("pm clear {app}"),
-        Step::Start => format!("monkey -p {app} -c android.intent.category.LAUNCHER 1"),
-        Step::Uninstall => String::new(),
+    // What it says when it has worked, on versions whose status says nothing.
+    let (command, proof) = match step {
+        Step::Stop => (format!("am force-stop {app}"), None),
+        Step::Clear => (format!("pm clear {app}"), Some("Success")),
+        Step::Uninstall => (format!("pm uninstall {app}"), Some("Success")),
+        Step::Start => {
+            let icon = "android.intent.category.LAUNCHER";
+            // It refuses to run on a device without physical keys if it may press one.
+            let command = format!("monkey -p {app} -c {icon} --pct-syskeys 0 1");
+            (command, Some("Events injected:"))
+        }
     };
-    let what = match step {
-        // adb looks after what older devices need.
-        Step::Uninstall => ["uninstall", package],
-        _ => ["shell", &command],
-    };
-    let output = change(adb, device, &what, session)?;
-    let said = String::from_utf8_lossy(&output.stdout);
-    let mut lines = said.lines().map(str::trim);
-    let mut says = |start: &str| lines.any(|line| line.starts_with(start));
-    match step {
-        // It never says anything.
-        Step::Stop if output.succeeded() => return Ok(()),
-        Step::Clear | Step::Uninstall if output.succeeded() && says("Success") => return Ok(()),
-        Step::Start if output.succeeded() && says("Events injected:") => return Ok(()),
-        _ if is_cut_off(&output) => return Err(unknown(lost(device), &output)),
-        _ => {}
+    let answer = shell(adb, device, &command, session)?;
+    if answer.worked && proof.is_none_or(|it| answer.has_line(&[it])) {
+        return Ok(());
     }
     let message = format!("{package} on {} {}.", device.serial, step.failure());
-    Err(with_output(
-        Error::new(Code::AppActionFailed, message),
-        &output,
-    ))
+    let error = Error::new(Code::AppActionFailed, message);
+    Err(with_output(error, &answer.output))
 }
 
 /// Opens a link in `package`, or in the app that Android chooses.
@@ -187,35 +179,68 @@ pub(crate) fn start_activity(
     session: Session,
 ) -> Result<()> {
     let command = format!("am start {intent}");
-    let output = change(adb, device, &["shell", &command], session)?;
-    let said = catalog::text(&output);
+    let answer = shell(adb, device, &command, session)?;
     // Android 13 and older end with 0 even if nothing was opened. What it starts comes first,
     // with the whole link, so only the start of a line counts.
-    let complaint = said.lines().map(str::trim).find(|line| {
-        [
-            "Error:",
-            "Error type",
-            "Exception",
-            "Security exception",
-            "java.lang.",
-        ]
-        .iter()
-        .any(|start| line.starts_with(start))
-    });
-    if complaint.is_none() {
-        if output.succeeded() && said.lines().any(|line| line.trim().starts_with(STARTING)) {
-            return Ok(());
-        }
-        if is_cut_off(&output) {
-            return Err(unknown(lost(device), &output));
-        }
+    let complaints = [
+        "Error:",
+        "Error type",
+        "Exception",
+        "Security exception",
+        "java.lang.",
+    ];
+    if answer.worked && !answer.has_line(&complaints) {
+        return Ok(());
     }
     let message = format!("Nothing was opened on {}.", device.serial);
-    Err(with_output(Error::new(Code::OpenFailed, message), &output))
+    let error = Error::new(Code::OpenFailed, message);
+    Err(with_output(error, &answer.output))
 }
 
-/// Runs an adb command that changes the device. If it is not known how that ended, the error
-/// says so in `outcome`.
+/// How a command ended that ran to its end.
+pub(crate) struct Answer {
+    /// Whether its status says so.
+    pub worked: bool,
+    pub output: Output,
+}
+
+impl Answer {
+    fn has_line(&self, starts: &[&str]) -> bool {
+        let said = catalog::text(&self.output);
+        said.lines()
+            .any(|line| starts.iter().any(|start| line.trim().starts_with(start)))
+    }
+}
+
+/// Runs a command that changes the device in its shell. Whatever is not fixed in `command` must
+/// be [`quoted`].
+///
+/// If the connection breaks, adb itself is silent, and ends as if the command had failed or, with
+/// Android 6 and older, worked. So the shell has to say how the command ended. If it does not,
+/// nobody knows.
+pub(crate) fn shell(adb: &Adb, device: &Device, command: &str, session: Session) -> Result<Answer> {
+    let command = format!("{command}; echo {ENDED}$?");
+    let mut output = change(adb, device, &["shell", &command], session)?;
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    let ended = said.rsplit_once(ENDED).and_then(|(said, status)| {
+        let status: i32 = status.trim().parse().ok()?;
+        Some((said, status))
+    });
+    let Some((said, status)) = ended else {
+        let message = format!("The connection to {} broke off.", device.serial);
+        let error = Error::new(Code::DeviceNotReady, message);
+        let error = error.with("serial", device.serial.as_str());
+        return Err(unknown(error, &output));
+    };
+    output.stdout = said.into();
+    Ok(Answer {
+        worked: status == 0,
+        output,
+    })
+}
+
+/// Runs an adb command that changes the device. If it was cut off, the error says in `outcome`
+/// that nobody knows how it ended. If not, the caller has to look for proof that it worked.
 pub(crate) fn change(
     adb: &Adb,
     device: &Device,
@@ -224,6 +249,9 @@ pub(crate) fn change(
 ) -> Result<Output> {
     if session.cancel.is_requested() {
         return Err(Error::new(Code::Canceled, "Canceled."));
+    }
+    if session.deadline <= Instant::now() {
+        return Err(adb::failure(Ending::TimedOut, Code::AdbFailed));
     }
     let [how, whom] = adb::target(device.transport_id.as_deref(), &device.serial);
     let mut command = adb.command(&[&[how, whom], what].concat());
@@ -234,27 +262,11 @@ pub(crate) fn change(
     let error = match output.ending {
         Ending::Exited(_) => match adb::gone(&output, device) {
             Some(error) => error,
-            None if is_cut_off(&output) && !output.succeeded() => lost(device),
             None => return Ok(output),
         },
         ending => adb::failure(ending, Code::AdbFailed),
     };
     Err(unknown(error, &output))
-}
-
-/// Whether nothing came back that would tell how the command ended. If the connection breaks
-/// while it runs, adb is silent and ends with 255, or with 0 for Android 6 and older.
-fn is_cut_off(output: &Output) -> bool {
-    matches!(output.ending, Ending::Exited(0 | 255))
-        && catalog::text(output)
-            .lines()
-            .map(str::trim)
-            .all(|line| line.is_empty() || line.starts_with(STARTING))
-}
-
-fn lost(device: &Device) -> Error {
-    let message = format!("The connection to {} broke off.", device.serial);
-    Error::new(Code::DeviceNotReady, message).with("serial", device.serial.as_str())
 }
 
 fn unknown(mut error: Error, output: &Output) -> Error {

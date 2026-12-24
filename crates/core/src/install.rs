@@ -105,9 +105,9 @@ pub fn install(adb: &Adb, device: &Device, file: &Path, session: Session) -> Res
     let said = catalog::text(&output);
     match reason(&said) {
         Some(reason) => Err(apps::with_output(refused(device, reason), &output)),
-        None if output.succeeded() => Ok(()),
+        None if output.succeeded() && said.lines().any(|line| line.trim() == "Success") => Ok(()),
         None => {
-            let message = format!("Could not install the app on {}.", device.serial);
+            let message = format!("{} did not say that the app was installed.", device.serial);
             let error = Error::new(Code::InstallFailed, message).with("reason", None::<String>);
             Err(apps::with_output(error, &output).with("outcome", "unknown"))
         }
