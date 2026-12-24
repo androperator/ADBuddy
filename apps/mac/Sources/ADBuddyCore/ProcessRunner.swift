@@ -114,7 +114,8 @@ public final class ProcessRunner: ProcessRunning, @unchecked Sendable {
 
             process.executableURL = URL(fileURLWithPath: request.executablePath)
             process.arguments = request.arguments
-            process.environment = request.environment
+            // Setting nil would leave it with no environment at all.
+            if let environment = request.environment { process.environment = environment }
             process.standardOutput = standardOutputHandle
             process.standardError = standardErrorHandle
             try process.run()

@@ -3,6 +3,17 @@ import XCTest
 @testable import ADBuddyCore
 
 final class ProcessRunnerTests: XCTestCase {
+    /// Without its home folder or the person's Android settings, a program looks in the wrong places.
+    func testAProgramGetsTheEnvironmentOfTheApp() async throws {
+        let home = try XCTUnwrap(ProcessInfo.processInfo.environment["HOME"])
+        let result = await ProcessRunner().run(executablePath: "/bin/sh", arguments: ["-c", "echo \"$HOME\""])
+        XCTAssertEqual(String(decoding: result.standardOutput, as: UTF8.self), home + "\n")
+        let own = await ProcessRunner().run(
+            executablePath: "/bin/sh", arguments: ["-c", "echo \"$HOME\""], environment: ["HOME": "/other"]
+        )
+        XCTAssertEqual(String(decoding: own.standardOutput, as: UTF8.self), "/other\n")
+    }
+
     func testDrainsLargeStandardOutputWithoutBlocking() async {
         let result = await ProcessRunner().run(
             executablePath: "/bin/dd",
