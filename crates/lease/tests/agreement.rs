@@ -1038,17 +1038,22 @@ fn explain_check(scenario: &Value, old: &Value, new: &Value) -> bool {
         return false;
     };
     let session = &lease["session"];
-    let is_own = own["pid"] == session["process"]["pid"] && own["avd"] == lease["avd"];
-    let is_confirmed = is_own && own["marker"] == LEASE && own["bootId"] == session["bootId"];
+    // The lease may know the AVD by another name for the same folder.
+    let avds = scenario["world"]["avdList"].as_array().unwrap();
+    let runs_leased_avd = avds
+        .iter()
+        .any(|avd| avd["name"] == own["avd"] && avd["path"] == lease["path"]);
+    let is_own = own["pid"] == session["process"]["pid"] && runs_leased_avd;
+    let answers = own["guestHangs"] != true && own["offline"] != true;
+    let is_confirmed =
+        is_own && answers && own["marker"] == LEASE && own["bootId"] == session["bootId"];
     match new["result"]["code"].as_str() {
         None => is_confirmed,
         Some("LEASE_EXPIRED") => is_confirmed && lease["expiresAt"] == RECENT,
-        Some("LEASE_BOOT_UNCONFIRMED") => is_own && own["guestHangs"] == true,
-        Some("LEASE_MARKER_MISMATCH") => {
-            is_own && own["guestHangs"] != true && own["marker"] != LEASE
-        }
+        Some("LEASE_BOOT_UNCONFIRMED") => is_own && !answers,
+        Some("LEASE_MARKER_MISMATCH") => is_own && answers && own["marker"] != LEASE,
         Some("LEASE_REBOOTED") => {
-            is_own && own["marker"] == LEASE && own["bootId"] != session["bootId"]
+            is_own && answers && own["marker"] == LEASE && own["bootId"] != session["bootId"]
         }
         _ => false,
     }
