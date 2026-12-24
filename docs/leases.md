@@ -165,6 +165,24 @@ The record stays, and says what was going on.
   nothing, or a reservation in state `failed` if that cannot be shown.
 - A start for a lease works like `restart`, but only if the lease's emulator is not running.
 
+## Creating and deleting AVDs
+
+These change no records. The files of a new AVD are made in a hidden folder without the lock,
+because `avdmanager` takes seconds and can hang. Under the lock, `create` and `delete` make
+sure that nobody has the AVD and move its files. That is a few renames, and if one fails, the
+others are undone. The old files are erased once the lock is free.
+
+`create` checks before the work, so that a refusal comes at once, and again before the move,
+because someone may have taken the name or the AVD meanwhile.
+
+Nobody may have the AVD: no lease, even one that is no longer in force, no reservation, and no
+emulator that runs it. An idle record goes once its emulator has. A folder that another AVD or
+a record uses is left alone, too.
+
+A command that is killed can leave a hidden `.adbuddy-` folder. A later `create` in the same
+AVD folder erases those that are over a day old. Old files of an AVD that was kept outside the
+AVD folder stay beside where they were, and are not found.
+
 ## Differences from version 0.4
 
 These are on purpose. `tests/agreement.rs` puts both in the same situations and accepts no
@@ -215,6 +233,12 @@ New details and other wording are fine.
   it is `EMULATOR_SETUP_FAILED`, not `ADB_QUERY_FAILED`.
 - A start waits for an idle emulator that does not answer yet, and it stays idle until Android
   is up.
+- Creating or deleting an AVD files no record, so it does not need to know when the Mac started.
+  It never leaves half an AVD behind for `recover`.
+- An AVD whose folder another one uses is never deleted or replaced. A new AVD whose folder
+  would be another's is `AVD_FOLDER_SHARED`, not `INVALID_ARGUMENT`.
+- If the AVD was moved out of the usual folder, `create` with replace first says who uses the
+  AVD, then what is in the way of its new folder.
 - A stop by serial that only had to finish an earlier one is `EMULATOR_NOT_RUNNING`, not
   `ADB_QUERY_FAILED`.
 

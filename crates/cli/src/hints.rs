@@ -386,8 +386,10 @@ fn next_step(error: &Error) -> Option<String> {
         }
         Code::EmulatorAlreadyRunning if on("retryable") => STILL_CHANGING,
         Code::EmulatorAlreadyRunning => {
-            "Someone may be using it. To use it as it is, add --reuse and leave out --mode. Stop \
-             it only if you started it, or the user says so."
+            return Some(format!(
+                "Someone may be using it. To use it as it is, run `adbuddy emulator start {avd} \
+                 --reuse`. Stop it only if you started it, or the user says so."
+            ));
         }
         Code::EmulatorNotFound => "Run adbuddy avds to see the AVDs and what is wrong with them.",
         Code::EmulatorNotRunning if on("retryable") => STILL_CHANGING,
@@ -493,6 +495,48 @@ fn next_step(error: &Error) -> Option<String> {
                  nobody is using this one: it can stop its emulator.",
                 names.recover()
             ));
+        }
+        Code::AndroidSdkToolMissing if has("tool") => {
+            "Install Android SDK Command-line Tools (latest) in Android Studio's SDK Manager, or \
+             say where the Android SDK is with --sdk or ANDROID_HOME."
+        }
+        Code::SystemImageNotInstalled => {
+            "Run `adbuddy emulator images --installed` and choose one of those. If none will do, \
+             ask the user before you download another: `adbuddy emulator images` lists them."
+        }
+        Code::AndroidAvdAlreadyExists => {
+            "Choose another name, or use this AVD. Only if the user wants everything on it gone, \
+             add --replace."
+        }
+        Code::AndroidAvdCreateFailed | Code::EmulatorDeleteFailed if has("notPutBack") => {
+            "The AVD's files were moved aside and could not be put back. details.notPutBack says \
+             where they are now. Do not touch them, and report it to the user now: \
+             creating another AVD erases them when they are a day old."
+        }
+        Code::AndroidAvdCreateFailed => {
+            "Nothing was changed. `adbuddy emulator profiles` and `adbuddy emulator images \
+             --installed` list what --profile and --image can be. If they are right, report the \
+             message to the user."
+        }
+        Code::AndroidCatalogQueryFailed => {
+            "Check the network connection and retry once. If it fails again, report the message \
+             to the user: the SDK's command-line tools may need Java or an update."
+        }
+        Code::AndroidSystemImageInstallFailed if on("license") => {
+            "The user has to accept the Android SDK licenses. Ask them, and only if they agree, \
+             add --accept-licenses."
+        }
+        Code::AndroidSystemImageInstallFailed => {
+            "Check the network connection and the free disk space, and retry once. If it fails \
+             again, report the message to the user."
+        }
+        Code::AvdFolderShared => {
+            "Nothing was changed. Do not delete the files yourself. Use another AVD, and report \
+             the message to the user."
+        }
+        Code::EmulatorDeleteFailed => {
+            "Do not delete the files yourself. Run adbuddy avds to see what is there, and report \
+             the message to the user."
         }
         Code::AndroidSdkToolMissing => {
             "Install the Android Emulator, or say where the Android SDK is with --sdk or \
@@ -872,6 +916,28 @@ mod tests {
                 json!({ "avd": "Pixel", "retryable": true }),
             ),
             ("", EmulatorNotFound, avd.clone()),
+            ("", AndroidAvdAlreadyExists, avd.clone()),
+            ("", AndroidAvdCreateFailed, avd.clone()),
+            ("", AndroidCatalogQueryFailed, json!({})),
+            (
+                "tools",
+                AndroidSdkToolMissing,
+                json!({ "tool": "avdmanager" }),
+            ),
+            (
+                "",
+                AndroidSystemImageInstallFailed,
+                json!({ "license": false }),
+            ),
+            (
+                "license",
+                AndroidSystemImageInstallFailed,
+                json!({ "license": true }),
+            ),
+            ("", AvdFolderShared, avd.clone()),
+            ("", EmulatorDeleteFailed, avd.clone()),
+            ("left", EmulatorDeleteFailed, json!({ "notPutBack": "x" })),
+            ("", SystemImageNotInstalled, json!({})),
             ("", EmulatorNotRunning, avd.clone()),
             (
                 "in between",

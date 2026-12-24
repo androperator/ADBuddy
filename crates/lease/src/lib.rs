@@ -10,6 +10,7 @@
 pub mod acquire;
 pub mod avds;
 pub mod boot;
+pub mod change;
 mod containment;
 pub mod endpoint;
 pub mod engine;

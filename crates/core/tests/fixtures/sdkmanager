@@ -1,0 +1,32 @@
+#!/bin/sh
+# Stands in for sdkmanager in `cmdline-tools/latest/bin`.
+sdk=$(cd "$(dirname "$0")/../../.." && pwd)
+echo "$*" >>"$sdk/sdkmanager-calls"
+installed() {
+    printf 'Loading... 25%% Loading...\rInstalled packages:\n'
+    for image in "$sdk"/system-images/*/*/*; do
+        [ ! -d "$image" ] || printf '  %s    1.0.0    An image\n' "${image#"$sdk/"}"
+    done
+}
+case "$1" in
+--list_installed) installed ;;
+--list)
+    installed
+    printf 'Available packages:\n  system-images/android-36/default/arm64-v8a    2.0.0    An image\n'
+    printf '  system-images/android-37/default/arm64-v8a    1.0.0    An image\n'
+    ;;
+--licenses)
+    read -r answer
+    [ "$answer" = y ] || exit 1
+    touch "$sdk/accepted"
+    ;;
+*)
+    if [ ! -e "$sdk/accepted" ]; then
+        # The real one also says that all went well.
+        echo "Skipping following packages as the license is not accepted:"
+        exit 0
+    fi
+    [ ! -e "$sdk/offline" ] || { echo "Error: Failed to fetch URL" >&2; exit 1; }
+    mkdir -p "$sdk/$(echo "$1" | tr ';' '/')"
+    ;;
+esac

@@ -573,7 +573,7 @@ fn not_ready(lease: &str, held: &Held) -> Refusal {
         .with("state", state)
 }
 
-fn no_avd(name: &str) -> Refusal {
+pub(crate) fn no_avd(name: &str) -> Refusal {
     Refusal::new(
         Code::EmulatorNotFound,
         format!("This Mac has no AVD named {name}."),

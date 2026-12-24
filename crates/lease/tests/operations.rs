@@ -1549,3 +1549,146 @@ fn stops_by_name_or_serial() {
     let missing = it.run(&json!({ "name": "stop", "avd": "none" }));
     assert_eq!(missing["code"], "EMULATOR_NOT_FOUND");
 }
+
+fn create(name: &str, replace: bool) -> Value {
+    json!({ "name": "create", "avd": name, "replace": replace })
+}
+
+fn delete() -> Value {
+    json!({ "name": "delete", "avd": "P" })
+}
+
+/// `N` is a name that nothing has.
+fn for_a_new_avd(device_name: &str) -> Situation {
+    let missing = json!({ "missing": ["/avds/N.ini", "/avds/N.avd"] });
+    without_records(device_name, missing)
+}
+
+fn avds(it: &Situation) -> Vec<String> {
+    let list = it.world.replace("avdList", json!([]));
+    it.world.replace("avdList", list.clone());
+    let names = list.as_array().unwrap().iter();
+    names
+        .map(|avd| avd["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn whoever_took_the_avd_while_a_new_one_was_made_keeps_it() {
+    // Leased, about to run, and running without any record.
+    for (taken, code) in [
+        (Some("ready lease, adopted"), "LEASE_HELD"),
+        (
+            Some("fresh booting reservation, seen launch"),
+            "LEASE_RESERVED",
+        ),
+        (None, "EMULATOR_ALREADY_RUNNING"),
+    ] {
+        let it = without_records("nothing", json!({}));
+        let store = it.store.clone();
+        it.world.on_build.replace(Some(Box::new(move |world| {
+            let other = device("other emulator");
+            for part in ["processes", "emulators"] {
+                world.replace(part, other[part].clone());
+            }
+            if let Some(taken) = taken {
+                let record = record(taken);
+                std::fs::write(store.root().join("leases/P.json"), record.to_string()).unwrap();
+            }
+        })));
+        let result = it.run(&create("P", true));
+        let events = it.world.events();
+        assert_eq!(result["code"], code, "{result} {events:?} {}", it.records());
+        assert_eq!(events, [""; 0], "{code}");
+        assert_eq!(
+            it.records().as_object().unwrap().len(),
+            usize::from(taken.is_some())
+        );
+    }
+}
+
+#[test]
+fn a_name_that_was_taken_while_an_avd_was_made_stays_with_the_other() {
+    let it = for_a_new_avd("nothing");
+    it.world.on_build.replace(Some(Box::new(|world| {
+        world.replace("missing", json!([]));
+        let mut avds = world.replace("avdList", json!([]));
+        avds.as_array_mut()
+            .unwrap()
+            .push(json!({ "name": "N", "path": "/avds/N.avd", "playStore": false }));
+        world.replace("avdList", avds);
+    })));
+    let result = it.run(&create("N", false));
+    assert_eq!(result["code"], "ANDROID_AVD_ALREADY_EXISTS", "{result}");
+    assert_eq!(it.world.events(), [""; 0]);
+}
+
+#[test]
+fn no_avd_changes_during_maintenance() {
+    for operation in [create("N", false), create("P", true), delete()] {
+        let is_create = operation["name"] == "create";
+        let it = for_a_new_avd("nothing");
+        it.engine().set_maintenance(true).unwrap();
+        it.world
+            .on_build
+            .replace(Some(Box::new(|_| panic!("made for nothing"))));
+        assert_eq!(it.run(&operation)["code"], "LEASE_MAINTENANCE");
+        it.engine().set_maintenance(false).unwrap();
+
+        // It can also begin meanwhile.
+        if is_create {
+            let store = it.store.clone();
+            it.world.on_build.replace(Some(Box::new(move |world| {
+                let pause = |engine: &Engine| engine.set_maintenance(true);
+                someone_else(world, &store, pause).unwrap();
+            })));
+            assert_eq!(it.run(&operation)["code"], "LEASE_MAINTENANCE");
+        }
+        assert_eq!(it.world.events(), [""; 0]);
+    }
+}
+
+#[test]
+fn nothing_is_changed_while_something_cannot_be_told() {
+    for fault in ["adb", "ps", "avds", "avdFiles", "swap"] {
+        for operation in [create("N", false), create("P", true), delete()] {
+            let it = for_a_new_avd("nothing");
+            it.world.replace("faults", json!([fault]));
+            let result = it.run(&operation);
+            assert!(result["code"].is_string(), "{fault}, {operation}: {result}");
+            assert_eq!(avds(&it), ["P"], "{fault}, {operation}");
+            assert_eq!(it.world.events(), [""; 0]);
+        }
+    }
+}
+
+#[test]
+fn dying_while_an_avd_is_changed_leaves_no_record() {
+    for operation in [create("N", false), create("P", true), delete()] {
+        for steps in 0.. {
+            let it = for_a_new_avd("nothing");
+            it.world.dies_after.set(Some(steps));
+            let run = catch_unwind(AssertUnwindSafe(|| it.run(&operation)));
+            it.world.dies_after.set(None);
+            assert_eq!(it.records(), json!({}), "{operation}, step {steps}");
+            assert!(it.world.events().len() <= 1);
+            match run {
+                Ok(done) => {
+                    assert!(done["code"].is_null(), "{operation}: {done}");
+                    assert_eq!(it.world.events().len(), 1);
+                    break;
+                }
+                Err(reason) if reason.is::<Died>() => {}
+                Err(reason) => std::panic::resume_unwind(reason),
+            }
+            // Nobody is kept waiting.
+            if it.world.events().is_empty() {
+                let again = it.run(&operation);
+                assert!(
+                    again["code"].is_null(),
+                    "{operation}, step {steps}: {again}"
+                );
+            }
+        }
+    }
+}

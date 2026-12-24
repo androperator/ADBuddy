@@ -67,9 +67,7 @@ impl Adb {
             return explicit(path, AdbSource::AdbOption, host);
         }
         if let Some(sdk) = &choice.sdk {
-            if is_blank(sdk.as_os_str()) {
-                return Err(Error::new(Code::AdbInvalid, "--sdk is blank."));
-            }
+            sdk::refuse_blank(choice)?;
             return explicit(&sdk.join(ADB), AdbSource::SdkOption, host);
         }
         if let Some(path) = host.vars.get("ADB_PATH") {
@@ -79,7 +77,7 @@ impl Adb {
             return explicit(Path::new(path), AdbSource::AdbPath, host);
         }
 
-        let candidates = sdk::candidates(ADB, host);
+        let candidates = sdk::candidates("adb", host, &|sdk| vec![sdk.join(ADB)]);
         for (path, source) in &candidates {
             if is_program(path) && !host.is_own_program(path) {
                 return Ok(Self {

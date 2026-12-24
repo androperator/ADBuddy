@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::adb::{Adb, Session};
+use crate::avd_files::{self, Deleted, NewAvd};
 use crate::avds::{self, Avd, AvdList};
+use crate::catalog::Tools;
 use crate::devices::{self, Device, Kind};
 use crate::host::Host;
 use crate::process::spawn_lock;
@@ -270,6 +272,93 @@ pub fn stop(adb: &Adb, host: &Host, which: &Which, session: Session) -> Result<S
         serial,
         stopped: true,
     })
+}
+
+/// Makes an AVD. Its files are only touched if no emulator uses them.
+pub fn create(
+    adb: impl FnOnce() -> Result<Adb>,
+    host: &Host,
+    tools: &Tools,
+    new: &NewAvd,
+    replace: bool,
+    session: Session,
+) -> Result<Avd> {
+    let (home, _) = avds::home(host)?;
+    let mut new = new.clone();
+    let old = avds::spelled(&home, &new.name)?;
+    let has_folder = || {
+        let folder = home.join(format!("{}.avd", new.name));
+        folder.symlink_metadata().is_ok()
+    };
+    if !replace && (old.is_some() || has_folder()) {
+        return Err(already_exists(&new.name));
+    }
+    new.name = old.unwrap_or(new.name);
+    let built = avd_files::build(tools, &home, &new, session)?;
+    if replace {
+        check_unused(&adb()?, &home, &new.name, session)?;
+    } else if avds::spelled(&home, &new.name)?.is_some() {
+        return Err(already_exists(&new.name));
+    }
+    drop(avd_files::swap(&home, &new.name, Some(&built))?);
+    created(&home, &new.name)
+}
+
+/// What was just made.
+pub fn created(home: &Path, name: &str) -> Result<Avd> {
+    let mut avds = avds::list_in(home)?.into_iter();
+    let avd = avds.find(|avd| avd.name == name && avd.problem.is_none());
+    avd.ok_or_else(|| {
+        let message = format!("{name} was made, but cannot be read.");
+        Error::new(Code::AndroidAvdCreateFailed, message).with("avd", name)
+    })
+}
+
+pub fn already_exists(name: &str) -> Error {
+    let message = format!("There is an AVD named {name}, or files of one.");
+    Error::new(Code::AndroidAvdAlreadyExists, message).with("avd", name)
+}
+
+/// Deletes an AVD that no emulator runs, or what is left of one.
+pub fn delete(adb: &Adb, host: &Host, name: &str, session: Session) -> Result<Deleted> {
+    let (home, _) = avds::home(host)?;
+    let avd = avds::spelled(&home, name)?.ok_or_else(|| {
+        let message = format!("This computer has no AVD named {name}.");
+        Error::new(Code::EmulatorNotFound, message)
+            .with("avd", name)
+            .with("avdHome", home.to_string_lossy())
+    })?;
+    check_unused(adb, &home, &avd, session)?;
+    drop(avd_files::swap(&home, &avd, None)?);
+    Ok(Deleted { avd, deleted: true })
+}
+
+fn check_unused(adb: &Adb, home: &Path, name: &str, session: Session) -> Result<()> {
+    let avds = avds::list_in(home)?;
+    let path = avds
+        .iter()
+        .find(|avd| avd.name == name)
+        .map(|avd| &avd.path);
+    for device in devices::list_identified(adb, session)? {
+        if device.kind != Kind::Emulator {
+            continue;
+        }
+        let Some(running) = &device.avd else {
+            // It could be this one.
+            let problem = device.identity_error.unwrap_or_default();
+            let message = format!("Cannot tell which AVD {} runs: {problem}", device.serial);
+            return Err(Error::new(Code::EmulatorUnknownAvd, message)
+                .with("avd", name)
+                .with("serial", device.serial));
+        };
+        if Some(&running.path) == path || running.name == name {
+            let message = format!("{name} is running.");
+            return Err(Error::new(Code::EmulatorAlreadyRunning, message)
+                .with("avd", name)
+                .with("serial", device.serial));
+        }
+    }
+    Ok(())
 }
 
 fn find<'a>(list: &'a AvdList, name: &str) -> Result<&'a Avd> {
