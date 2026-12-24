@@ -143,6 +143,14 @@ fn follow(it: &Situation, hint: &str, command: &Value) -> Value {
 }
 
 impl Findings {
+    fn add(&mut self, other: Self) {
+        self.kinds.extend(other.kinds);
+        self.useless.extend(other.useless);
+        self.worked.extend(other.worked);
+        self.refused.extend(other.refused);
+        self.refused.retain(|key, _| !self.worked.contains(key));
+    }
+
     /// Fails in a situation, and holds the hint against it.
     fn check(&mut self, name: &str, make: &dyn Fn() -> Situation, operation: &Value) {
         let mut it = make();
@@ -206,6 +214,12 @@ impl Findings {
                 let mut again = make();
                 again.run(operation);
                 heal(&mut again);
+                // One that does not answer may only be rebooting.
+                let mut emulators = again.world.replace("emulators", json!([]));
+                for emulator in emulators.as_array_mut().unwrap() {
+                    emulator["guestHangs"] = false.into();
+                }
+                again.world.replace("emulators", emulators);
                 for command in earlier {
                     follow(&again, &hint, command);
                 }
@@ -608,12 +622,22 @@ fn phones(findings: &mut Findings) {
 
 #[test]
 fn a_hint_is_true_and_helps() {
-    let mut findings = Findings::default();
-    any_launch(&mut findings);
-    others_meanwhile(&mut findings);
-    ports(&mut findings);
-    phones(&mut findings);
-    any_situation(&mut findings);
+    let parts: [fn(&mut Findings); 5] =
+        [any_launch, others_meanwhile, ports, phones, any_situation];
+    let findings = std::thread::scope(|scope| {
+        let parts = parts.map(|part| {
+            scope.spawn(move || {
+                let mut findings = Findings::default();
+                part(&mut findings);
+                findings
+            })
+        });
+        let mut all = Findings::default();
+        for part in parts {
+            all.add(part.join().unwrap());
+        }
+        all
+    });
 
     let useless: String = findings
         .useless

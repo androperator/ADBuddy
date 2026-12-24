@@ -87,20 +87,21 @@ fn text_of(value: Option<&Value>) -> Option<String> {
 pub fn for_error(error: &Error) -> Option<String> {
     let details = &error.details;
     let hint = next_step(error);
-    // These say nothing about a lease, and may come after one was made.
-    let is_silent = matches!(
-        error.code,
-        Code::AdbQueryFailed
-            | Code::Canceled
-            | Code::EmulatorStartFailed
-            | Code::LeaseLockTimeout
-            | Code::LeaseStoreError
-    );
-    let is_told = details.contains_key("leaseKept") || details.contains_key("records");
-    if !is_silent || is_told || !details.contains_key("lease") {
+    let names = Names::of(&|name| text_of(details.get(name)));
+    // Any error may come after a lease was made, and nothing else would say so.
+    let is_told = details.contains_key("leaseKept")
+        || details.contains_key("records")
+        || hint
+            .as_ref()
+            .is_some_and(|hint| hint.contains(&names.lease))
+        || matches!(
+            error.code,
+            // It has ended, or is as it was.
+            Code::LeaseNotFound | Code::LeaseWrongDevice | Code::PhoneOnHold
+        );
+    if is_told || !details.contains_key("lease") {
         return hint;
     }
-    let names = Names::of(&|name| text_of(details.get(name)));
     let end = if details.contains_key("phone") {
         names.release()
     } else {
@@ -875,6 +876,27 @@ mod tests {
 
     fn commands(hint: &str) -> impl Iterator<Item = &str> {
         hint.split('`').skip(1).step_by(2)
+    }
+
+    #[test]
+    fn any_error_after_a_lease_was_made_leads_to_it() {
+        let booting = json!({ "lease": "0123abcd", "log": "/l" });
+        for code in [
+            Code::AdbInvalid,
+            Code::AdbNotFound,
+            Code::AdbQueryFailed,
+            Code::Canceled,
+            Code::EmulatorStartFailed,
+            Code::LeaseConflictingRecords,
+            Code::LeaseCorruptRecord,
+            Code::LeaseLockTimeout,
+            Code::LeaseMaintenance,
+            Code::LeaseStoreError,
+        ] {
+            let hint = for_error(&error(code, &booting)).unwrap();
+            let end = "adbuddy lease release --lease 0123abcd --stop";
+            assert!(hint.contains(end), "{code:?}: {hint}");
+        }
     }
 
     #[test]

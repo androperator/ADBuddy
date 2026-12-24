@@ -553,13 +553,18 @@ impl Engine<'_> {
 }
 
 /// While an emulator starts, questions about it often have no answer yet, and the lock may
-/// be busy.
+/// be busy. The ADB server may also be away for a moment, and there may be no `adb` to start
+/// another: one that ran was enough so far.
 fn or_not_yet(answer: Result<bool>) -> Result<bool> {
     match answer {
         Err(error)
             if matches!(
                 error.code(),
-                Code::AdbQueryFailed | Code::LeaseBootUnconfirmed | Code::LeaseLockTimeout
+                Code::AdbQueryFailed
+                    | Code::AdbNotFound
+                    | Code::AdbInvalid
+                    | Code::LeaseBootUnconfirmed
+                    | Code::LeaseLockTimeout
             ) =>
         {
             Ok(false)

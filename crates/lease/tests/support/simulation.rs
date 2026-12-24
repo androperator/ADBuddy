@@ -11,6 +11,7 @@ use std::fs::{self, File, TryLockError};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use adbuddy_core::Code;
 use adbuddy_core::process::Cancel;
 use adbuddy_core::wire;
 use adbuddy_lease::acquire::{Request, Wanted};
@@ -237,6 +238,9 @@ fn is(value: &Value) -> bool {
 impl World for Simulation {
     fn prepare(&self, _: Option<&Cancel>) -> Result<()> {
         self.check_lock_is_free();
+        if self.check("adbProgram").is_err() {
+            return Err(adbuddy_core::Error::new(Code::AdbNotFound, "adb was not found.").into());
+        }
         self.check("server").map_err(Error::CannotTell)
     }
 

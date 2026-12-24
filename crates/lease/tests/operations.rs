@@ -619,6 +619,21 @@ fn a_boot_that_ends_while_adb_is_broken_leaves_a_lease_to_clear() {
 }
 
 #[test]
+fn a_boot_goes_on_while_the_adb_server_is_away() {
+    // With no `adb` that could start another server, too.
+    for fault in ["server", "adbProgram"] {
+        let it = free(json!({}));
+        it.world.on_sleep.replace(Some(Box::new(move |world| {
+            let is_away = (3..13).contains(&world.elapsed().as_secs());
+            let faults = if is_away { json!([fault]) } else { json!([]) };
+            world.replace("faults", faults);
+        })));
+        let result = it.run(&acquire(json!({})));
+        assert!(result["ok"]["lease"].is_string(), "{fault}: {result}");
+    }
+}
+
+#[test]
 fn an_error_during_a_boot_names_the_lease() {
     let it = free(json!({}));
     let leases = it.store.root().join("leases");

@@ -158,11 +158,15 @@ mod mac {
             .ok_or_else(|| not_ready("ADBUDDY_TEST_LEASE_ROOT does not name a folder."))?;
         let real = Store::default_root()
             .ok_or_else(|| not_ready("This account has no home folder, so nothing is safe."))?;
-        // `..` could lead out of a folder that is only made later.
-        let is_plain = !root.components().any(|it| it == Component::ParentDir);
-        if !is_plain || overlap(&Place::of(&root), &Place::of(&real)) {
+        // `..` could lead out of a folder that is only made later, and the disk has its own
+        // rules for which other letters are the same.
+        let place = Place::of(&root);
+        let is_plain = !root.components().any(|it| it == Component::ParentDir)
+            && place.rest.iter().all(|name| name.is_ascii());
+        if !is_plain || overlap(&place, &Place::of(&real)) {
             return Err(not_ready(
-                "ADBUDDY_TEST_LEASE_ROOT leads to the real leases, or has .. in it.",
+                "ADBUDDY_TEST_LEASE_ROOT leads to the real leases, or has .. or special letters \
+                 in it.",
             ));
         }
         Ok(Store::new(root))
