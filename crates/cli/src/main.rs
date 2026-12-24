@@ -2,6 +2,7 @@ mod apps;
 mod args;
 mod avds;
 mod device;
+mod droidsim;
 mod emulator;
 #[cfg(target_os = "macos")]
 mod guard;
@@ -23,6 +24,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use adbuddy_core::adb::{Adb, Choice, Session};
+use adbuddy_core::droidsim::DroidSim;
 use adbuddy_core::host::Host;
 use adbuddy_core::media::Helper;
 use adbuddy_core::mirror::Scrcpy;
@@ -83,6 +85,7 @@ fn main() -> ExitCode {
         Command::Device(command) => answer(device::run(&command)),
         Command::OpenLink(args) => answer(apps::open_link(&args)),
         Command::Emulator(command) => answer(emulator::run(&command)),
+        Command::DroidSim(command) => answer(droidsim::run(&command)),
         Command::HeadUnit(command) => answer(head_unit::run(&command)),
         Command::Settings { change } => answer(settings::run(change.as_ref())),
         Command::Mcp(sdk) => match mcp::run(&sdk) {
@@ -177,6 +180,7 @@ fn capabilities() -> Value {
         // Frames, labels and copies of half the size.
         "framing": availability(Helper::locate(&host)),
         "mirroring": availability(Scrcpy::locate(&host)),
+        "droidsim": availability(DroidSim::locate(&host)),
         "recording": availability(Scrcpy::locate(&host)),
     })
 }

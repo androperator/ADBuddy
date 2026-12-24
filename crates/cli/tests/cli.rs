@@ -2,6 +2,7 @@
 
 mod apps;
 mod device;
+mod droidsim;
 mod mcp;
 
 use std::fs::{self, File, OpenOptions};
@@ -376,6 +377,7 @@ fn describes_itself() {
             "open-link",
             "device",
             "emulator",
+            "droidsim",
             "head-unit",
             "lease",
             "guard",
@@ -387,6 +389,10 @@ fn describes_itself() {
     );
     let is_supported = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     assert_eq!(capabilities.data()["leases"]["available"], is_supported);
+    let droidsim = &capabilities.data()["droidsim"];
+    assert_eq!(droidsim["available"], false);
+    let is_missing = droidsim["reason"] == "DroidSim is not set up on this Mac.";
+    assert_eq!(is_missing, is_supported);
     let help = fixture.command(&["--help"]).output().unwrap();
     assert!(help.status.success() && help.stdout.starts_with(b"Work with"));
 }

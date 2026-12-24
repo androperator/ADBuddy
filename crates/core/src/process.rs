@@ -1,9 +1,11 @@
 //! Runs a program to completion with output limits, a deadline and cancellation, and
 //! writes output under the same terms.
 
+use std::fs::File;
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::PathBuf;
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -60,6 +62,46 @@ impl Cancel {
         let result = wait_until_ready(self.reader.as_fd(), libc::POLLIN, deadline, None);
         !matches!(result, Err(Stopped::TimedOut))
     }
+}
+
+/// Starts a program that outlives this one and its terminal.
+pub(crate) fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    // SAFETY: both calls may be made between fork and exec, and take no pointers.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGCHLD] {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            Ok(())
+        });
+    }
+    let _starting = spawn_lock();
+    command.spawn()
+}
+
+/// A new file for what such a program says, which only this account can read.
+pub(crate) fn create_log(of: &str) -> io::Result<(PathBuf, File)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let folder = std::env::temp_dir();
+    for number in 0.. {
+        let name = format!("adbuddy-{of}-{}-{number}.log", std::process::id());
+        let path = folder.join(name);
+        let mut options = File::options();
+        match options
+            .read(true)
+            .append(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            file => return file.map(|file| (path, file)),
+        }
+    }
+    unreachable!("there are more numbers than files")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

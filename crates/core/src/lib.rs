@@ -10,7 +10,7 @@ pub mod catalog;
 pub mod device_details;
 pub mod device_settings;
 pub mod devices;
-mod droidsim;
+pub mod droidsim;
 pub mod emulator;
 pub mod error;
 #[cfg(target_os = "macos")]
