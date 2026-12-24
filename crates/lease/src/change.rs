@@ -58,6 +58,7 @@ impl Engine<'_> {
         let trash = {
             let fleet = Fleet::open_unless_paused(self)?;
             check(&fleet, &name, change)?;
+            self.refuse_if_canceled()?;
             self.world.swap(fleet.section(), &name, Some(&built))?
         };
         // This takes time, and nobody has to wait for it.
@@ -70,6 +71,7 @@ impl Engine<'_> {
         let (avd, trash) = {
             let fleet = Fleet::open_unless_paused(self)?;
             let name = check(&fleet, name, Change::Delete)?;
+            self.refuse_if_canceled()?;
             let trash = self.world.swap(fleet.section(), &name, None)?;
             (name, trash)
         };

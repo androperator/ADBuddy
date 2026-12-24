@@ -935,11 +935,15 @@ fn nothing_begins_after_a_cancel_at_any_point() {
             let new = move || situation(lease, device, json!({}));
             scope.spawn(move || cancels_anywhere(new, device, &operation));
         }
-        let new = || free(json!({}));
-        scope.spawn(move || cancels_anywhere(new, "free", &acquire(json!({}))));
-        scope.spawn(move || {
-            cancels_anywhere(new, "free", &start(json!({ "developerOptions": true })))
-        });
+        for operation in [
+            acquire(json!({})),
+            start(json!({ "developerOptions": true })),
+            json!({ "name": "delete", "avd": "P" }),
+            json!({ "name": "create", "avd": "P", "replace": true }),
+        ] {
+            let new = || free(json!({}));
+            scope.spawn(move || cancels_anywhere(new, "free", &operation));
+        }
         for (before, name) in [
             (None, "acquirePhone"),
             (None, "hold"),
