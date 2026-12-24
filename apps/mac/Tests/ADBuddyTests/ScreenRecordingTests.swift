@@ -1,8 +1,5 @@
 import AVFoundation
-import CoreGraphics
-import CoreVideo
 import Foundation
-import MediaFraming
 import XCTest
 @testable import ADBuddy
 @testable import ADBuddyCore
@@ -388,62 +385,6 @@ final class ScreenRecordingTests: XCTestCase {
         XCTAssertTrue(warning?.contains("framing was cancelled") == true)
     }
 
-    func testBuildsGenericAndSDKVideoFrameCompositionGeometry() throws {
-        let genericGeometry = try XCTUnwrap(
-            ScreenRecordingFrameGeometry.generic(for: CGSize(width: 100, height: 200))
-        )
-        XCTAssertEqual(genericGeometry.canvasSize, CGSize(width: 140, height: 240))
-        XCTAssertEqual(genericGeometry.videoRect, CGRect(x: 20, y: 20, width: 100, height: 200))
-
-        let oddGenericGeometry = try XCTUnwrap(
-            ScreenRecordingFrameGeometry.generic(for: CGSize(width: 65, height: 129))
-        )
-        XCTAssertEqual(oddGenericGeometry.canvasSize, CGSize(width: 106, height: 170))
-
-        let layout = AndroidSDKSkinFrameLayout(
-            skinIdentifier: "pixel_test",
-            canvasSize: CGSize(width: 1198, height: 2531),
-            displayRect: CGRect(x: 55, y: 58, width: 1080, height: 2424),
-            displayCornerRadius: 87,
-            backdropImageURLs: [],
-            displayMaskImageURLs: [],
-            overlayImageURLs: [],
-            frameOverlayImageURLs: []
-        )
-        let sdkFrame = try XCTUnwrap(ScreenRecordingFrameGeometry.sdk(
-            layout: layout,
-            videoSize: CGSize(width: 1080, height: 2424)
-        ))
-        XCTAssertEqual(sdkFrame.geometry.canvasSize, CGSize(width: 1198, height: 2532))
-        XCTAssertEqual(sdkFrame.geometry.videoRect, CGRect(x: 55, y: 50, width: 1080, height: 2424))
-
-        let configuration = try XCTUnwrap(ScreenRecordingVideoCompositionConfiguration(
-            naturalVideoSize: CGSize(width: 1080, height: 2424),
-            preferredTransform: .identity,
-            frameGeometry: sdkFrame.geometry,
-            nominalFrameRate: 30
-        ))
-        XCTAssertEqual(configuration.renderSize, CGSize(width: 1198, height: 2532))
-        XCTAssertEqual(configuration.videoTransform, CGAffineTransform(translationX: 55, y: 50))
-        XCTAssertEqual(configuration.frameDuration, CMTime(value: 1, timescale: 30))
-
-        let rotatedGeometry = try XCTUnwrap(
-            ScreenRecordingFrameGeometry.generic(for: CGSize(width: 1080, height: 1920))
-        )
-        let rotatedConfiguration = try XCTUnwrap(ScreenRecordingVideoCompositionConfiguration(
-            naturalVideoSize: CGSize(width: 1920, height: 1080),
-            preferredTransform: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 1080, ty: 0),
-            frameGeometry: rotatedGeometry,
-            nominalFrameRate: 30
-        ))
-        XCTAssertEqual(
-            CGRect(x: 0, y: 0, width: 1920, height: 1080)
-                .applying(rotatedConfiguration.videoTransform)
-                .standardized,
-            rotatedGeometry.videoRect
-        )
-    }
-
     func testExportsAGenericFramedMP4() async throws {
         let temporaryDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("ADBuddyRecordingFrameTests-\(UUID().uuidString)", isDirectory: true)
@@ -454,7 +395,7 @@ final class ScreenRecordingTests: XCTestCase {
             try? FileManager.default.removeItem(at: temporaryDirectory)
         }
 
-        try await writeTestVideo(to: inputURL)
+        try await TestVideo.write(to: inputURL)
         let framer = AVFoundationScreenRecordingFramer(
             adbPath: "/SDK/platform-tools/adb",
             sdkRootPath: nil,
@@ -502,86 +443,6 @@ final class ScreenRecordingTests: XCTestCase {
             failureDescription: nil,
             wasCancelled: false
         )
-    }
-
-    private func writeTestVideo(to outputURL: URL) async throws {
-        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
-        let writerInput = AVAssetWriterInput(
-            mediaType: .video,
-            outputSettings: [
-                AVVideoCodecKey: AVVideoCodecType.h264,
-                AVVideoWidthKey: 64,
-                AVVideoHeightKey: 128,
-            ]
-        )
-        let pixelBufferAdaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: writerInput,
-            sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: 64,
-                kCVPixelBufferHeightKey as String: 128,
-            ]
-        )
-        guard writer.canAdd(writerInput) else {
-            throw TestVideoWriterError.unableToAddInput
-        }
-        writer.add(writerInput)
-        guard writer.startWriting() else {
-            throw writer.error ?? TestVideoWriterError.unableToStart
-        }
-        writer.startSession(atSourceTime: .zero)
-
-        for presentationTime in [CMTime.zero, CMTime(value: 1, timescale: 2)] {
-            while !writerInput.isReadyForMoreMediaData {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            guard let pixelBuffer = makeTestPixelBuffer() else {
-                throw TestVideoWriterError.unableToCreatePixelBuffer
-            }
-            guard pixelBufferAdaptor.append(pixelBuffer, withPresentationTime: presentationTime) else {
-                throw writer.error ?? TestVideoWriterError.unableToAppendFrame
-            }
-        }
-        writerInput.markAsFinished()
-        await writer.finishWriting()
-        guard writer.status == .completed else {
-            throw writer.error ?? TestVideoWriterError.unableToFinish
-        }
-    }
-
-    private func makeTestPixelBuffer() -> CVPixelBuffer? {
-        var pixelBuffer: CVPixelBuffer?
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            64,
-            128,
-            kCVPixelFormatType_32BGRA,
-            [kCVPixelBufferCGImageCompatibilityKey as String: true] as CFDictionary,
-            &pixelBuffer
-        )
-        guard status == kCVReturnSuccess,
-              let pixelBuffer else {
-            return nil
-        }
-
-        CVPixelBufferLockBaseAddress(pixelBuffer, [])
-        defer {
-            CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
-        }
-        guard let context = CGContext(
-            data: CVPixelBufferGetBaseAddress(pixelBuffer),
-            width: 64,
-            height: 128,
-            bitsPerComponent: 8,
-            bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer),
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue
-        ) else {
-            return nil
-        }
-        context.setFillColor(CGColor(red: 0.1, green: 0.5, blue: 0.9, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 64, height: 128))
-        return pixelBuffer
     }
 }
 
@@ -664,12 +525,4 @@ private actor ScriptedScreenRecordingFramer: ScreenRecordingFraming {
     func requests() -> [ScreenRecordingFramingRequest] {
         recordedRequests
     }
-}
-
-private enum TestVideoWriterError: Error {
-    case unableToAddInput
-    case unableToStart
-    case unableToCreatePixelBuffer
-    case unableToAppendFrame
-    case unableToFinish
 }
