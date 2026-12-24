@@ -263,6 +263,9 @@ public struct VideoFramer: Sendable {
         composition.instructions = [instruction]
         composition.renderSize = configuration.renderSize
         composition.frameDuration = configuration.frameDuration
+        // Android sends a picture only when the screen changes, so the average rate is far too low
+        // for the parts that move. This keeps the clip's own times.
+        composition.sourceTrackIDForFrameTiming = videoTrack.trackID
 
         let parentLayer = CALayer()
         parentLayer.frame = CGRect(origin: .zero, size: configuration.renderSize)

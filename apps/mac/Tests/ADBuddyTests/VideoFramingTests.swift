@@ -94,6 +94,45 @@ final class VideoFramingTests: XCTestCase {
         }
     }
 
+    /// Android sends a picture only when the screen changes.
+    func testMotionIsAsSmoothAsInTheClip() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clip = folder.appendingPathComponent("clip.mp4")
+        let motion = (0..<30).map { CMTime(value: 240 + $0, timescale: 60) }
+        try await TestVideo.write(to: clip, pictures: [.zero] + motion + [CMTime(value: 10, timescale: 1)])
+
+        _ = try await run(clip, [:])
+
+        let framed = try await pictureTimes(of: folder.appendingPathComponent("framed.mp4"))
+        let expected = try await pictureTimes(of: clip)
+        XCTAssertEqual(expected.count, motion.count + 2)
+        XCTAssertEqual(framed.count, expected.count, "\(framed)")
+        for (time, wanted) in zip(framed, expected) {
+            XCTAssertEqual(time, wanted, accuracy: 0.002)
+        }
+    }
+
+    /// When a player shows them. The times in the file can all be later by the same amount.
+    private func pictureTimes(of clip: URL) async throws -> [Double] {
+        let asset = AVURLAsset(url: clip)
+        let track = try await asset.loadTracks(withMediaType: .video)[0]
+        let segment = try await track.load(.segments)[0]
+        let start = segment.timeMapping.source.start.seconds
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        reader.add(output)
+        reader.startReading()
+        var times: [Double] = []
+        while let sample = output.copyNextSampleBuffer() {
+            if CMSampleBufferGetNumSamples(sample) > 0 {
+                times.append(CMSampleBufferGetPresentationTimeStamp(sample).seconds - start)
+            }
+        }
+        return times.sorted()
+    }
+
     private func run(_ clip: URL, _ wishes: [String: Any]) async throws -> String {
         let output = clip.deletingLastPathComponent().appendingPathComponent("framed.mp4")
         try? FileManager.default.removeItem(at: output)

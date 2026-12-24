@@ -1,9 +1,12 @@
 import AVFoundation
 import CoreGraphics
 
-/// One second of a blue screen of 64 x 128 pixels.
+/// A blue screen of 64 x 128 pixels, for one second unless told otherwise.
 enum TestVideo {
-    static func write(to outputURL: URL) async throws {
+    static func write(
+        to outputURL: URL,
+        pictures: [CMTime] = [.zero, CMTime(value: 1, timescale: 2)]
+    ) async throws {
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
         let writerInput = AVAssetWriterInput(
             mediaType: .video,
@@ -30,7 +33,7 @@ enum TestVideo {
         }
         writer.startSession(atSourceTime: .zero)
 
-        for presentationTime in [CMTime.zero, CMTime(value: 1, timescale: 2)] {
+        for presentationTime in pictures {
             while !writerInput.isReadyForMoreMediaData {
                 try await Task.sleep(for: .milliseconds(5))
             }
