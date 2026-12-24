@@ -191,16 +191,19 @@ impl Trash {
         Ok(())
     }
 
-    fn put_back(&mut self) -> io::Result<()> {
-        while let Some((path, place)) = self.moved.pop() {
+    /// Tries it for each, and says what is still somewhere else. That is not erased either.
+    fn put_back(mut self) -> Vec<String> {
+        let mut left = Vec::new();
+        for (path, place) in std::mem::take(&mut self.moved).into_iter().rev() {
             if let Err(error) = rename(&place, &path) {
-                let message = format!("{} is now {}: {error}", path.display(), place.display());
-                // What cannot be put back must not be erased either.
-                self.moved.clear();
-                return Err(io::Error::other(message));
+                left.push(format!(
+                    "{} is now {}: {error}",
+                    path.display(),
+                    place.display()
+                ));
             }
         }
-        Ok(())
+        left
     }
 }
 
@@ -234,14 +237,15 @@ pub fn swap(home: &Path, name: &str, built: Option<&Built>) -> Result<Trash> {
         Ok(())
     };
     if let Err(error) = move_all() {
-        let undone = if is_written {
-            fs::remove_file(&ini)
+        // If there was an old one, that takes its place again whether this works or not.
+        if is_written {
+            let _ = fs::remove_file(&ini);
+        }
+        let left = trash.put_back();
+        return Err(if left.is_empty() {
+            failed(error)
         } else {
-            Ok(())
-        };
-        return Err(match undone.and_then(|()| trash.put_back()) {
-            Ok(()) => failed(error),
-            Err(problem) => failed(error).with("notPutBack", problem.to_string()),
+            failed(error).with("notPutBack", left)
         });
     }
     Ok(trash)
@@ -366,6 +370,7 @@ fn unique(prefix: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::collections::BTreeMap;
     use std::os::unix::fs::symlink;
 
     use super::*;
@@ -536,26 +541,57 @@ mod tests {
         }
     }
 
+    /// Any moves can fail, those that undo others too, and the new `.ini` file can be gone.
+    /// Every old file is then in its place or where the error says.
     #[test]
-    fn says_where_files_are_that_could_not_be_put_back() {
-        let folder = tempfile::tempdir().unwrap();
-        let home = folder.path().canonicalize().unwrap();
-        write_avd(&home, "P", &home.join("P.avd"), 35);
-        let mut step = 0;
-        HOOK.set(Some(Box::new(move || {
-            step += 1;
-            if step > 1 {
-                return Err(io::Error::other("test"));
+    fn never_loses_an_old_avd() {
+        for is_replaced in [true, false] {
+            for fails in 1_u32..64 {
+                for loses_ini in [false, true] {
+                    let folder = tempfile::tempdir().unwrap();
+                    let home = folder.path().canonicalize().unwrap();
+                    write_avd(&home, "P", &home.join("P.avd"), 35);
+                    let old_ini = fs::read(home.join("P.ini")).unwrap();
+                    let new = is_replaced.then(|| built(&home, "P"));
+                    let (mut step, ini) = (0, home.join("P.ini"));
+                    HOOK.set(Some(Box::new(move || {
+                        let is_failing = fails >> step & 1 == 1;
+                        step += 1;
+                        // The new one has its place from the third move on.
+                        if loses_ini && step == 4 {
+                            let _ = fs::remove_file(&ini);
+                        }
+                        if is_failing {
+                            return Err(io::Error::other("test"));
+                        }
+                        Ok(())
+                    })));
+                    let result = swap(&home, "P", new.as_ref());
+                    HOOK.set(None);
+                    let Err(error) = result else {
+                        continue;
+                    };
+                    let said = error.details.get("notPutBack");
+                    let said: Vec<String> = said
+                        .map(|said| serde_json::from_value(said.clone()).unwrap())
+                        .unwrap_or_default();
+                    let mut places = BTreeMap::new();
+                    for line in &said {
+                        let (path, rest) = line.split_once(" is now ").unwrap();
+                        places.insert(path.to_owned(), rest.split(": ").next().unwrap());
+                    }
+                    let now = |name: &str| {
+                        let path = home.join(name);
+                        let place = places.get(&*path.to_string_lossy());
+                        place.map_or(path, PathBuf::from)
+                    };
+                    let at = format!("{is_replaced} {fails:b} {loses_ini}: {said:?}");
+                    assert_eq!(fs::read(now("P.ini")).ok(), Some(old_ini), "{at}");
+                    let data = fs::read(now("P.avd").join("userdata.img"));
+                    assert_eq!(data.ok().as_deref(), Some(&b"P"[..]), "{at}");
+                }
             }
-            Ok(())
-        })));
-        let error = swap(&home, "P", None).unwrap_err();
-        HOOK.set(None);
-        assert_eq!(error.code, Code::EmulatorDeleteFailed);
-        let said = error.details["notPutBack"].as_str().unwrap();
-        let trash = said.split(" is now ").nth(1).unwrap();
-        let trash = trash.split(": ").next().unwrap();
-        assert!(Path::new(trash).join("userdata.img").is_file());
+        }
     }
 
     #[test]

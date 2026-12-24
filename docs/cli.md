@@ -310,7 +310,7 @@ adbuddy lease release --lease 1a2b3c4d
 | `OUTPUT_FAILED` | The image could not be saved |
 | `ADB_QUERY_FAILED` | This Mac or `adb` could not answer something that the lease depends on. Nothing was decided |
 | `ANDROID_AVD_ALREADY_EXISTS` | There is an AVD of this name already |
-| `ANDROID_AVD_CREATE_FAILED` | The AVD could not be made. Nothing was changed, unless `details.notPutBack` names files that could not be put back |
+| `ANDROID_AVD_CREATE_FAILED` | The AVD could not be made. Nothing was changed, unless `details.notPutBack` lists files that could not be put back, or `details.made` says that the AVD was made but could not be read |
 | `ANDROID_CATALOG_QUERY_FAILED` | The SDK's tools could not list system images or profiles |
 | `ANDROID_SDK_TOOL_MISSING` | The SDK's emulator, or its tool in `details.tool`, is in none of the places in `details.searched` |
 | `ANDROID_SYSTEM_IMAGE_INSTALL_FAILED` | The image could not be downloaded. `details.license` says whether a license was not accepted |

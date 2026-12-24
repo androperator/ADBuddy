@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -167,7 +167,10 @@ pub(crate) fn run(command: &mut Command, input: Option<&str>, session: Session) 
     let program = command.get_program().to_string_lossy().into_owned();
     let cannot_run = |error: io::Error| {
         let message = format!("Could not run {program}: {error}");
-        Error::new(Code::AndroidSdkToolMissing, message).with("program", program.clone())
+        let tool = Path::new(&program).file_name().unwrap_or_default();
+        Error::new(Code::AndroidSdkToolMissing, message)
+            .with("tool", tool.to_string_lossy())
+            .with("program", program.clone())
     };
     let input = match input {
         None => Stdio::null(),
@@ -189,7 +192,10 @@ pub(crate) fn run(command: &mut Command, input: Option<&str>, session: Session) 
         Ending::Canceled => Err(Error::new(Code::Canceled, "Canceled.")),
         Ending::TimedOut => {
             let message = format!("{program} did not finish in time.");
-            Err(Error::new(Code::Timeout, message).with("program", program.clone()))
+            let tool = Path::new(&program).file_name().unwrap_or_default();
+            Err(Error::new(Code::Timeout, message)
+                .with("tool", tool.to_string_lossy())
+                .with("program", program.clone()))
         }
         _ => Ok(output),
     }

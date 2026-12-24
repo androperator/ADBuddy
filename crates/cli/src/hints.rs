@@ -170,6 +170,14 @@ fn next_step(error: &Error) -> Option<String> {
              ANDROID_HOME."
         }
         Code::AdbInvalid => "Correct the option or variable named in details, or leave it out.",
+        Code::EmulatorAlreadyRunning if on("deleted") => {
+            "The files of this AVD are gone, but an emulator still runs it. Choose another name, or \
+             ask the user to close that emulator."
+        }
+        Code::Timeout if has("tool") => {
+            "Try again. If the command has --timeout, it can wait longer. No AVD was changed. If \
+             it happens again, tell the user which program hangs."
+        }
         Code::Timeout => {
             "Run adbuddy devices to see whether the device still answers. If the command has \
              --timeout, it can wait longer."
@@ -512,6 +520,10 @@ fn next_step(error: &Error) -> Option<String> {
             "The AVD's files were moved aside and could not be put back. details.notPutBack says \
              where they are now. Do not touch them, and report it to the user now: \
              creating another AVD erases them when they are a day old."
+        }
+        Code::AndroidAvdCreateFailed if on("made") => {
+            "The AVD was made, and is gone or broken already. Look with `adbuddy avds` \
+             before you make it again."
         }
         Code::AndroidAvdCreateFailed => {
             "Nothing was changed. `adbuddy emulator profiles` and `adbuddy emulator images \
@@ -936,7 +948,18 @@ mod tests {
             ),
             ("", AvdFolderShared, avd.clone()),
             ("", EmulatorDeleteFailed, avd.clone()),
-            ("left", EmulatorDeleteFailed, json!({ "notPutBack": "x" })),
+            ("left", EmulatorDeleteFailed, json!({ "notPutBack": ["x"] })),
+            (
+                "made",
+                AndroidAvdCreateFailed,
+                json!({ "avd": "Pixel", "made": true }),
+            ),
+            (
+                "deleted",
+                EmulatorAlreadyRunning,
+                json!({ "avd": "Pixel", "deleted": true }),
+            ),
+            ("tools", Timeout, json!({ "tool": "avdmanager" })),
             ("", SystemImageNotInstalled, json!({})),
             ("", EmulatorNotRunning, avd.clone()),
             (

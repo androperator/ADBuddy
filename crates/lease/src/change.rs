@@ -102,11 +102,24 @@ fn check(fleet: &Fleet, name: &str, change: Change) -> Result<String> {
         }
         None => check_name(fleet, name)?,
     }
+    let user = avds.iter().find(|avd| is_target(&avd.path));
+    let check_records = || {
+        let records = fleet.records();
+        let mut records = records.valid.iter().map(|stored| &stored.record);
+        match records.find(|record| is_target(&record.path)) {
+            Some(record) => Err(has_record(&record.avd).with("path", files.folder.clone())),
+            None => Ok(()),
+        }
+    };
     if change == Change::Delete {
-        return files.name.ok_or_else(|| no_avd(name).into());
+        let name = files.name.clone().ok_or_else(|| no_avd(name))?;
+        // A folder that no other AVD has goes too, even if this one's is elsewhere.
+        if user.is_none() && files.has_folder {
+            check_records()?;
+        }
+        return Ok(name);
     }
 
-    let user = avds.iter().find(|avd| is_target(&avd.path));
     let has_files = files.name.is_some() || files.has_folder;
     if change == Change::Create && user.is_none() && has_files {
         return Err(adbuddy_core::emulator::already_exists(name).into());
@@ -120,11 +133,7 @@ fn check(fleet: &Fleet, name: &str, change: Change) -> Result<String> {
                 .with("path", files.folder)
                 .into());
         }
-        let records = fleet.records();
-        let mut records = records.valid.iter().map(|stored| &stored.record);
-        if records.any(|record| is_target(&record.path)) {
-            return Err(has_record(name).with("path", files.folder).into());
-        }
+        check_records()?;
     }
     Ok(files.name.unwrap_or_else(|| name.into()))
 }
@@ -174,7 +183,7 @@ fn check_name(fleet: &Fleet, name: &str) -> Result<()> {
         .view
         .is_running("", &HashSet::from([name_key(name)]))?
     {
-        return Err(is_running(name).into());
+        return Err(is_running(name).with("deleted", true).into());
     }
     Ok(())
 }

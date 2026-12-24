@@ -289,18 +289,18 @@ pub fn create(
     let (home, _) = avds::home(host)?;
     let mut new = new.clone();
     let old = avds::spelled(&home, &new.name)?;
-    let has_folder = || {
-        let folder = home.join(format!("{}.avd", new.name));
+    let has_folder = |name: &str| {
+        let folder = home.join(format!("{name}.avd"));
         folder.symlink_metadata().is_ok()
     };
-    if !replace && (old.is_some() || has_folder()) {
+    if !replace && (old.is_some() || has_folder(&new.name)) {
         return Err(already_exists(&new.name));
     }
     new.name = old.unwrap_or(new.name);
     let built = avd_files::build(tools, &home, &new, session)?;
     if replace {
         check_unused(&adb()?, &home, &new.name, session)?;
-    } else if avds::spelled(&home, &new.name)?.is_some() {
+    } else if avds::spelled(&home, &new.name)?.is_some() || has_folder(&new.name) {
         return Err(already_exists(&new.name));
     }
     drop(avd_files::swap(&home, &new.name, Some(&built))?);
@@ -313,7 +313,9 @@ pub fn created(home: &Path, name: &str) -> Result<Avd> {
     let avd = avds.find(|avd| avd.name == name && avd.problem.is_none());
     avd.ok_or_else(|| {
         let message = format!("{name} was made, but cannot be read.");
-        Error::new(Code::AndroidAvdCreateFailed, message).with("avd", name)
+        Error::new(Code::AndroidAvdCreateFailed, message)
+            .with("avd", name)
+            .with("made", true)
     })
 }
 
