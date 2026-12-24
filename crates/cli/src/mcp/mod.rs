@@ -28,6 +28,8 @@ use tools::Failure;
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// How long a client may take to read an answer.
 const PRINT_LIMIT: Duration = Duration::from_secs(10);
+/// How long it may take to read the rest of one when the server ends.
+const LAST_LIMIT: Duration = Duration::from_secs(1);
 /// How long clips may take to become safe once the client is gone.
 const SAVE_LIMIT: Duration = Duration::from_secs(20);
 
@@ -214,8 +216,16 @@ impl Server {
             return;
         }
         let deadline = Instant::now() + PRINT_LIMIT;
-        let (output, cancel) = (std::io::stdout(), Some(self.cancel));
-        if process::write_all(output.as_fd(), line.as_bytes(), deadline, cancel).is_err() {
+        let output = std::io::stdout();
+        // Each piece fits into a pipe at once, so one that failed has not been written.
+        let is_lost = line.as_bytes().chunks(512).any(|piece| {
+            let write = |deadline, cancel| {
+                process::write_all(output.as_fd(), piece, deadline, cancel).is_err()
+            };
+            write(deadline, Some(self.cancel))
+                && write(deadline.min(Instant::now() + LAST_LIMIT), None)
+        });
+        if is_lost {
             // After half a line nothing more makes sense.
             *is_mute = true;
             self.cancel.request();
@@ -286,6 +296,9 @@ impl Server {
         let _ = self
             .changed
             .wait_timeout_while(self.state(), SAVE_LIMIT, is_recording);
+        // An answer that was begun is finished, and no other follows.
+        self.cancel.request();
+        *self.is_mute.lock().unwrap_or_else(|it| it.into_inner()) = true;
     }
 
     // The tools

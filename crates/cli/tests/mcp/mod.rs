@@ -555,6 +555,36 @@ fn a_client_that_does_not_read_cannot_keep_it() {
 }
 
 #[test]
+fn an_answer_is_never_cut_in_half() {
+    for signal_it in [false, true] {
+        let fixture = Fixture::new("exit 1");
+        let mut child = start(&mut fixture.command(&["mcp"]));
+        let mut input = child.stdin.take().unwrap();
+        let output = child.stdout.take().unwrap();
+        // The answers repeat the name, so they are more than the pipe can hold.
+        for id in 0..40 {
+            let params = json!({ "name": "x".repeat(5000) });
+            let call =
+                json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params });
+            writeln!(input, "{call}").unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        if signal_it {
+            signal(&child, libc::SIGTERM);
+        } else {
+            drop(input);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let output = std::io::read_to_string(output).unwrap();
+        assert!(output.len() > 60_000 && output.ends_with('\n'));
+        for line in output.lines() {
+            serde_json::from_str::<Value>(line).unwrap();
+        }
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+    }
+}
+
+#[test]
 fn a_canceled_call_ends_and_has_no_answer() {
     let fixture = Fixture::new(
         "[ -e \"$folder/works\" ] || { echo $$ >\"$folder/hung\"; exec sleep 60; }

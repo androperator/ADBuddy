@@ -75,6 +75,10 @@ fn own_hint(code: &str) -> Option<&'static str> {
             "Someone may be using it. Use another emulator, or call this with quick_boot if you \
              started it earlier."
         }
+        "EMULATOR_BOOT_TIMEOUT" => {
+            "It may still be starting. Wait a minute, then call list_emulators to see whether it \
+             runs."
+        }
         "LEASE_HELD" | "LEASE_RESERVED" | "LEASE_RUNNING_UNLEASED" => {
             "Someone else has it. Use another device, or tell the user. Screenshots, and \
              recordings without showsTaps, do not disturb them."
