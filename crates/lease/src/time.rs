@@ -17,8 +17,17 @@ impl Time {
         Self(since.as_millis() as i64)
     }
 
+    pub fn from_millis(ms: i64) -> Self {
+        Self(ms)
+    }
+
     pub fn after(self, wait: Duration) -> Self {
         Self(self.0 + wait.as_millis() as i64)
+    }
+
+    /// Whole seconds from `earlier` to this, rounded down.
+    pub(crate) fn seconds_since(self, earlier: Self) -> i64 {
+        (self.0 - earlier.0).div_euclid(1000)
     }
 
     /// Accepts exactly the form that every tool writes.

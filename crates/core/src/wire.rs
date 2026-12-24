@@ -17,6 +17,9 @@ type Result<T> = std::result::Result<T, Stopped>;
 /// More than any reply this program asks for.
 const REPLY_LIMIT: usize = 4 * 1024 * 1024;
 
+/// A console's replies are a few short lines.
+const CONSOLE_LIMIT: usize = 64 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
     pub serial: String,
@@ -255,7 +258,7 @@ impl<'a> Connection<'a> {
                 }
                 lines.push(line);
             }
-            if size + self.received.len() > REPLY_LIMIT {
+            if size + self.received.len() > CONSOLE_LIMIT {
                 return Err(failed("the console wrote too much"));
             }
             self.receive()?;

@@ -260,17 +260,12 @@ fn looks_up_processes() {
     // launchd belongs to root.
     assert_eq!(host::look_up(1), Lookup::Hidden);
     // Ours, but it runs as root.
-    let mut top = std::process::Command::new("/usr/bin/top")
-        .args(["-l", "0", "-s", "60"])
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    wait_until("top runs as root", || {
-        host::look_up(top.id().into()) == Lookup::Hidden
-    });
-    top.kill().unwrap();
-    top.wait().unwrap();
-    assert_eq!(host::look_up(top.id().into()), Lookup::Gone);
+    let mut top =
+        Running::start(std::process::Command::new("/usr/bin/top").args(["-l", "0", "-s", "60"]));
+    let pid = top.child.id().into();
+    wait_until("top runs as root", || host::look_up(pid) == Lookup::Hidden);
+    top.kill();
+    assert_eq!(host::look_up(pid), Lookup::Gone);
     assert_eq!(host::look_up(0), Lookup::Gone);
     assert_eq!(host::look_up(99_999_999), Lookup::Gone);
     assert_eq!(host::look_up(u64::MAX), Lookup::Gone);

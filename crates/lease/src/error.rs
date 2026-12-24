@@ -1,10 +1,93 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde_json::{Map, Value};
+
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// What went wrong, by the names every version of the lease tools uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Code {
+    /// This Mac could not answer a question that the decision depends on.
+    AdbQueryFailed,
+    Canceled,
+    EmulatorStartFailed,
+    LeaseBootUnconfirmed,
+    LeaseConflictingRecords,
+    LeaseCorruptRecord,
+    LeaseEndpointMismatch,
+    LeaseExpired,
+    LeaseHeld,
+    LeaseLockTimeout,
+    LeaseMarkerMismatch,
+    LeaseNotFound,
+    LeaseNotGone,
+    LeaseNotReady,
+    LeaseRebooted,
+    LeaseRemoteEndpoint,
+    LeaseReserved,
+    LeaseStoreError,
+    LeaseWrongDevice,
+}
+
+impl Code {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AdbQueryFailed => "ADB_QUERY_FAILED",
+            Self::Canceled => "CANCELED",
+            Self::EmulatorStartFailed => "EMULATOR_START_FAILED",
+            Self::LeaseBootUnconfirmed => "LEASE_BOOT_UNCONFIRMED",
+            Self::LeaseConflictingRecords => "LEASE_CONFLICTING_RECORDS",
+            Self::LeaseCorruptRecord => "LEASE_CORRUPT_RECORD",
+            Self::LeaseEndpointMismatch => "LEASE_ENDPOINT_MISMATCH",
+            Self::LeaseExpired => "LEASE_EXPIRED",
+            Self::LeaseHeld => "LEASE_HELD",
+            Self::LeaseLockTimeout => "LEASE_LOCK_TIMEOUT",
+            Self::LeaseMarkerMismatch => "LEASE_MARKER_MISMATCH",
+            Self::LeaseNotFound => "LEASE_NOT_FOUND",
+            Self::LeaseNotGone => "LEASE_NOT_GONE",
+            Self::LeaseNotReady => "LEASE_NOT_READY",
+            Self::LeaseRebooted => "LEASE_REBOOTED",
+            Self::LeaseRemoteEndpoint => "LEASE_REMOTE_ENDPOINT",
+            Self::LeaseReserved => "LEASE_RESERVED",
+            Self::LeaseStoreError => "LEASE_STORE_ERROR",
+            Self::LeaseWrongDevice => "LEASE_WRONG_DEVICE",
+        }
+    }
+}
+
+/// An operation that would not go ahead, and what its caller needs to act on that.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refusal {
+    pub code: Code,
+    pub message: String,
+    pub details: Map<String, Value>,
+}
+
+impl Refusal {
+    pub(crate) fn new(code: Code, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            details: Map::new(),
+        }
+    }
+
+    pub(crate) fn with(mut self, key: &str, value: impl Into<Value>) -> Self {
+        self.details.insert(key.into(), value.into());
+        self
+    }
+}
+
+impl From<Refusal> for Error {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
 
 #[derive(Debug)]
 pub enum Error {
+    Refused(Refusal),
     /// The lease folder or a file in it cannot be used.
     Store {
         path: PathBuf,
@@ -29,6 +112,17 @@ pub enum Error {
 }
 
 impl Error {
+    pub fn code(&self) -> Code {
+        match self {
+            Self::Refused(refusal) => refusal.code,
+            Self::Store { .. } | Self::PhoneNameTaken { .. } => Code::LeaseStoreError,
+            Self::LockTimeout { .. } => Code::LeaseLockTimeout,
+            Self::Canceled => Code::Canceled,
+            Self::CannotTell(_) => Code::AdbQueryFailed,
+            Self::LaunchFailed(_) => Code::EmulatorStartFailed,
+        }
+    }
+
     pub(crate) fn store(path: &Path, message: impl Into<String>) -> Self {
         Self::Store {
             path: path.into(),
@@ -40,6 +134,7 @@ impl Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Refused(refusal) => f.write_str(&refusal.message),
             Self::Store { path, message } => write!(f, "{}: {message}", path.display()),
             Self::LockTimeout { waited, .. } => {
                 write!(

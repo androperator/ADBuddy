@@ -23,6 +23,8 @@ const LOCK_RETRY: Duration = Duration::from_millis(10);
 #[derive(Clone, Debug)]
 pub struct Store {
     root: PathBuf,
+    /// Whether to wait until the disk has what was written.
+    sync: bool,
 }
 
 /// A record, and the file it was read from.
@@ -48,7 +50,19 @@ pub struct Records<T> {
 
 impl Store {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            sync: true,
+        }
+    }
+
+    /// For tests that run thousands of operations, where a power cut costs nothing.
+    #[doc(hidden)]
+    pub fn without_syncing(root: impl Into<PathBuf>) -> Self {
+        Self {
+            sync: false,
+            ..Self::new(root)
+        }
     }
 
     /// The folder every tool on this account shares.
@@ -221,7 +235,7 @@ impl Section<'_> {
             .find(|name| name_key(name) == name_key(&record.avd))
             .unwrap_or_else(|| record.avd.clone());
         let file = folder.join(format!("{name}.json"));
-        replace(&folder, &name, &file, &record.to_json(), |text| {
+        self.replace(&folder, &name, &file, &record.to_json(), |text| {
             Record::parse(text, &name).map(drop)
         })?;
         Ok(file)
@@ -246,7 +260,7 @@ impl Section<'_> {
             });
         }
         let file = folder.join(format!("{phone}.json"));
-        replace(&folder, phone, &file, &record.to_json(), |text| {
+        self.replace(&folder, phone, &file, &record.to_json(), |text| {
             PhoneRecord::parse(text, phone).map(drop)
         })?;
         Ok(file)
@@ -254,21 +268,75 @@ impl Section<'_> {
 
     /// Removes a record. One that is already gone counts as removed.
     pub fn remove<T>(&self, stored: &Stored<T>) -> Result<()> {
-        remove(&stored.file)
+        self.remove_file(&stored.file)
     }
 
     pub fn set_maintenance(&self, on: bool) -> Result<()> {
         let file = self.store.root.join("maintenance");
         if !on {
-            return remove(&file);
+            return self.remove_file(&file);
         }
         OpenOptions::new()
             .append(true)
             .create(true)
             .mode(0o600)
             .open(&file)
-            .and_then(|_| sync_folder(&self.store.root))
+            .and_then(|_| self.sync_folder(&self.store.root))
             .map_err(|error| Error::store(&file, format!("cannot create: {error}")))
+    }
+
+    /// Replaces a file whole, so that a reader or a crash never sees part of one.
+    fn replace(
+        &self,
+        folder: &Path,
+        name: &str,
+        file: &Path,
+        record: &Value,
+        check: impl Fn(&[u8]) -> std::result::Result<(), String>,
+    ) -> Result<()> {
+        let failed = |error: io::Error| Error::store(file, format!("cannot write: {error}"));
+        let mut text = serde_json::to_vec_pretty(record).map_err(|error| failed(error.into()))?;
+        text.push(b'\n');
+        // A corrupt record blocks its device until someone removes it by hand.
+        check(&text).map_err(|reason| {
+            Error::store(
+                file,
+                format!("refusing to write an invalid record: {reason}"),
+            )
+        })?;
+        let temporary = folder.join(format!(".{name}.{}.tmp", random_hex().map_err(failed)?));
+        let written = (|| {
+            let mut out = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&temporary)?;
+            out.write_all(&text)?;
+            if self.store.sync {
+                out.sync_all()?;
+            }
+            fs::rename(&temporary, file)?;
+            self.sync_folder(folder)
+        })();
+        written.map_err(|error| {
+            let _ = fs::remove_file(&temporary);
+            failed(error)
+        })
+    }
+
+    fn remove_file(&self, file: &Path) -> Result<()> {
+        let removed = match fs::remove_file(file) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => self.sync_folder(file.parent().unwrap_or(file)),
+        };
+        removed.map_err(|error| Error::store(file, format!("cannot remove: {error}")))
+    }
+
+    fn sync_folder(&self, folder: &Path) -> io::Result<()> {
+        if self.store.sync {
+            File::open(folder)?.sync_all()?;
+        }
+        Ok(())
     }
 }
 
@@ -321,54 +389,6 @@ fn read_records<T>(
         }
     }
     Ok(records)
-}
-
-/// Replaces a file whole, so that a reader or a crash never sees part of one.
-fn replace(
-    folder: &Path,
-    name: &str,
-    file: &Path,
-    record: &Value,
-    check: impl Fn(&[u8]) -> std::result::Result<(), String>,
-) -> Result<()> {
-    let failed = |error: io::Error| Error::store(file, format!("cannot write: {error}"));
-    let mut text = serde_json::to_vec_pretty(record).map_err(|error| failed(error.into()))?;
-    text.push(b'\n');
-    // A corrupt record blocks its device until someone removes it by hand.
-    check(&text).map_err(|reason| {
-        Error::store(
-            file,
-            format!("refusing to write an invalid record: {reason}"),
-        )
-    })?;
-    let temporary = folder.join(format!(".{name}.{}.tmp", random_hex().map_err(failed)?));
-    let written = (|| {
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
-        out.write_all(&text)?;
-        out.sync_all()?;
-        fs::rename(&temporary, file)?;
-        sync_folder(folder)
-    })();
-    written.map_err(|error| {
-        let _ = fs::remove_file(&temporary);
-        failed(error)
-    })
-}
-
-fn remove(file: &Path) -> Result<()> {
-    let removed = match fs::remove_file(file) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => sync_folder(file.parent().unwrap_or(file)),
-    };
-    removed.map_err(|error| Error::store(file, format!("cannot remove: {error}")))
-}
-
-fn sync_folder(folder: &Path) -> io::Result<()> {
-    File::open(folder)?.sync_all()
 }
 
 /// Eight hex digits, the form of lease and launch IDs.

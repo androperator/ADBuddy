@@ -1,0 +1,396 @@
+//! What one lock section sees of the Mac and its emulators.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use crate::avds::{self, Avd};
+use crate::error::{Code, Refusal};
+use crate::host::{self, Lookup, Process};
+use crate::records::{Identity, Launch, Place, Record, Session, name_key};
+use crate::world::World;
+
+/// A question that a decision depends on had no answer. The kind says how much it affects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CannotTell {
+    /// Nothing can be said about any emulator.
+    Fleet(String),
+    /// Nothing can be said about the emulator with this serial.
+    Device { serial: String, message: String },
+    /// The emulator is known, but Android on it does not answer.
+    Guest { serial: String, message: String },
+}
+
+impl CannotTell {
+    pub(crate) fn refusal(self) -> Refusal {
+        match self {
+            Self::Fleet(message) => Refusal::new(Code::AdbQueryFailed, message),
+            Self::Device { serial, message } => {
+                Refusal::new(Code::AdbQueryFailed, message).with("serial", serial)
+            }
+            Self::Guest { serial, message } => {
+                Refusal::new(Code::LeaseBootUnconfirmed, message).with("serial", serial)
+            }
+        }
+    }
+
+    /// For a failure on a device that is known to be the right one.
+    fn about_guest(self) -> Self {
+        match self {
+            Self::Device { serial, message } => Self::Guest { serial, message },
+            other => other,
+        }
+    }
+}
+
+impl From<CannotTell> for crate::Error {
+    fn from(cannot: CannotTell) -> Self {
+        cannot.refusal().into()
+    }
+}
+
+pub(crate) type Seen<T> = std::result::Result<T, CannotTell>;
+
+/// Proof that this emulator was just found to be the one a record is about. Only the
+/// checks in this file make one, and only for its emulator can a stop be sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Serving {
+    port: u16,
+}
+
+impl Serving {
+    pub(crate) fn port(self) -> u16 {
+        self.port
+    }
+}
+
+/// An emulator that adb lists.
+#[derive(Clone, Debug)]
+struct Emulator {
+    serial: String,
+    /// The name its console gave. `None` for a program that only looks like an emulator.
+    avd: Option<String>,
+    /// Its AVD's folder. `None` if this Mac has no such AVD.
+    path: Option<String>,
+}
+
+pub(crate) struct View<'a> {
+    world: &'a dyn World,
+    avds: Vec<Avd>,
+    emulators: RefCell<Option<Rc<[Emulator]>>>,
+    processes: RefCell<Option<Rc<[host::Listed]>>>,
+}
+
+impl<'a> View<'a> {
+    pub(crate) fn new(world: &'a dyn World) -> Seen<Self> {
+        Ok(Self {
+            world,
+            avds: world.avds().map_err(CannotTell::Fleet)?,
+            emulators: RefCell::default(),
+            processes: RefCell::default(),
+        })
+    }
+
+    /// Forgets what was seen, because time has passed.
+    pub(crate) fn refresh(&self) {
+        self.emulators.take();
+        self.processes.take();
+    }
+
+    pub(crate) fn avds(&self) -> &[Avd] {
+        &self.avds
+    }
+
+    /// Every name of the AVD folder at `path`, in the form for comparing.
+    pub(crate) fn aliases(&self, path: &str) -> HashSet<String> {
+        self.avds
+            .iter()
+            .filter(|avd| avd.path == path)
+            .map(|avd| name_key(&avd.name))
+            .collect()
+    }
+
+    pub(crate) fn host_boot(&self) -> Seen<String> {
+        self.world.host_boot().map_err(CannotTell::Fleet)
+    }
+
+    fn processes(&self) -> Seen<Rc<[host::Listed]>> {
+        if let Some(processes) = &*self.processes.borrow() {
+            return Ok(processes.clone());
+        }
+        let processes: Rc<[_]> = self.world.processes().map_err(CannotTell::Fleet)?.into();
+        *self.processes.borrow_mut() = Some(processes.clone());
+        Ok(processes)
+    }
+
+    fn emulators(&self) -> Seen<Rc<[Emulator]>> {
+        if let Some(emulators) = &*self.emulators.borrow() {
+            return Ok(emulators.clone());
+        }
+        let mut emulators = Vec::new();
+        for device in self.world.devices().map_err(CannotTell::Fleet)? {
+            let Some(port) = emulator_port(&device.serial) else {
+                continue;
+            };
+            // This works for an emulator that adb lists as offline too.
+            let avd = match self.world.avd_name(port) {
+                Ok(name) => Some(name),
+                Err(_) if self.is_other_program(port) => None,
+                // It could run any AVD, so nothing is known about any of them.
+                Err(error) => {
+                    return Err(CannotTell::Device {
+                        message: format!("Cannot tell which AVD {} runs: {error}", device.serial),
+                        serial: device.serial,
+                    });
+                }
+            };
+            let path = avd
+                .as_deref()
+                .and_then(|name| avds::find(&self.avds, name))
+                .map(|avd| avd.path.clone());
+            emulators.push(Emulator {
+                serial: device.serial,
+                avd,
+                path,
+            });
+        }
+        let emulators: Rc<[_]> = emulators.into();
+        *self.emulators.borrow_mut() = Some(emulators.clone());
+        Ok(emulators)
+    }
+
+    /// Some programs, such as DroidSim, register with adb under an emulator's serial but
+    /// have no console. An emulator whose console hangs still has its own process on the
+    /// adb port, so it is never taken for one of these.
+    fn is_other_program(&self, console: u16) -> bool {
+        let (Ok(pids), Ok(processes)) = (self.world.listeners(console + 1), self.processes())
+        else {
+            return false;
+        };
+        let Some(pid) = only(&pids) else {
+            return false;
+        };
+        processes
+            .iter()
+            .find(|process| process.pid == pid)
+            .is_some_and(|process| {
+                !process.args.contains("qemu-system") && avd_arguments(&process.args).is_empty()
+            })
+    }
+
+    /// Fails if nothing can be known about any emulator.
+    pub(crate) fn check_fleet(&self) -> Seen<()> {
+        self.emulators()?;
+        self.processes()?;
+        Ok(())
+    }
+
+    /// Whether adb lists the emulator with this serial, and it runs the AVD at `path`.
+    pub(crate) fn lists(&self, path: &str, serial: &str) -> Seen<bool> {
+        Ok(self
+            .emulators()?
+            .iter()
+            .any(|emulator| emulator.serial == serial && emulator.path.as_deref() == Some(path)))
+    }
+
+    /// Whether anything runs the AVD folder at `path`, by any of `names`. Both adb and the
+    /// list of processes have to say no.
+    pub(crate) fn is_running(&self, path: &str, names: &HashSet<String>) -> Seen<bool> {
+        let listed = self.emulators()?.iter().any(|emulator| {
+            match (&emulator.path, &emulator.avd) {
+                (Some(running), _) => running == path,
+                // A deleted AVD that still runs is known only by its name.
+                (None, Some(avd)) => names.contains(&name_key(avd)),
+                (None, None) => false,
+            }
+        });
+        Ok(listed
+            || self
+                .processes()?
+                .iter()
+                .any(|process| runs_any(process, names)))
+    }
+
+    pub(crate) fn matches(&self, identity: Identity) -> bool {
+        matches!(self.world.look_up(identity.pid), Lookup::Running(process) if process.identity == identity)
+    }
+
+    pub(crate) fn group_members(&self, pgid: u64) -> Seen<Vec<u64>> {
+        Ok(self
+            .processes()?
+            .iter()
+            .filter(|process| process.pgid == pgid)
+            .map(|process| process.pid)
+            .collect())
+    }
+
+    /// The process that listens on the emulator's console port and runs one of `names`.
+    pub(crate) fn emulator_process(&self, place: &Place, names: &HashSet<String>) -> Seen<Process> {
+        let cannot = |message: String| CannotTell::Device {
+            serial: place.serial.clone(),
+            message,
+        };
+        let pids = self.world.listeners(console_port(place)).map_err(|error| {
+            cannot(format!("Cannot tell what serves {}: {error}", place.serial))
+        })?;
+        let processes = self.processes()?;
+        only(&pids)
+            .and_then(|pid| processes.iter().find(|process| process.pid == pid))
+            .filter(|process| runs_any(process, names))
+            .and_then(|process| match self.world.look_up(process.pid) {
+                Lookup::Running(process) => Some(process),
+                Lookup::Gone | Lookup::Hidden => None,
+            })
+            .ok_or_else(|| {
+                cannot(format!(
+                    "Cannot tell which process serves {}. These listen on its port: {pids:?}.",
+                    place.serial
+                ))
+            })
+    }
+
+    /// Changes each time Android starts, but not when a snapshot is loaded.
+    pub(crate) fn guest_boot(&self, serial: &str) -> Seen<String> {
+        let cannot = |reason: String| CannotTell::Guest {
+            serial: serial.into(),
+            message: format!("Cannot read the boot ID of {serial}: {reason}"),
+        };
+        let output = self
+            .world
+            .shell(serial, "cat /proc/sys/kernel/random/boot_id")
+            .map_err(cannot)?;
+        let id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let valid = id.len() == 36
+            && id
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f' | b'-'));
+        if output.exit_code != 0 || !valid {
+            return Err(cannot("it gave none".into()));
+        }
+        Ok(id)
+    }
+
+    /// Whether the emulator is still in this session: the same Android boot, in the same
+    /// process. Asked only once the fleet can be seen, so what fails is the device.
+    pub(crate) fn in_session(
+        &self,
+        record: &Record,
+        names: &HashSet<String>,
+        session: &Session,
+    ) -> Seen<Option<Serving>> {
+        let (Some(place), Some(boot)) = (record.place(), &session.boot_id) else {
+            return Ok(None);
+        };
+        self.check_fleet()?;
+        if !self.lists(&record.path, &place.serial)? {
+            return Ok(None);
+        }
+        let process = self
+            .emulator_process(place, names)
+            .map_err(CannotTell::about_guest)?;
+        let same = process.identity == session.process && self.guest_boot(&place.serial)? == *boot;
+        Ok(same.then(|| Serving::on(place)))
+    }
+
+    /// Whether the emulator is served by the process of the record's session. This needs
+    /// no answer from Android, so it works while that hangs.
+    pub(crate) fn in_process_of_session(
+        &self,
+        record: &Record,
+        names: &HashSet<String>,
+    ) -> Seen<Option<Serving>> {
+        let (Some(place), Some(session)) = (record.place(), record.session()) else {
+            return Ok(None);
+        };
+        if !self.lists(&record.path, &place.serial)? {
+            return Ok(None);
+        }
+        let process = self.emulator_process(place, names)?;
+        Ok((process.identity == session.process).then(|| Serving::on(place)))
+    }
+
+    /// Whether anything of the launch still runs.
+    pub(crate) fn is_launch_alive(&self, launch: &Launch) -> Seen<bool> {
+        let Some(process) = launch.process else {
+            return Ok(false);
+        };
+        Ok(launch.host_boot == self.host_boot()?
+            && (self.matches(process.identity) || !self.group_members(process.pgid)?.is_empty()))
+    }
+
+    /// The emulator on the record's serial, if it came from the record's own launch.
+    pub(crate) fn launched(
+        &self,
+        record: &Record,
+        names: &HashSet<String>,
+    ) -> Seen<Option<Serving>> {
+        let (Some(place), Some(launch)) = (record.place(), record.launch()) else {
+            return Ok(None);
+        };
+        let Some(launcher) = launch.process else {
+            return Ok(None);
+        };
+        if !self.is_launch_alive(launch)? || !self.lists(&record.path, &place.serial)? {
+            return Ok(None);
+        }
+        let process = self.emulator_process(place, names)?;
+        // Becoming another program keeps the process ID and start time, so the launcher
+        // itself counts whatever it runs now.
+        let ours = process.identity == launcher.identity
+            || (process.pgid == launcher.pgid
+                && process.path.as_deref() == Some(launch.qemu.path.as_ref())
+                // An ID is reused only once its group is empty. If the launcher's now
+                // belongs to another process, so does the group.
+                && match self.world.look_up(launcher.identity.pid) {
+                    Lookup::Gone => true,
+                    Lookup::Hidden => false,
+                    Lookup::Running(process) => process.identity == launcher.identity,
+                });
+        Ok(ours.then(|| Serving::on(place)))
+    }
+}
+
+impl Serving {
+    fn on(place: &Place) -> Self {
+        Self {
+            port: console_port(place),
+        }
+    }
+}
+
+/// Port 0, which nothing has, if the record does not name an emulator.
+fn console_port(place: &Place) -> u16 {
+    emulator_port(&place.serial).unwrap_or(0)
+}
+
+fn emulator_port(serial: &str) -> Option<u16> {
+    serial.strip_prefix("emulator-")?.parse().ok()
+}
+
+/// The one process listed, however often, or `None` if there are others or none.
+fn only(pids: &[u64]) -> Option<u64> {
+    let first = *pids.first()?;
+    pids.iter().all(|pid| *pid == first).then_some(first)
+}
+
+fn runs_any(process: &host::Listed, names: &HashSet<String>) -> bool {
+    avd_arguments(&process.args)
+        .iter()
+        .any(|name| names.contains(&name_key(name)))
+}
+
+/// The AVDs named by `-avd NAME` or `@NAME`.
+fn avd_arguments(args: &str) -> Vec<&str> {
+    let words: Vec<&str> = args.split_whitespace().collect();
+    words
+        .iter()
+        .enumerate()
+        .filter_map(|(at, word)| {
+            if *word == "-avd" {
+                words.get(at + 1).copied()
+            } else {
+                word.strip_prefix('@').filter(|name| !name.is_empty())
+            }
+        })
+        .collect()
+}

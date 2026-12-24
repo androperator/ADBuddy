@@ -1,0 +1,268 @@
+//! The real [`World`]: this Mac, its adb server and its emulators.
+
+use std::ffi::{c_int, c_uint, c_void};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use adbuddy_core::adb::{Adb, Session};
+use adbuddy_core::host::Host;
+use adbuddy_core::process::Cancel;
+use adbuddy_core::wire::{self, Console};
+
+use crate::avds::{self, Avd};
+use crate::endpoint;
+use crate::host::{self, Lookup};
+use crate::records::SdkOperation;
+use crate::store::random_hex;
+use crate::time::Time;
+use crate::world::{Answer, Signal, World};
+use crate::{Code, Refusal, Result};
+
+const START_SERVER: Duration = Duration::from_secs(30);
+const LIST: Duration = Duration::from_secs(10);
+const SHELL: Duration = Duration::from_secs(15);
+const CONSOLE: Duration = Duration::from_secs(5);
+const KILL: Duration = Duration::from_secs(15);
+
+pub struct Mac {
+    adb: Adb,
+    port: u16,
+    avd_home: PathBuf,
+    console_token: Option<PathBuf>,
+    started: Instant,
+}
+
+impl Mac {
+    pub fn new(adb: Adb, host: &Host) -> Result<Self> {
+        Ok(Self {
+            adb,
+            port: endpoint::resolve(host)?,
+            avd_home: avds::home(host).ok_or_else(|| {
+                Refusal::new(Code::AdbQueryFailed, "This account has no home folder.")
+            })?,
+            console_token: None,
+            started: Instant::now(),
+        })
+    }
+
+    /// Reads the console's password from here instead of where the emulator writes it.
+    #[doc(hidden)]
+    pub fn with_console_token(mut self, file: PathBuf) -> Self {
+        self.console_token = Some(file);
+        self
+    }
+
+    fn console(&self, port: u16, limit: Duration) -> Console<'static> {
+        let mut console = Console::new(port, within(limit), None);
+        if let Some(file) = &self.console_token {
+            console.token_file = Some(file.clone());
+        }
+        console
+    }
+}
+
+fn within(limit: Duration) -> Instant {
+    Instant::now() + limit
+}
+
+fn reason(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+impl World for Mac {
+    fn prepare(&self, cancel: Option<&Cancel>) -> Result<()> {
+        if wire::devices(self.port, within(LIST), cancel).is_ok() {
+            return Ok(());
+        }
+        if cancel.is_some_and(Cancel::is_requested) {
+            return Err(crate::Error::Canceled);
+        }
+        let never = Cancel::new().map_err(|error| crate::Error::CannotTell(reason(error)))?;
+        let session = Session {
+            deadline: within(START_SERVER),
+            cancel: cancel.unwrap_or(&never),
+        };
+        self.adb
+            .text(&["-P", &self.port.to_string(), "start-server"], session)
+            .map(drop)
+            .map_err(|error| crate::Error::CannotTell(reason(error)))
+    }
+
+    fn endpoint(&self) -> String {
+        endpoint::key(self.port)
+    }
+
+    fn now(&self) -> Time {
+        Time::now()
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    fn sleep(&self, time: Duration) {
+        std::thread::sleep(time);
+    }
+
+    fn random_hex(&self) -> Answer<String> {
+        random_hex().map_err(reason)
+    }
+
+    fn host_name(&self) -> String {
+        let mut buffer = [0u8; 256];
+        // SAFETY: the pointer and length describe `buffer`, less a byte that stays NUL.
+        unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len() - 1) };
+        let end = buffer.iter().position(|byte| *byte == 0).unwrap_or(0);
+        String::from_utf8_lossy(&buffer[..end]).into_owned()
+    }
+
+    fn host_boot(&self) -> Answer<String> {
+        host::boot_id().map_err(reason)
+    }
+
+    fn is_missing(&self, path: &str) -> bool {
+        matches!(fs::metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+    }
+
+    fn sha256(&self, path: &str) -> Answer<String> {
+        sha256(Path::new(path)).map_err(|error| format!("Cannot read {path}: {error}"))
+    }
+
+    fn avds(&self) -> Answer<Vec<Avd>> {
+        avds::discover(&self.avd_home)
+    }
+
+    fn sdk_files_consistent(
+        &self,
+        operation: SdkOperation,
+        name: &str,
+        path: &str,
+    ) -> Answer<bool> {
+        avds::sdk_files_consistent(&self.avd_home, operation, name, Path::new(path))
+    }
+
+    fn processes(&self) -> Answer<Vec<host::Listed>> {
+        host::processes(None).map_err(reason)
+    }
+
+    fn look_up(&self, pid: u64) -> Lookup {
+        host::look_up(pid)
+    }
+
+    fn listeners(&self, port: u16) -> Answer<Vec<u64>> {
+        host::listeners(port).map_err(reason)
+    }
+
+    fn signal_group(&self, pgid: u64, signal: Signal) {
+        let signal = match signal {
+            Signal::Terminate => libc::SIGTERM,
+            Signal::Kill => libc::SIGKILL,
+        };
+        if let Some(pgid) = c_int::try_from(pgid).ok().filter(|pgid| *pgid > 1) {
+            // SAFETY: `kill` takes no pointers.
+            unsafe { libc::kill(-pgid, signal) };
+        }
+    }
+
+    fn devices(&self) -> Answer<Vec<wire::Listed>> {
+        wire::devices(self.port, within(LIST), None).map_err(reason)
+    }
+
+    fn avd_name(&self, port: u16) -> Answer<String> {
+        self.console(port, CONSOLE).avd_name().map_err(reason)
+    }
+
+    fn kill_emulator(&self, port: u16) {
+        // The console may close before it answers.
+        let _ = self.console(port, KILL).kill();
+    }
+
+    fn shell(&self, serial: &str, command: &str) -> Answer<wire::ShellOutput> {
+        wire::shell(self.port, serial, command, within(SHELL), None).map_err(reason)
+    }
+}
+
+/// With macOS's own code, which is fast enough for an emulator's large files.
+fn sha256(path: &Path) -> io::Result<String> {
+    /// `CC_SHA256_CTX` in macOS's `CommonCrypto/CommonDigest.h`.
+    #[repr(C)]
+    struct Context {
+        count: [u32; 2],
+        hash: [u32; 8],
+        buffer: [u32; 16],
+    }
+    unsafe extern "C" {
+        fn CC_SHA256_Init(context: *mut Context) -> c_int;
+        fn CC_SHA256_Update(context: *mut Context, data: *const c_void, length: c_uint) -> c_int;
+        fn CC_SHA256_Final(digest: *mut u8, context: *mut Context) -> c_int;
+    }
+
+    let mut file = File::open(path)?;
+    let mut chunk = vec![0u8; 1024 * 1024];
+    let mut digest = [0u8; 32];
+    let mut context = Context {
+        count: [0; 2],
+        hash: [0; 8],
+        buffer: [0; 16],
+    };
+    // SAFETY: `context` has the layout these functions expect.
+    unsafe { CC_SHA256_Init(&mut context) };
+    loop {
+        let length = file.read(&mut chunk)?;
+        if length == 0 {
+            break;
+        }
+        // SAFETY: as above, and `chunk` holds at least `length` bytes.
+        unsafe { CC_SHA256_Update(&mut context, chunk.as_ptr().cast(), length as c_uint) };
+    }
+    // SAFETY: as above, and `digest` has the 32 bytes that are written.
+    unsafe { CC_SHA256_Final(digest.as_mut_ptr(), &mut context) };
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let adb = Adb {
+            path: "/none".into(),
+            source: adbuddy_core::adb::AdbSource::AdbOption,
+        };
+        let mac = Mac::new(adb, &Host::default()).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let (closed, inside) = (folder.path().join("a"), folder.path().join("a/b"));
+        let is_missing = || mac.is_missing(inside.to_str().unwrap());
+        assert!(is_missing());
+        fs::create_dir_all(&inside).unwrap();
+        assert!(!is_missing());
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        let answer = is_missing();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!answer);
+    }
+
+    #[test]
+    fn hashes_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("file");
+        for (text, hash) in [
+            (
+                "",
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                "abc",
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+        ] {
+            fs::write(&file, text).unwrap();
+            assert_eq!(sha256(&file).unwrap(), hash);
+        }
+        assert!(sha256(folder.path().join("none").as_path()).is_err());
+    }
+}

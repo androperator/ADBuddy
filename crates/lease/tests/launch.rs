@@ -266,8 +266,13 @@ fn a_launch_takes_its_turn_and_gives_it_back() {
             };
             let note = || {
                 identified.store(true, Ordering::SeqCst);
-                // Stuck here if the launch still had the turn.
-                drop(spawn_lock());
+                // On a thread of its own, or a failure would wait for itself forever.
+                let (sender, taken) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    drop(spawn_lock());
+                    let _ = sender.send(());
+                });
+                assert!(taken.recv_timeout(LONG).is_ok(), "the launch kept its turn");
             };
             section.launch(&program, &mut Notes(&note)).unwrap()
         });

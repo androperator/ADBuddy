@@ -9,9 +9,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use adbuddy_lease::host;
-use adbuddy_lease::records::{PhoneRecord, Record};
+use adbuddy_core::host::Host;
+use adbuddy_lease::avds::{self, Avd};
+use adbuddy_lease::records::{PhoneRecord, Record, SdkOperation};
 use adbuddy_lease::store::{LOCK_WAIT, Store};
+use adbuddy_lease::{endpoint, host};
 use base64::Engine;
 use serde_json::{Map, Value, json};
 use support::*;
@@ -505,5 +507,279 @@ fn a_launch_there_is_understood_here() {
         assert_eq!(launched["startUsec"], process.identity.start_usec);
         assert_eq!(process.path, Some("/bin/sleep".into()));
         assert!(!is_locked(&store));
+    }
+}
+
+/// An AVD folder that all find or miss alike decides whether they see the same leases.
+#[test]
+fn all_find_the_same_avds() {
+    let (_folder, root) = folder();
+    let write = |file: &Path, text: &[u8]| {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    let config = b"image.sysdir.1=system-images/android-35/google_apis/arm64-v8a/\n";
+    let mut homes = Vec::new();
+    // Each case is one folder, made by a closure that gets it.
+    let mut case = |make: &dyn Fn(&Path)| {
+        let home = root.join(homes.len().to_string()).join("avd");
+        std::fs::create_dir_all(&home).unwrap();
+        make(&home);
+        homes.push(home);
+    };
+    let link = |from: &Path, to: &Path| std::os::unix::fs::symlink(from, to).unwrap();
+    let block = |path: &Path| {
+        let none = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+        std::fs::set_permissions(path, none).unwrap();
+    };
+    let pointer = |home: &Path, name: &str, lines: &str| {
+        write(&home.join(format!("{name}.ini")), lines.as_bytes());
+    };
+    case(&|_| {});
+    // Several names, by link, by letter case, and by both kinds of path.
+    case(&|home| {
+        let content = home.join("P.avd");
+        write(&content.join("config.ini"), config);
+        pointer(home, "P", &format!("path={}\n", content.display()));
+        let other_case = home.join("p.AVD");
+        pointer(home, "Case", &format!("path={}", other_case.display()));
+        link(&content, &home.join("linked.avd"));
+        pointer(home, "linked", "target=android-34\n");
+        pointer(home, "Relative", "path=/gone\npath.rel=avd/P.avd");
+        pointer(
+            home,
+            "Both",
+            &format!("path={}\npath.rel=nowhere", content.display()),
+        );
+        pointer(home, "Gone", "path=/gone");
+        pointer(home, "Empty", "");
+        std::fs::create_dir(home.join("Folder.ini")).unwrap();
+        link(&home.join("Loop.ini"), &home.join("Loop.ini"));
+        link(&home.join("none"), &home.join("Dangling.ini"));
+        write(&home.join("P.avd.other"), b"");
+        write(&home.join("Capital.INI"), b"a=b");
+    });
+    // Every form, and odd ways to write a file.
+    for (at, text) in [
+        "hw.device.name=pixel_fold",
+        "hw.device.name=Medium Tablet",
+        "hw.device.name=Nexus 9",
+        "hw.device.name=nexus_9",
+        "hw.device.name=my_nexus_9",
+        "hw.device.name=tv_1080p",
+        "hw.device.name=TV 1080p",
+        "hw.device.name=flip",
+        "image.sysdir.1=system-images/android-34/android-wear/arm64-v8a/",
+        "image.sysdir.1=system-images/android-35/google-tv/x",
+        "image.sysdir.1=system-images/android-34/android-automotive/x",
+        "image.sysdir.1=system-images/android-Baklava/google_apis/x",
+        "image.sysdir.1=android-x/android-36.1/",
+        "PlayStore.enabled=true",
+        "PlayStore.enabled = yes",
+        "tag.ids=google_apis_playstore,page_size_16kb",
+        "tag.id=google_apis_playstore",
+        "  a = b=c  \r\n#tag.id=playstore\r\n",
+        "\u{feff}hw.device.name=pixel_fold",
+        "hw.device.name=flip\nhw.device.name=pixel",
+        "=nothing",
+        "no equals sign",
+        "# a=b",
+        "hw.device.name",
+        "",
+        "\u{a0}hw.device.name\u{a0}=\u{a0}flip\u{a0}",
+    ]
+    .iter()
+    .enumerate()
+    {
+        case(&|home| {
+            write(&home.join("P.avd/config.ini"), text.as_bytes());
+            let target = ["target=android-33\n", "\u{feff}target=android-33", ""][at % 3];
+            pointer(home, "P", target);
+        });
+    }
+    case(&|home| {
+        write(&home.join("P.avd/config.ini"), b"tag.id=\xff\xfe\n");
+        pointer(home, "P", "a=b");
+    });
+    // What cannot be read may be anything.
+    for blocked in ["P.ini", "P.avd/config.ini", "P.avd", "."] {
+        case(&|home| {
+            write(&home.join("P.avd/config.ini"), config);
+            pointer(home, "P", "a=b");
+            block(&home.join(blocked));
+        });
+    }
+    // For SDK commands: a folder without its file, and the other way around.
+    case(&|home| write(&home.join("P.avd/config.ini"), config));
+    case(&|home| write(&home.join("elsewhere/config.ini"), config));
+    case(&|home| pointer(home, "P", "a=b"));
+    homes.push(root.join("none"));
+    write(&root.join("file"), b"");
+    homes.push(root.join("file"));
+
+    let commands = [
+        (SdkOperation::Create, "create"),
+        (SdkOperation::Replace, "replace"),
+        (SdkOperation::Delete, "delete"),
+    ];
+    let input: Vec<Value> = homes
+        .iter()
+        .map(|home| {
+            let sdk: Vec<Value> = commands
+                .iter()
+                .map(|(_, operation)| {
+                    json!({ "operation": operation, "name": "P", "path": home.join("elsewhere") })
+                })
+                .collect();
+            json!({ "home": home, "sdk": sdk })
+        })
+        .collect();
+    let cannot_tell = || json!({ "code": "ADB_QUERY_FAILED" });
+    let ours: Vec<Value> = homes
+        .iter()
+        .map(|home| {
+            let avd = |avd: &Avd| {
+                json!({
+                    "name": avd.name, "path": avd.path, "api": avd.api,
+                    "form": format!("{:?}", avd.form).to_lowercase(), "playStore": avd.play_store,
+                })
+            };
+            let avds = avds::discover(home).map(|avds| avds.iter().map(avd).collect());
+            let whole = commands.iter().map(|(operation, _)| {
+                let elsewhere = home.join("elsewhere");
+                avds::sdk_files_consistent(home, *operation, "P", &elsewhere)
+                    .map_or_else(|_| cannot_tell(), Value::Bool)
+            });
+            json!({
+                "avds": avds.unwrap_or_else(|_| cannot_tell()),
+                "whole": whole.collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let theirs = VERSIONS.map(|version| ask(version, &["discover"], &input.clone().into()));
+    for home in &homes {
+        // So that the folder can be deleted.
+        let all = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        for path in [".", "P.avd", "P.ini", "P.avd/config.ini"] {
+            let _ = std::fs::set_permissions(home.join(path), Clone::clone(&all));
+        }
+    }
+    for theirs in theirs {
+        for ((theirs, ours), home) in theirs.as_array().unwrap().iter().zip(&ours).zip(&homes) {
+            assert_eq!(ours, theirs, "{}", home.display());
+        }
+    }
+    assert_eq!(ours[1]["avds"].as_array().unwrap().len(), 5, "{}", ours[1]);
+}
+
+#[test]
+fn all_choose_the_same_adb_server_and_avd_folder() {
+    let (_folder, root) = folder();
+    std::fs::create_dir_all(root.join("home/avd")).unwrap();
+    std::os::unix::fs::symlink(root.join("home/avd"), root.join("link")).unwrap();
+    let root = root.to_str().unwrap();
+    let mut environments = vec![
+        json!({}),
+        json!({ "ANDROID_AVD_HOME": format!("{root}/link") }),
+        json!({ "ANDROID_AVD_HOME": format!(" {root}/home/avd ") }),
+        json!({ "ANDROID_AVD_HOME": format!("{root}/HOME/avd") }),
+        json!({ "ANDROID_AVD_HOME": " ", "ANDROID_USER_HOME": format!("{root}/home") }),
+        json!({ "ANDROID_AVD_HOME": format!("{root}/none"), "ANDROID_USER_HOME": root }),
+        json!({ "ANDROID_USER_HOME": format!("{root}/none") }),
+        json!({ "ANDROID_SDK_HOME": root, "HOME": root }),
+    ];
+    let ports = [
+        "",
+        " ",
+        "5037",
+        "05037",
+        "1",
+        "0",
+        "65535",
+        "65536",
+        "-1",
+        "+5",
+        "5037 ",
+        "x",
+        "99999999999999999999",
+    ];
+    let names = [
+        "",
+        " ",
+        "localhost",
+        "LOCALHOST",
+        "127.0.0.1",
+        "::1",
+        "[::1]",
+        "0.0.0.0",
+        "127.0.0.2",
+        "example.com",
+        "[localhost]",
+    ];
+    for port in ports {
+        environments.push(json!({ "ANDROID_ADB_SERVER_PORT": port }));
+        for name in names {
+            environments.extend([
+                json!({ "ANDROID_ADB_SERVER_ADDRESS": name, "ANDROID_ADB_SERVER_PORT": port }),
+                json!({ "ADB_SERVER_SOCKET": format!("tcp:{name}:{port}") }),
+            ]);
+        }
+    }
+    for socket in [
+        "",
+        " ",
+        "tcp:",
+        "tcp:5038",
+        "tcp:x",
+        "tcp::5038",
+        "5038",
+        "TCP:5038",
+        "tcp:a:b:5038",
+        "localabstract:adb",
+        "localfilesystem:/tmp/adb",
+        "vsock:1:5037",
+        " tcp:5038",
+    ] {
+        environments
+            .push(json!({ "ADB_SERVER_SOCKET": socket, "ANDROID_ADB_SERVER_PORT": "6000" }));
+    }
+    let ours: Vec<Value> = environments
+        .iter()
+        .map(|environment| {
+            let vars = environment.as_object().unwrap().iter();
+            let host = Host {
+                vars: vars
+                    .map(|(name, value)| (name.into(), value.as_str().unwrap().into()))
+                    .collect(),
+                ..Host::from_process()
+            };
+            let endpoint = match endpoint::resolve(&host) {
+                Ok(port) => endpoint::key(port).into(),
+                Err(error) => json!({ "code": error.code().as_str() }),
+            };
+            json!({ "endpoint": endpoint, "home": avds::home(&host).unwrap() })
+        })
+        .collect();
+    for version in VERSIONS {
+        let theirs = ask(version, &["environments"], &environments.clone().into());
+        for ((theirs, ours), environment) in theirs
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(&ours)
+            .zip(&environments)
+        {
+            assert_eq!(ours, theirs, "{version}: {environment}");
+        }
+    }
+}
+
+#[test]
+fn all_trust_the_same_emulator_versions() {
+    let ours: Value =
+        serde_json::from_str(include_str!("../src/containment-allowlist.json")).unwrap();
+    for version in VERSIONS {
+        let theirs = ask(version, &["containment"], &Value::Null);
+        assert_eq!(theirs["entries"], ours["entries"], "{version}");
     }
 }

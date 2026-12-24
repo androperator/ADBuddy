@@ -3,19 +3,26 @@
 //! One folder per account holds a lock and one small file per device in use. Everything
 //! that changes a lease, or a leased device, does so while holding the lock.
 //!
-//! The `adbuddy` command does not offer leases yet.
+//! The `adbuddy` command does not offer leases yet. They exist only on Macs, so elsewhere this
+//! crate is empty.
+#![cfg(target_os = "macos")]
 
-pub mod records;
-pub mod time;
-
-#[cfg(target_os = "macos")]
+pub mod avds;
+mod containment;
+pub mod endpoint;
+pub mod engine;
 mod error;
-#[cfg(target_os = "macos")]
+mod fleet;
 pub mod host;
-#[cfg(target_os = "macos")]
 pub mod launch;
-#[cfg(target_os = "macos")]
+mod mac;
+pub mod records;
+mod recover;
 pub mod store;
+pub mod time;
+mod view;
+pub mod world;
 
-#[cfg(target_os = "macos")]
-pub use error::{Error, Result};
+pub use error::{Code, Error, Refusal, Result};
+pub use mac::Mac;
+pub use recover::{Action, Entry};

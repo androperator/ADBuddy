@@ -17,7 +17,7 @@ which part owns what. Do not describe planned parts as available.
   and options, JSON and signals in `crates/cli`. [docs/cli.md](docs/cli.md) is the
   contract: update it with any change to a command, field or error code.
 - **Device leases:** `crates/lease`, for macOS. Other tools share its files, so read
-  [docs/architecture.md](docs/architecture.md) before changing a record or the lock.
+  [docs/leases.md](docs/leases.md) before changing a record, the lock or an operation.
 - **Its npm packages and downloads:** `packaging`. `Cargo.toml` holds the version.
 - **Mac app, MCP server, app packaging:** `apps/mac`. Read
   [apps/mac/AGENTS.md](apps/mac/AGENTS.md) before changing anything there,
@@ -51,6 +51,15 @@ tests run beside:
 
 ```sh
 npm ci --ignore-scripts --prefix crates/lease/tests/old-engines
+```
+
+To run only some of the lease tests, run `cargo build --examples` first. They use a
+program from there, and would otherwise use an old one. After changing what a lease
+operation does, also compare it with the published tools in every situation, not just the
+usual share. It takes about half an hour:
+
+```sh
+ADBUDDY_EVERY_SITUATION=1 cargo test -p adbuddy-lease --test agreement
 ```
 
 Tests run the real program against a stand-in for `adb` and never touch a device. Lease
