@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::avds;
 use crate::engine::Engine;
@@ -104,8 +104,14 @@ impl Engine<'_> {
             Err(error) => error.to_string(),
             Ok(()) => return self.recover_records(avd),
         };
-        self.recover_records(avd)
-            .map_err(|error| Refusal::from(error).with("adbServer", server).into())
+        self.recover_records(avd).map_err(|error| {
+            let mut refusal = Refusal::from(error);
+            // Only adb can show that an emulator is gone, and nobody could ask it.
+            if refusal.code == Code::LeaseNotGone && !names_sdk_record(&refusal) {
+                refusal.code = Code::AdbQueryFailed;
+            }
+            refusal.with("adbServer", server).into()
+        })
     }
 
     fn recover_records(&self, avd: &str) -> Result<Vec<Entry>> {
@@ -153,6 +159,13 @@ impl Engine<'_> {
         let files = fleet.files_of(&path);
         finish(avd, entries, &files)
     }
+}
+
+/// Whether an SDK command is what is left. That does not take adb to find out.
+fn names_sdk_record(refusal: &Refusal) -> bool {
+    let records = refusal.details.get("records").and_then(Value::as_array);
+    let mut left = records.into_iter().flatten();
+    left.any(|entry| entry["kind"] == "sdk" && entry["code"] == json!(Code::LeaseNotGone))
 }
 
 fn nothing_to_recover(avd: &str) -> crate::Error {

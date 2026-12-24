@@ -1010,6 +1010,19 @@ fn a_restart_that_cannot_work_stops_nothing() {
 
 #[test]
 fn recover_says_why_adb_did_not_start() {
+    // It is stopped, but only adb could show that it is gone.
+    let broken = json!({ "faults": ["server", "adb"] });
+    let it = situation(
+        "expired ready lease, seen launch",
+        "launched emulator",
+        broken,
+    );
+    let failed = it.run(&recover());
+    assert_eq!(it.world.events()[0], "SIGTERM 2000", "{failed}");
+    assert_eq!(failed["code"], "ADB_QUERY_FAILED");
+    assert_eq!(failed["details"]["records"][0]["code"], "LEASE_NOT_GONE");
+    assert_eq!(it.records()["P.json"]["state"], "stopping");
+
     let broken = json!({ "faults": ["server", "adb"] });
     let it = situation(
         "expired ready lease, adopted",
