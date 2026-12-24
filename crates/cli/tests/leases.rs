@@ -33,8 +33,9 @@ impl Fixture {
         let adb_port = listener.local_addr().unwrap().port();
         let served = phones.clone();
         std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                answer(stream.unwrap(), &served.lock().unwrap());
+            // Whoever connects may be gone before this accepts it.
+            for stream in listener.incoming().flatten() {
+                answer(stream, &served.lock().unwrap());
             }
         });
         // Without this it is refused.
@@ -742,8 +743,7 @@ fn the_guard_starts_no_server_beside_one_that_is_busy() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
+        for mut stream in listener.incoming().flatten() {
             let mut request = [0; 16];
             // Closes every other request, such as the one for the list of devices.
             if stream.read_exact(&mut request).is_ok() && &request == b"000chost:version" {
@@ -783,8 +783,7 @@ fn a_server_that_was_replaced_meanwhile_is_noticed() {
     let port = listener.local_addr().unwrap().port();
     let successor = std::thread::spawn(move || {
         let phones = [["PHONE1", "PHONE1", "boot"]];
-        for stream in listener.incoming() {
-            let stream = stream.unwrap();
+        for stream in listener.incoming().flatten() {
             let mut start = [0; 14];
             while stream.peek(&mut start).unwrap() < start.len() {}
             if start.ends_with(b"host:tport") {
