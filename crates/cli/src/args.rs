@@ -137,6 +137,12 @@ pub struct RecordArgs {
     /// End by itself after this long, such as 10s. At most 3m
     #[arg(long, value_name = "TIME", default_value = "3m", value_parser = parse_recording_time)]
     pub time_limit: Duration,
+    /// Also save each clip with the device drawn around it
+    #[arg(long)]
+    pub frame: bool,
+    /// Write the Android version and API level on the framed copy
+    #[arg(long, requires = "frame")]
+    pub label: bool,
     /// Show a dot where the screen is touched. If the device is leased, this needs the lease
     #[arg(long)]
     pub show_taps: bool,

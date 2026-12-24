@@ -269,6 +269,8 @@ Like `mirror`, it needs the scrcpy inside ADBuddy.app. DroidSim cannot be record
 | `--time-limit TIME` | Ends by itself after this long. `3m`, the default, is the longest |
 | `--bit-rate MBPS` | Megabits per second, from 1 to 200. The default is 8 |
 | `--scale PERCENT` | 100, 75, 50 or 25 percent of the screen's own width and height |
+| `--frame` | Also saves each clip with the device drawn around it, as for `screenshot` |
+| `--label` | Writes the Android version and API level on the framed copy |
 | `--show-taps` | Turns on the device's setting that shows a dot where the screen is touched, and afterwards off again. If it was on already, it stays on |
 
 To stop it earlier, press Ctrl-C, send SIGTERM or SIGHUP, or close the pipe it was given as
@@ -289,9 +291,15 @@ SIGKILL the recorder goes on until its time limit, and the clips stay in the hid
   opened. Several clips are named `…_01.mp4`, `…_02.mp4` and so on, in order.
 - Nothing is ever replaced. If a name is taken, all clips get `-2` after the time.
 - If nothing was recorded, the result is an error and there is no `stopped`. Stopping it before
-  there is a picture gives `CANCELED`.
+  there is a picture gives `CANCELED`. If there is none within 30 seconds, or before a short
+  `--time-limit` ends, the result is `TIMEOUT`.
 - A video ends about a second after the last change on the screen, even if the recording went on.
-- While it records, the folder has a hidden folder named `.adbuddy-recording-…`.
+- With `--frame`, each framed copy is named after its clip, such as `…_framed.mp4`. Drawing
+  starts after `stopped`, and a clip of three minutes can take about one. In the last line
+  `output` is the framed copy, `original` the clip and `frame` its kind, `skin` or `generic`.
+  To leave out the frames that are not finished, send another signal after `stopped`. Closing
+  the input does not.
+- While it works, the folder has a hidden folder named `.adbuddy-recording-…`.
 
 Each entry of `warnings` has `code`, `message`, and in `file` the clip that it is about, or
 `null`:
@@ -301,11 +309,16 @@ Each entry of `warnings` has `code`, `message`, and in `file` the clip that it i
 | `ENDED_EARLY` | `ended` is `interrupted`; `message` says why |
 | `CLIP_LOST` | The last part could not be saved |
 | `CLIP_NOT_MOVED` | A clip could not get its name. It stays in the hidden folder, and `output` says where |
+| `FRAME_FAILED` | A clip got no framed copy; `message` says why |
+| `FRAME_CANCELED` | The same, because of a signal |
 | `SHOW_TAPS_NOT_SET` | The device did not turn the setting on |
 | `SHOW_TAPS_NOT_RESTORED` | The setting is still on, or nobody can tell, such as after unplugging. If the recording failed, the error has this message in `details.showTaps` |
 
 **Leases:** recording changes nothing on the device, so it needs no lease. `--show-taps`
 does, as for `mirror`.
+
+If two recordings of one device both use `--show-taps`, the dots disappear from the second
+when the first ends.
 
 ## `emulator`
 

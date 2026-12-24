@@ -1903,6 +1903,8 @@ fn recorder(scenario: &str) -> Fixture {
     let fixture = app(&[PHONE], &format!("{RECORDER_WORDS}\n{scenario}"));
     let answers = r#"case "$*" in
         *"settings get system show_touches") cat "$folder/taps" ;;
+        *version.release) echo 16 ;;
+        *version.sdk) echo 36 ;;
         *"wm size") echo 'Physical size: 1080x2424'; echo 'Override size: 540x1212' ;;
         *) echo "unexpected: $*" >&2; exit 1 ;;
     esac"#;
@@ -2173,7 +2175,7 @@ fn what_was_recorded_before_a_failure_is_kept() {
     let failed = "rm \"$name.inprogress\"; echo \"ERROR: Recording failed to $base\" >&2
         echo 'ERROR: Recorder error' >&2; exit 1";
     for (end, warnings, words) in [
-        (unplugged, &["ENDED_EARLY"][..], "PHONE1 was disconnected."),
+        (unplugged, &["ENDED_EARLY"][..], "PHONE1 was disconnected"),
         (
             failed,
             &["ENDED_EARLY", "CLIP_LOST"],
@@ -2340,6 +2342,143 @@ fn refuses_to_record_before_it_starts() {
     Reply::from(missing.record(&[]).output().unwrap()).error("RECORDER_MISSING");
 }
 
+/// Draws on a video, which is the text of the clip with something in front.
+const DRAW_VIDEO: &str = r#"
+part() { printf %s "$request" | sed 's/.*"'$1'":"\([^"]*\)".*/\1/'; }
+request=$2
+[ "$1" = video ] || exit 1
+draw() { sed 's/^/framed /' "$(part input)" >"$(part output)"; }
+answer() { echo '{"version":1,"ok":true,"frame":"skin"}'; }
+"#;
+
+/// A recorder with a program beside it that draws on videos.
+fn film_studio(scenario: &str, media: &str) -> Fixture {
+    let fixture = recorder(scenario);
+    fixture.link("media", "bin/adbuddy-media");
+    fixture.write("media", format!("{DRAW_VIDEO}\n{media}"));
+    fixture
+}
+
+const TWO_CLIPS: &str = "begin; clip; begin; clip; echo 'INFO: Time limit reached'";
+
+#[test]
+fn every_clip_gets_a_framed_copy() {
+    let fixture = film_studio(TWO_CLIPS, "draw; answer");
+    let (exit, lines) = said(fixture.record(&["--frame", "--label"]).output().unwrap());
+    assert_eq!((exit, codes(&lines[2])), (Some(0), vec![]), "{lines:?}");
+    let expected = [
+        ("_01.mp4", "footage 1"),
+        ("_01_framed.mp4", "framed footage 1"),
+        ("_02.mp4", "footage 2"),
+        ("_02_framed.mp4", "framed footage 2"),
+    ];
+    assert_eq!(fixture.recorded(), files(&expected));
+    let requests = fixture.lines("requests");
+    for at in 0..2 {
+        let clip = &lines[2]["data"]["clips"][at];
+        let original = lines[1]["data"]["clips"][at].as_str().unwrap();
+        let framed = original.replace(".mp4", "_framed.mp4");
+        assert_eq!(
+            *clip,
+            json!({ "output": framed, "original": original, "frame": "skin" })
+        );
+        let request: Value = serde_json::from_str(&requests[at]).unwrap();
+        assert_eq!(request["input"], original);
+        assert_eq!(request["label"], "Android 16 / API 36");
+        // A phone has no skin of its own.
+        assert_eq!(request["frame"], json!({ "skins": null, "avd": null }));
+    }
+}
+
+#[test]
+fn a_clip_without_its_frame_is_kept() {
+    let refuses =
+        "echo '{\"version\":1,\"ok\":false,\"step\":\"frame\",\"message\":\"No track.\"}'; exit 1";
+    for (media, words) in [
+        (refuses, "No track."),
+        ("draw", "without an answer"),
+        ("draw; echo nonsense", "without an answer"),
+        ("draw; kill -9 $$", "without an answer"),
+        ("answer", "did not make a video"),
+        (": >\"$(part output)\"; answer", "did not make a video"),
+    ] {
+        // Only the first one fails.
+        let media = format!("case \"$2\" in *_01.mp4*) {media};; *) draw; answer;; esac");
+        let fixture = film_studio(TWO_CLIPS, &media);
+        let (exit, lines) = said(fixture.record(&["--frame"]).output().unwrap());
+        assert_eq!((exit, codes(&lines[2])), (Some(0), vec!["FRAME_FAILED"]));
+        let warning = &lines[2]["data"]["warnings"][0];
+        let clips = &lines[2]["data"]["clips"];
+        assert!(warning["message"].as_str().unwrap().contains(words));
+        assert_eq!(warning["file"], clips[0]["output"]);
+        assert_eq!(clips[0]["original"], Value::Null);
+        assert_eq!(clips[1]["frame"], "skin");
+        let expected = [
+            ("_01.mp4", "footage 1"),
+            ("_02.mp4", "footage 2"),
+            ("_02_framed.mp4", "framed footage 2"),
+        ];
+        assert_eq!(fixture.recorded(), files(&expected), "{media}");
+    }
+}
+
+#[test]
+fn only_a_second_request_leaves_out_the_frames() {
+    let film = "trap finish TERM; begin; wait_here";
+    let media = "draw; echo $$ >\"$folder/drawing\"; sleep 1; answer";
+    for (first, second, framed) in [
+        ("signal", None, true),
+        ("signal", Some("signal"), false),
+        ("input", Some("signal"), false),
+        // The app is gone, and the frames are still wanted.
+        ("signal", Some("input"), true),
+    ] {
+        let fixture = film_studio(film, media);
+        let mut child = start(&mut fixture.record(&["--frame"]));
+        fixture.wait_for("recording");
+        let mut input = child.stdin.take();
+        let mut ask = |how| match how {
+            "input" => drop(input.take()),
+            _ => signal(&child, libc::SIGTERM),
+        };
+        ask(first);
+        fixture.wait_for("drawing");
+        if let Some(second) = second {
+            ask(second);
+        }
+        let (exit, lines) = said(child.wait_with_output().unwrap());
+        assert_eq!(exit, Some(0));
+        assert_eq!(lines[1]["event"], "stopped");
+        let last = &lines[2]["data"];
+        assert_eq!(last["ended"], "requested");
+        if framed {
+            assert_eq!(codes(&lines[2]), [""; 0], "{first} {second:?}");
+            assert_eq!(fixture.recorded().len(), 2);
+        } else {
+            assert_eq!(codes(&lines[2]), ["FRAME_CANCELED"], "{first} {second:?}");
+            assert_eq!(last["clips"][0]["output"], lines[1]["data"]["clips"][0]);
+            assert_eq!(fixture.recorded(), files(&[(".mp4", "footage 1")]));
+        }
+    }
+}
+
+#[test]
+fn says_before_it_records_that_it_cannot_draw() {
+    let fixture = recorder("begin");
+    Reply::from(fixture.record(&["--frame"]).output().unwrap()).error("MEDIA_HELPER_MISSING");
+    assert!(fixture.lines("calls").is_empty());
+    let output = fixture.record(&["--label"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+
+    let fixture = film_studio("begin", "");
+    let scenario = fs::read_to_string(fixture.path("scenario")).unwrap();
+    fixture.write("scenario", scenario.replace("echo 36", "echo"));
+    let reply = Reply::from(fixture.record(&["--frame", "--label"]).output().unwrap());
+    let error = reply.error("IMAGE_PROCESSING_FAILED");
+    assert_eq!(error["details"]["step"], "label");
+    fixture.never_showed();
+}
+
 #[test]
 fn a_recording_matches_the_contract() {
     let scenario = "begin; clip; begin; clip; echo 'WARN: Device disconnected' >&2; exit 2";
@@ -2347,8 +2486,9 @@ fn a_recording_matches_the_contract() {
         (scenario, "record.jsonl"),
         ("begin; kill -9 $$", "record-failed.jsonl"),
     ] {
-        let fixture = recorder(scenario);
-        let output = fixture.record(&[]).output().unwrap();
+        let media = "case \"$2\" in *_01.mp4*) draw; answer;; esac";
+        let fixture = film_studio(scenario, media);
+        let output = fixture.record(&["--frame"]).output().unwrap();
         let mut answer = String::from_utf8(output.stdout).unwrap();
         answer = answer.replace(fixture.path("out").to_str().unwrap(), "/shots");
         if let Some(name) = fixture.outputs().first() {

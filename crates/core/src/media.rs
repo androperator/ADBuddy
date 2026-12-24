@@ -1,4 +1,4 @@
-//! Frames, labels and smaller copies, drawn by `adbuddy-media`.
+//! Frames, labels and smaller copies of images, and frames for videos, drawn by `adbuddy-media`.
 //!
 //! That program is a part of this one: it is in the same folder, and nothing else runs it.
 
@@ -7,7 +7,6 @@ use std::io::ErrorKind;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -89,25 +88,19 @@ impl Helper {
         host: &Host,
         session: Session,
     ) -> Result<Images> {
-        let folder = TemporaryFolder::new(host)
+        let parent = host.var("TMPDIR").map_or(Path::new("/tmp"), Path::new);
+        let folder = TemporaryFolder::inside(parent, "adbuddy")
             .map_err(|error| failed("helper", format!("Could not make a folder: {error}")))?;
         fs::write(folder.0.join("capture.png"), capture)
             .map_err(|error| failed("helper", format!("Could not keep the image: {error}")))?;
-        let text = |path: &Option<PathBuf>| {
-            path.as_ref()
-                .map(|path| path.to_string_lossy().into_owned())
-        };
         let request = json!({
             "version": VERSION,
             "folder": folder.0.to_string_lossy(),
-            "frame": wishes.frame.as_ref().map(|frame| json!({
-                "skins": text(&frame.skins),
-                "avd": text(&frame.avd),
-            })),
+            "frame": wishes.frame.as_ref().map(Frame::json),
             "label": wishes.label,
             "halfSize": wishes.half_size,
         });
-        let frame = self.run(&request, session)?;
+        let frame = self.run("image", &request, session)?;
         if frame.is_some() != wishes.frame.is_some() {
             return Err(failed(
                 "helper",
@@ -134,14 +127,36 @@ impl Helper {
         })
     }
 
-    fn run(&self, request: &Value, session: Session) -> Result<Option<String>> {
+    /// Draws a frame around a clip, and `label` on it. Returns the kind of frame. After a
+    /// failure, whatever is at `output` is no video.
+    pub fn frame_clip(
+        &self,
+        clip: &Path,
+        output: &Path,
+        (frame, label): (&Frame, Option<&str>),
+        session: Session,
+    ) -> Result<String> {
+        let request = json!({
+            "version": VERSION,
+            "input": clip.to_string_lossy(),
+            "output": output.to_string_lossy(),
+            "frame": frame.json(),
+            "label": label,
+        });
+        let kind = self.run("video", &request, session)?;
+        let is_there = output.metadata().is_ok_and(|data| data.len() > 0);
+        kind.filter(|_| is_there)
+            .ok_or_else(|| failed("helper", "adbuddy-media did not make a video."))
+    }
+
+    fn run(&self, job: &str, request: &Value, session: Session) -> Result<Option<String>> {
         let limits = Limits {
             deadline: session.deadline,
             stdout: 64 * 1024,
             cancel: session.cancel,
         };
         let mut command = Command::new(&self.path);
-        command.args(["image", &request.to_string()]);
+        command.args([job, &request.to_string()]);
         let output = process::run(&mut command, limits)
             .map_err(|error| failed("helper", format!("Could not run adbuddy-media: {error}")))?;
         match output.ending {
@@ -151,7 +166,7 @@ impl Helper {
             Ending::TimedOut => {
                 return Err(Error::new(
                     Code::Timeout,
-                    "The image was not finished in time.",
+                    "The drawing was not finished in time.",
                 ));
             }
             _ => {}
@@ -170,36 +185,45 @@ impl Helper {
     }
 }
 
+impl Frame {
+    fn json(&self) -> Value {
+        let text = |path: &Option<PathBuf>| {
+            path.as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+        };
+        json!({ "skins": text(&self.skins), "avd": text(&self.avd) })
+    }
+}
+
 pub fn failed(step: &str, message: impl Into<String>) -> Error {
     Error::new(Code::ImageProcessingFailed, message).with("step", step)
 }
 
-/// Only this user can look into it. It is gone when this value is.
-struct TemporaryFolder(PathBuf);
+/// Is gone, with everything in it, when this value is.
+pub(crate) struct TemporaryFolder(pub(crate) PathBuf);
 
 impl TemporaryFolder {
-    fn new(host: &Host) -> std::io::Result<Self> {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let parent = host.var("TMPDIR").map_or(Path::new("/tmp"), Path::new);
-        let parent = std::path::absolute(parent)?;
-        loop {
-            let name = format!(
-                "adbuddy-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            );
-            let path = parent.join(name);
-            match DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
-        }
+    pub(crate) fn inside(parent: &Path, name: &str) -> std::io::Result<Self> {
+        private_folder(&std::path::absolute(parent)?, name).map(Self)
     }
 }
 
 impl Drop for TemporaryFolder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Makes a folder that only this user can look into. Its name starts with `name`.
+pub(crate) fn private_folder(parent: &Path, name: &str) -> std::io::Result<PathBuf> {
+    let mut number = 0;
+    loop {
+        let path = parent.join(format!("{name}-{}-{number}", std::process::id()));
+        match DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return Ok(path),
+            // From other work, or from a program that was killed.
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
+            Err(error) => return Err(error),
+        }
     }
 }

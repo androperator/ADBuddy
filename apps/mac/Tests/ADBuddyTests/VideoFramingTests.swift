@@ -58,4 +58,57 @@ final class VideoFramingTests: XCTestCase {
             rotatedGeometry.videoRect
         )
     }
+
+    // The job that `adbuddy` asks for
+
+    func testDrawsTheSkinAndTheLabelOnAClip() async throws {
+        let fixture = try ScreenshotFrameFixture.make()
+        let folder = fixture.temporaryDirectory
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clip = folder.appendingPathComponent("a clip.mp4")
+        try await TestVideo.write(to: clip)
+        let skin = ["skins": fixture.sdkRootURL.path + "/skins", "avd": fixture.avdDirectoryURL.path]
+
+        let (kind, plain) = try await frames(of: clip, ["frame": skin])
+        XCTAssertEqual(kind, "skin")
+        let (_, labeled) = try await frames(of: clip, ["frame": skin, "label": "Android 16 / API 36"])
+        XCTAssertNotEqual(plain, labeled)
+        let (generic, other) = try await frames(of: clip, ["frame": [String: String]()])
+        XCTAssertEqual(generic, "generic")
+        XCTAssertNotEqual(plain, other)
+    }
+
+    func testSaysWhyAClipCannotBeFramed() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clip = folder.appendingPathComponent("clip.mp4")
+        try Data("no video".utf8).write(to: clip)
+        for (extra, step) in [([:], "frame"), (["version": 2], "helper"), (["frame": 1], "helper")] as [([String: Any], String)] {
+            do {
+                _ = try await run(clip, extra)
+                XCTFail("Expected \(step) to fail")
+            } catch {
+                XCTAssertEqual((error as? Job.Failure)?.step, step)
+            }
+        }
+    }
+
+    private func run(_ clip: URL, _ wishes: [String: Any]) async throws -> String {
+        let output = clip.deletingLastPathComponent().appendingPathComponent("framed.mp4")
+        try? FileManager.default.removeItem(at: output)
+        let request: [String: Any] = [
+            "version": 1, "input": clip.path, "output": output.path, "frame": [String: String](),
+        ]
+        let whole = request.merging(wishes) { $1 }
+        return try await VideoJob(json: JSONSerialization.data(withJSONObject: whole)).run()
+    }
+
+    /// The kind of frame, and what the first picture looks like.
+    private func frames(of clip: URL, _ wishes: [String: Any]) async throws -> (String, Data) {
+        let kind = try await run(clip, wishes)
+        let asset = AVURLAsset(url: clip.deletingLastPathComponent().appendingPathComponent("framed.mp4"))
+        let picture = try await AVAssetImageGenerator(asset: asset).image(at: .zero).image
+        return (kind, try XCTUnwrap(picture.dataProvider?.data) as Data)
+    }
 }

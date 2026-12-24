@@ -1,13 +1,19 @@
 //! The `record` command.
 
 use adbuddy_core::Result;
-use adbuddy_core::recording::{self, Options, Recording};
+use adbuddy_core::host::Host;
+use adbuddy_core::media::Helper;
+use adbuddy_core::recording::{self, Clip, Framing, Options, Recording};
 use serde_json::{Value, json};
 
 use crate::args::RecordArgs;
-use crate::{reply, scrcpy};
+use crate::{cancel_on_signal, reply, scrcpy, screenshot};
 
 pub fn run(args: &RecordArgs) -> Result<Value> {
+    let helper = args
+        .frame
+        .then(|| Helper::locate(&Host::from_process()))
+        .transpose()?;
     let droidsim = "DroidSim windows cannot be recorded.";
     let prepared = scrcpy::prepare(&args.sdk, args.device.as_deref(), droidsim)?;
     let (adb, device) = (&prepared.adb, &prepared.device);
@@ -18,6 +24,15 @@ pub fn run(args: &RecordArgs) -> Result<Value> {
             Some(recording::longest_side(adb, device, percent, session)?)
         }
     };
+    let label = args
+        .label
+        .then(|| screenshot::label(adb, device, prepared.session()))
+        .transpose()?;
+    let framing = helper.map(|helper| Framing {
+        helper,
+        frame: screenshot::frame_for(device, adb),
+        label,
+    });
     // A plain recording changes nothing on the device.
     if args.show_taps || args.lease.lease.is_some() {
         prepared.allow_change(&args.lease)?;
@@ -28,6 +43,7 @@ pub fn run(args: &RecordArgs) -> Result<Value> {
         longest_side,
         show_taps: args.show_taps,
         time_limit: args.time_limit,
+        with_frames: args.frame,
     };
     let shown = prepared.device_data();
     let ready = || {
@@ -38,7 +54,7 @@ pub fn run(args: &RecordArgs) -> Result<Value> {
     let Recording {
         ended,
         clips,
-        warnings,
+        mut warnings,
     } = recording::record(
         (&prepared.scrcpy, adb, device),
         &options,
@@ -46,11 +62,13 @@ pub fn run(args: &RecordArgs) -> Result<Value> {
         prepared.session(),
         ready,
     )?;
-    let clips: Vec<_> = clips.iter().map(|clip| clip.to_string_lossy()).collect();
-    let _ = reply::tell("stopped", json!({ "ended": ended, "clips": clips }));
-    let clips: Vec<_> = clips
-        .iter()
-        .map(|clip| json!({ "output": clip, "original": null, "frame": null }))
-        .collect();
+    // The request that ended the recording is not one to leave out the frames.
+    let cancel = cancel_on_signal()?;
+    let saved: Vec<_> = clips.iter().map(|clip| clip.to_string_lossy()).collect();
+    let _ = reply::tell("stopped", json!({ "ended": ended, "clips": saved }));
+    let clips = match framing {
+        Some(framing) => recording::add_frames(clips, &framing, cancel, &mut warnings),
+        None => clips.into_iter().map(Clip::from).collect(),
+    };
     Ok(json!({ "device": shown, "ended": ended, "clips": clips, "warnings": warnings }))
 }

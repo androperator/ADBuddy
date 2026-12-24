@@ -8,9 +8,11 @@ use serde::Serialize;
 
 use crate::adb::{self, Adb, Session};
 use crate::devices::Device;
+use crate::error::path_text;
+use crate::media::{Frame, Helper, TemporaryFolder, failed};
 use crate::mirror::{DISCONNECTED, Scrcpy};
 use crate::process::{Cancel, Ending, Next, Running};
-use crate::recording_files::Hidden;
+use crate::recording_files::{HIDDEN, Hidden, framed_name, move_new};
 use crate::{Code, Error, Result};
 
 /// The longest recording.
@@ -25,6 +27,8 @@ const OVERTIME: Duration = Duration::from_secs(15);
 const GIVING_UP: Duration = Duration::from_secs(2);
 /// For completing the last clip.
 const FINISHING: Duration = Duration::from_secs(10);
+/// For one clip. The longest one took 48 seconds on a Mac with an M-series processor.
+const FRAMING: Duration = Duration::from_secs(600);
 /// How long the device may take to turn Show taps off again.
 const RESTORING: Duration = Duration::from_secs(3);
 
@@ -41,6 +45,8 @@ pub struct Options {
     pub longest_side: Option<u32>,
     pub show_taps: bool,
     pub time_limit: Duration,
+    /// [`add_frames`] follows, so the names of the framed copies have to be free.
+    pub with_frames: bool,
 }
 
 pub struct Recording {
@@ -84,6 +90,8 @@ pub enum WarningCode {
     ClipNotMoved,
     ShowTapsNotSet,
     ShowTapsNotRestored,
+    FrameFailed,
+    FrameCanceled,
 }
 
 impl Warning {
@@ -198,7 +206,10 @@ pub fn record(
     }
     if captured.ended == Ended::Interrupted {
         let why = if captured.ending == Ending::Exited(DISCONNECTED) {
-            format!("{} was disconnected", device.serial)
+            format!(
+                "{} was disconnected, or stopped sending its screen",
+                device.serial
+            )
         } else {
             match said.trim().lines().last() {
                 Some(line) => format!("the recorder stopped ({line})"),
@@ -217,12 +228,91 @@ pub fn record(
         ));
     }
     warnings.extend(left_on);
-    let clips = hidden.publish(clips, &device.name, time, &mut warnings);
+    let clips = hidden.publish(
+        clips,
+        &device.name,
+        time,
+        options.with_frames,
+        &mut warnings,
+    );
     Ok(Recording {
         ended: captured.ended,
         clips,
         warnings,
     })
+}
+
+/// One clip in the end.
+#[derive(Debug, Serialize)]
+pub struct Clip {
+    /// The framed copy if there is one.
+    #[serde(serialize_with = "path_text")]
+    pub output: PathBuf,
+    #[serde(serialize_with = "file_text")]
+    pub original: Option<PathBuf>,
+    /// `skin` or `generic`.
+    pub frame: Option<String>,
+}
+
+impl From<PathBuf> for Clip {
+    fn from(output: PathBuf) -> Self {
+        Self {
+            output,
+            original: None,
+            frame: None,
+        }
+    }
+}
+
+pub struct Framing {
+    pub helper: Helper,
+    pub frame: Frame,
+    pub label: Option<String>,
+}
+
+/// Makes a framed copy of each clip, beside it. Without one, there is a warning.
+pub fn add_frames(
+    clips: Vec<PathBuf>,
+    framing: &Framing,
+    cancel: &Cancel,
+    warnings: &mut Vec<Warning>,
+) -> Vec<Clip> {
+    let with_frame = |clip: PathBuf| match add_frame(&clip, framing, cancel) {
+        Ok((output, kind)) => Clip {
+            output,
+            original: Some(clip),
+            frame: Some(kind),
+        },
+        Err(error) => {
+            let (code, why) = match error.code {
+                Code::Canceled => (WarningCode::FrameCanceled, "that was canceled."),
+                _ => (WarningCode::FrameFailed, &*error.message),
+            };
+            warnings.push(Warning {
+                code,
+                message: format!("The clip has no frame: {why}"),
+                file: Some(clip.clone()),
+            });
+            clip.into()
+        }
+    };
+    clips.into_iter().map(with_frame).collect()
+}
+
+fn add_frame(clip: &Path, framing: &Framing, cancel: &Cancel) -> Result<(PathBuf, String)> {
+    let output = framed_name(clip);
+    let folder = clip.parent().unwrap_or(Path::new("."));
+    let could_not_save = |error| failed("helper", format!("Could not save the copy: {error}"));
+    let hidden = TemporaryFolder::inside(folder, HIDDEN).map_err(could_not_save)?;
+    let drawn = hidden.0.join("framed.mp4");
+    let session = Session {
+        deadline: Instant::now() + FRAMING,
+        cancel,
+    };
+    let wishes = (&framing.frame, framing.label.as_deref());
+    let kind = framing.helper.frame_clip(clip, &drawn, wishes, session)?;
+    move_new(&drawn, &output).map_err(could_not_save)?;
+    Ok((output, kind))
 }
 
 struct Captured {
@@ -304,7 +394,10 @@ fn nothing_recorded(captured: &Captured, device: &Device, said: &str) -> Error {
         }
         (Ended::Interrupted, Ending::Exited(DISCONNECTED)) => Error::new(
             Code::DeviceNotReady,
-            format!("{} was disconnected.", device.serial),
+            format!(
+                "{} was disconnected, or stopped sending its screen.",
+                device.serial
+            ),
         ),
         _ => Error::new(Code::RecordingFailed, "Nothing could be recorded."),
     };

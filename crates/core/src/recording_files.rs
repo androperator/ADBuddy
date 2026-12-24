@@ -1,14 +1,17 @@
 //! Where the clips of a recording go: first a hidden folder, then their final names.
 
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, File};
 use std::io::ErrorKind;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::media::private_folder;
 use crate::recording::{Warning, WarningCode};
 use crate::screenshot_files::{base_name, make_folder};
 use crate::{Code, Error, Result};
+
+/// What the name of a hidden folder starts with.
+pub(crate) const HIDDEN: &str = ".adbuddy-recording";
 
 /// Inside the destination, so that a clip only has to be renamed. It goes when it is empty:
 /// a clip that could not be moved stays, and the folder with it.
@@ -20,19 +23,12 @@ pub(crate) struct Hidden {
 impl Hidden {
     pub(crate) fn new(destination: &Path) -> Result<Self> {
         let destination = make_folder(destination)?;
-        let mut number = 0;
-        loop {
-            let name = format!(".adbuddy-recording-{}-{number}", std::process::id());
-            let path = destination.join(name);
-            match DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Ok(Self { destination, path }),
-                // From another recording, or one that was killed.
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
-                Err(error) => {
-                    let message = format!("Could not save in {}: {error}", destination.display());
-                    return Err(Error::new(Code::OutputFailed, message)
-                        .with("output", destination.to_string_lossy()));
-                }
+        match private_folder(&destination, HIDDEN) {
+            Ok(path) => Ok(Self { destination, path }),
+            Err(error) => {
+                let message = format!("Could not save in {}: {error}", destination.display());
+                Err(Error::new(Code::OutputFailed, message)
+                    .with("output", destination.to_string_lossy()))
             }
         }
     }
@@ -72,6 +68,7 @@ impl Hidden {
         clips: Vec<PathBuf>,
         device: &str,
         time: SystemTime,
+        with_frames: bool,
         warnings: &mut Vec<Warning>,
     ) -> Vec<PathBuf> {
         let mut stay = |clip: PathBuf, error: &std::io::Error| {
@@ -82,7 +79,7 @@ impl Hidden {
             });
             clip
         };
-        let names = match self.claim(clips.len(), device, time) {
+        let names = match self.claim(clips.len(), device, time, with_frames) {
             Ok(names) => names,
             Err(error) => return clips.into_iter().map(|clip| stay(clip, &error)).collect(),
         };
@@ -97,8 +94,15 @@ impl Hidden {
         clips.into_iter().zip(names).map(move_one).collect()
     }
 
-    /// Takes every name first, with empty files, so that nothing can be replaced.
-    fn claim(&self, count: usize, device: &str, time: SystemTime) -> std::io::Result<Vec<PathBuf>> {
+    /// Takes every name first, with empty files, so that nothing can be replaced. With frames,
+    /// the names of the framed copies have to be free too.
+    fn claim(
+        &self,
+        count: usize,
+        device: &str,
+        time: SystemTime,
+        with_frames: bool,
+    ) -> std::io::Result<Vec<PathBuf>> {
         let mut number = 1;
         loop {
             let base = base_name(device, time, number);
@@ -110,6 +114,9 @@ impl Hidden {
                 .map(|at| self.destination.join(name(at)))
                 .collect();
             let failed = names.iter().enumerate().find_map(|(at, name)| {
+                if with_frames && framed_name(name).exists() {
+                    return Some((at, ErrorKind::AlreadyExists.into()));
+                }
                 let error = File::create_new(name).err()?;
                 Some((at, error))
             });
@@ -125,6 +132,21 @@ impl Hidden {
             number += 1;
         }
     }
+}
+
+/// The name of a clip's framed copy.
+pub(crate) fn framed_name(clip: &Path) -> PathBuf {
+    let stem = clip.file_stem().unwrap_or_default().to_string_lossy();
+    clip.with_file_name(format!("{stem}_framed.mp4"))
+}
+
+/// Moves a file to a name on the same disk, unless that is taken.
+pub(crate) fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    File::create_new(to)?;
+    fs::rename(from, to).inspect_err(|_| {
+        // This is our empty claim.
+        let _ = fs::remove_file(to);
+    })
 }
 
 impl Drop for Hidden {
@@ -187,7 +209,7 @@ mod tests {
             let hidden = recorded(&folder, 3);
             let mut warnings = Vec::new();
             let (clips, is_cut) = hidden.clips(false);
-            let clips = hidden.publish(clips, "A b", TIME, &mut warnings);
+            let clips = hidden.publish(clips, "A b", TIME, false, &mut warnings);
             let expected = [1, 2, 3].map(|at| folder.0.join(format!("{base}-2_{at:02}.mp4")));
             assert_eq!((&clips[..], is_cut), (&expected[..], false));
             assert_eq!(fs::read(&clips[2]).unwrap(), [3]);
@@ -200,13 +222,31 @@ mod tests {
     }
 
     #[test]
+    fn the_names_of_framed_copies_have_to_be_free_too() {
+        let folder = Folder::new("framed");
+        fs::create_dir_all(&folder.0).unwrap();
+        let base = base_name("A", TIME, 1);
+        fs::write(folder.0.join(format!("{base}_02_framed.mp4")), "other").unwrap();
+        for (with_frames, start) in [(true, format!("{base}-2")), (false, base)] {
+            let hidden = recorded(&folder, 2);
+            let clips = hidden.clips(false).0;
+            let clips = hidden.publish(clips, "A", TIME, with_frames, &mut Vec::new());
+            let expected = [1, 2].map(|at| folder.0.join(format!("{start}_{at:02}.mp4")));
+            assert_eq!(clips, expected);
+        }
+        // Two recordings, and nothing left of a name that was given up.
+        assert_eq!(folder.names().len(), 5);
+    }
+
+    #[test]
     fn recordings_that_end_at_the_same_moment_do_not_mix() {
         let folder = Folder::new("together");
         std::thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| {
                     let hidden = recorded(&folder, 2);
-                    let clips = hidden.publish(hidden.clips(false).0, "A", TIME, &mut Vec::new());
+                    let clips =
+                        hidden.publish(hidden.clips(false).0, "A", TIME, false, &mut Vec::new());
                     assert_eq!(clips.len(), 2);
                     for (at, clip) in clips.iter().enumerate() {
                         assert_eq!(fs::read(clip).unwrap(), [at as u8 + 1]);
@@ -224,7 +264,7 @@ mod tests {
         let clips = hidden.clips(false).0;
         fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o500)).unwrap();
         let mut warnings = Vec::new();
-        let left = hidden.publish(clips.clone(), "A", TIME, &mut warnings);
+        let left = hidden.publish(clips.clone(), "A", TIME, false, &mut warnings);
         fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o700)).unwrap();
         // The superuser may write anywhere.
         // SAFETY: this takes nothing and cannot fail.
@@ -247,7 +287,7 @@ mod tests {
             let (clips, is_cut) = hidden.clips(may_be_whole);
             assert_eq!((clips.len(), is_cut), expected);
             let time = TIME + Duration::from_secs(1);
-            let clips = hidden.publish(clips, "A", time, &mut Vec::new());
+            let clips = hidden.publish(clips, "A", time, false, &mut Vec::new());
             assert!(clips.iter().all(|clip| clip.extension().unwrap() == "mp4"));
             drop(hidden);
             assert_eq!(folder.names().len(), expected.0);
