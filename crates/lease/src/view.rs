@@ -311,7 +311,7 @@ impl<'a> View<'a> {
     }
 
     /// What an emulator is marked with, and its boot ID. The mark is read first, so that a
-    /// restart in between shows.
+    /// restart in between shows. A missing boot ID does not hide the mark, which counts first.
     pub(crate) fn mark_and_boot(&self, serial: &str) -> Seen<(String, Seen<String>)> {
         let command = format!("cat {MARKER} 2>/dev/null; echo {BETWEEN}; cat {BOOT_ID}");
         let output = self.world.shell(serial, &command);

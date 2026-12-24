@@ -319,7 +319,7 @@ fn a_check_needs_only_its_own_emulator() {
         ("unmarked other emulator", "LEASE_MARKER_MISMATCH"),
         ("hung other emulator", "LEASE_BOOT_UNCONFIRMED"),
         ("mute other emulator", "ADB_QUERY_FAILED"),
-        // The lease's own process still runs, so this may pass.
+        // The lease's own process still runs, so asking again may help.
         ("renamed other emulator", "ADB_QUERY_FAILED"),
         // Another process serves the port, and without `ps` nothing says which.
         ("launched emulator", "ADB_QUERY_FAILED"),

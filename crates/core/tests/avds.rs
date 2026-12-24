@@ -184,6 +184,28 @@ fn leaves_an_avd_that_may_be_running() {
     it.set("running", "Other");
     assert!(it.delete("Pixel").unwrap());
 
+    // Another AVD uses the folder that would be this one's.
+    let it = Fixture::new();
+    it.create(&pixel(), false).unwrap();
+    let other = NewAvd {
+        name: "Other".into(),
+        ..pixel()
+    };
+    it.create(&other, false).unwrap();
+    let folder = |name: &str| it.home.join(format!("{name}.avd"));
+    let moved = it.sdk.join("moved.avd");
+    fs::rename(folder("Pixel"), &moved).unwrap();
+    fs::rename(folder("Other"), folder("Pixel")).unwrap();
+    for (name, folder) in [("Pixel", &moved), ("Other", &folder("Pixel"))] {
+        let ini = format!("path={}\n", folder.display());
+        fs::write(it.home.join(format!("{name}.ini")), ini).unwrap();
+    }
+    it.set("running", "Other");
+    it.set("runs-from", "Pixel");
+    fails(it.delete("Other"), Code::EmulatorAlreadyRunning);
+    assert!(it.delete("Pixel").unwrap());
+    assert!(folder("Pixel").join("config.ini").exists());
+
     // It runs from the folder, which has lost its name.
     let it = Fixture::new();
     it.create(&pixel(), false).unwrap();

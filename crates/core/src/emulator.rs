@@ -354,8 +354,9 @@ fn check_unused(adb: &Adb, home: &Path, name: &str, session: Session) -> Result<
         .iter()
         .find(|avd| avd.name == name)
         .map(|avd| &avd.path);
-    // An emulator can run from here although the AVD's `.ini` file is gone.
+    // An emulator can run from here although the `.ini` file that led here is gone.
     let usual = home.join(format!("{name}.avd")).canonicalize().ok();
+    let usual = usual.filter(|folder| avds.iter().all(|avd| avd.path != *folder));
     for device in devices::list_identified(adb, session)? {
         if device.kind != Kind::Emulator {
             continue;

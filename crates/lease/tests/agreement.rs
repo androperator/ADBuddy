@@ -1035,8 +1035,12 @@ fn explain_check(scenario: &Value, old: &Value, new: &Value) -> bool {
         None => is_confirmed,
         Some("LEASE_EXPIRED") => is_confirmed && lease["expiresAt"] == RECENT,
         Some("LEASE_BOOT_UNCONFIRMED") => is_own && own["guestHangs"] == true,
-        Some("LEASE_MARKER_MISMATCH") => is_own && own["marker"] != LEASE,
-        Some("LEASE_REBOOTED") => is_own && own["bootId"] != session["bootId"],
+        Some("LEASE_MARKER_MISMATCH") => {
+            is_own && own["guestHangs"] != true && own["marker"] != LEASE
+        }
+        Some("LEASE_REBOOTED") => {
+            is_own && own["marker"] == LEASE && own["bootId"] != session["bootId"]
+        }
         _ => false,
     }
 }
