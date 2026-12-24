@@ -13,6 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::rc::Rc;
 use std::time::Duration;
 
+use adbuddy_lease::Code;
 use adbuddy_lease::engine::Engine;
 use adbuddy_lease::phones::Request;
 use adbuddy_lease::records::Owner;
@@ -191,12 +192,65 @@ fn one_of_two_callers_gets_a_phone() {
 }
 
 #[test]
+fn a_permit_is_for_the_leased_phone_and_its_connection() {
+    let it = situation();
+    let lease = lease(&it);
+    let others = |leased_as: &str| {
+        let phone = |serial: &str, hardware: &str| json!({ "serial": serial, "hardware": hardware, "model": "Model", "bootId": hardware });
+        let mut silent = phone("PHONE2", "PHONE2");
+        silent["silent"] = true.into();
+        let mut emulator = phone("10.0.0.6:5555", "EMULATOR");
+        emulator["qemu"] = "1".into();
+        let leased = phone(leased_as, PHONE);
+        it.world.replace(
+            "phones",
+            json!([silent, phone("PHONE3", "PHONE3"), leased, emulator]),
+        );
+    };
+    let permit = |device: Option<&str>| {
+        let permit = it.engine().permit(&lease, device);
+        permit.map(|it| (it.serial, it.transport, it.is_phone))
+    };
+    let refused = |device: &str| permit(Some(device)).unwrap_err().code();
+    let before = it.phone_records();
+
+    others(PHONE);
+    let asked = it.world.events().len();
+    for device in [None, Some(PHONE)] {
+        assert_eq!(permit(device).unwrap(), (PHONE.into(), 102, true));
+    }
+    // Not the one that is silent.
+    assert_eq!(it.world.events()[asked..], ["read PHONE1", "read PHONE1"]);
+    assert_eq!(refused("PHONE3"), Code::LeaseWrongDevice);
+    assert_eq!(refused("10.0.0.6:5555"), Code::LeaseWrongDevice);
+    assert_eq!(refused("PHONE2"), Code::PhoneNotConnected);
+    assert_eq!(refused(WIFI), Code::PhoneNotConnected);
+    assert_eq!(refused("emulator-5554"), Code::PhoneNotConnected);
+
+    // Without its cable it has to be looked for.
+    others(WIFI);
+    for device in [None, Some(WIFI)] {
+        assert_eq!(permit(device).unwrap(), (WIFI.into(), 102, true));
+    }
+    assert_eq!(refused(PHONE), Code::PhoneNotConnected);
+    assert_eq!(it.phone_records(), before);
+}
+
+#[test]
 fn a_check_does_not_outlive_its_lease() {
     for (act, code) in [(None, "LEASE_NOT_FOUND"), (Some(hold()), "PHONE_ON_HOLD")] {
         let it = situation();
         let lease = lease(&it);
-        after_reading(&it, 1, act.unwrap_or_else(|| release(&lease)));
+        let act = act.unwrap_or_else(|| release(&lease));
+        after_reading(&it, 1, act.clone());
         assert_eq!(it.run(&on("checkPhone", &lease))["code"], code);
+
+        let it = situation();
+        let lease = self::lease(&it);
+        after_reading(&it, 1, act);
+        let permit = it.engine().permit(&lease, None);
+        let refused = serde_json::to_value(permit.unwrap_err().code()).unwrap();
+        assert_eq!(refused, code);
     }
 }
 

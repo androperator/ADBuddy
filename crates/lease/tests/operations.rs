@@ -208,6 +208,43 @@ fn a_check_can_ask_for_a_certain_device() {
     assert_eq!(check(None, &["Other"]), Err(Code::LeaseWrongDevice));
 }
 
+/// Whatever is on record and whatever runs, a command is let through only if a check
+/// passes, on the connection that was checked, and asking changes nothing.
+#[test]
+fn a_permit_is_a_check() {
+    let mut permitted = 0;
+    for (record_name, record) in records() {
+        for (device_name, device) in devices() {
+            let at = format!("{record_name} | {device_name}");
+            let situation = Situation::new(&json!({
+                "records": { "P": record }, "world": world(&device, json!({})),
+            }));
+            let before = situation.records();
+            let engine = situation.engine();
+            let checked = engine.check(LEASE, None, &[]).map_err(|it| it.code());
+            let permit = engine.permit(LEASE, None).map_err(|it| it.code());
+            permitted += usize::from(permit.is_ok());
+            if let Ok(permit) = &permit {
+                assert_eq!((permit.transport, permit.is_phone), (7, false), "{at}");
+            }
+            assert_eq!(
+                permit.map(|it| it.serial),
+                checked.map(|it| it.serial),
+                "{at}"
+            );
+            assert_eq!(situation.records(), before, "{at}");
+            assert_eq!(situation.world.events(), [""; 0], "{at}");
+        }
+    }
+    assert!(permitted > 0);
+
+    let situation = situation("ready lease, adopted", "other emulator", json!({}));
+    let permit = |serial| situation.engine().permit(LEASE, Some(serial));
+    assert_eq!(permit("emulator-5554").unwrap().serial, "emulator-5554");
+    let other = permit("emulator-5556").unwrap_err();
+    assert_eq!(other.code(), Code::LeaseWrongDevice);
+}
+
 /// What each does otherwise than version 0.4.1, which got stuck in these places.
 #[test]
 fn differs_from_the_older_tool_on_purpose() {

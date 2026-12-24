@@ -29,6 +29,9 @@ pub struct Listed {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellOutput {
+    /// Which connection of the device ran the command. The server gives a device a new number
+    /// whenever it connects, so a number never comes to mean another device.
+    pub transport: u64,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub exit_code: u8,
@@ -78,24 +81,10 @@ pub fn shell(
     cancel: Option<&Cancel>,
 ) -> Result<ShellOutput> {
     let mut server = Connection::open(port, deadline, cancel)?;
-    server.request(&format!("host:transport:{serial}"))?;
-    server.shell(command)
-}
-
-/// As [`shell`], and says which connection of the device ran the command. The server gives a
-/// device a new number whenever it connects, so the number never means another device.
-pub fn shell_with_transport(
-    port: u16,
-    serial: &str,
-    command: &str,
-    deadline: Instant,
-    cancel: Option<&Cancel>,
-) -> Result<(u64, ShellOutput)> {
-    let mut server = Connection::open(port, deadline, cancel)?;
     server.request(&format!("host:tport:serial:{serial}"))?;
     let number = server.exactly(8)?;
-    let number = u64::from_le_bytes(number.try_into().expect("eight bytes"));
-    Ok((number, server.shell(command)?))
+    let transport = u64::from_le_bytes(number.try_into().expect("eight bytes"));
+    server.shell(transport, command)
 }
 
 /// An emulator's console, which works even while adb lists the emulator as offline.
@@ -236,7 +225,7 @@ impl<'a> Connection<'a> {
     }
 
     /// Runs a command on the device that this connection was switched to.
-    fn shell(&mut self, command: &str) -> Result<ShellOutput> {
+    fn shell(&mut self, transport: u64, command: &str) -> Result<ShellOutput> {
         self.request(&format!("shell,v2,raw:{command}"))?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         loop {
@@ -254,6 +243,7 @@ impl<'a> Connection<'a> {
                         .first()
                         .ok_or_else(|| failed("it sent no exit status"))?;
                     return Ok(ShellOutput {
+                        transport,
                         stdout,
                         stderr,
                         exit_code,
@@ -378,8 +368,8 @@ mod tests {
     #[test]
     fn runs_a_shell_command() {
         let port = serve(|mut stream| {
-            assert_eq!(read_request(&mut stream), "host:transport:emulator-5554");
-            stream.write_all(b"OKAY").unwrap();
+            assert_eq!(read_request(&mut stream), "host:tport:serial:emulator-5554");
+            stream.write_all(b"OKAY\x76\x01\0\0\0\0\0\0").unwrap();
             assert_eq!(read_request(&mut stream), "shell,v2,raw:echo é");
             let reply = [
                 b"OKAY".to_vec(),
@@ -399,26 +389,12 @@ mod tests {
         assert_eq!(
             output,
             ShellOutput {
+                transport: 0x176,
                 stdout: b"one two".to_vec(),
                 stderr: b"warning".to_vec(),
                 exit_code: 7
             }
         );
-    }
-
-    #[test]
-    fn says_which_connection_of_the_device_ran_a_command() {
-        let port = serve(|mut stream| {
-            assert_eq!(read_request(&mut stream), "host:tport:serial:emulator-5554");
-            stream.write_all(b"OKAY\x76\x01\0\0\0\0\0\0").unwrap();
-            assert_eq!(read_request(&mut stream), "shell,v2,raw:true");
-            let reply = [b"OKAY".to_vec(), packet(1, b"out"), packet(3, &[0])];
-            stream.write_all(&reply.concat()).unwrap();
-        });
-        let limit = Instant::now() + LONG;
-        let (number, output) =
-            shell_with_transport(port, "emulator-5554", "true", limit, None).unwrap();
-        assert_eq!((number, output.stdout), (0x176, b"out".to_vec()));
     }
 
     #[test]
@@ -437,7 +413,7 @@ mod tests {
     fn a_shell_command_cut_off_has_no_exit_status() {
         let port = serve(|mut stream| {
             read_request(&mut stream);
-            stream.write_all(b"OKAY").unwrap();
+            stream.write_all(b"OKAY\x01\0\0\0\0\0\0\0").unwrap();
             read_request(&mut stream);
             stream.write_all(b"OKAY").unwrap();
             stream.write_all(&packet(1, b"partial")).unwrap();
@@ -461,9 +437,10 @@ mod tests {
         type Run = fn(u16, Instant) -> Result<()>;
         let runs: [(&'static [u8], Run); 3] = [
             (b"OKAYffff", |port, by| devices(port, by, None).map(drop)),
-            (b"OKAYOKAY\x01\x00\x10\x00\x00", |port, by| {
-                shell(port, "emulator-5554", "true", by, None).map(drop)
-            }),
+            (
+                b"OKAY\x01\0\0\0\0\0\0\0OKAY\x01\x00\x10\x00\x00",
+                |port, by| shell(port, "emulator-5554", "true", by, None).map(drop),
+            ),
             (b"", |port, by| {
                 Console {
                     port,
@@ -493,7 +470,7 @@ mod tests {
     fn a_reply_without_end_is_refused() {
         let port = serve(|mut stream| {
             read_request(&mut stream);
-            stream.write_all(b"OKAY").unwrap();
+            stream.write_all(b"OKAY\x01\0\0\0\0\0\0\0").unwrap();
             read_request(&mut stream);
             stream.write_all(b"OKAY\x01\xff\xff\xff\xff").unwrap();
             let _ = stream.read_to_end(&mut Vec::new());

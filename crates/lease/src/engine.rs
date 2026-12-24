@@ -28,6 +28,9 @@ pub struct Engine<'a> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Checked {
+    /// The connection that confirmed it, for `adb -t`.
+    #[serde(skip)]
+    pub transport: u64,
     pub lease: String,
     pub avd: String,
     pub serial: String,
@@ -43,6 +46,16 @@ pub struct Renewed {
     pub avd: String,
     #[serde(flatten)]
     pub expires: Expiry,
+}
+
+/// The device that a lease allows a command on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Permit {
+    pub serial: String,
+    /// Its connection, for `adb -t`. If the device goes and another gets its serial, adb
+    /// refuses the number.
+    pub transport: u64,
+    pub is_phone: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -154,7 +167,7 @@ impl Engine<'_> {
         }
         // It is this lease's emulator. If Android does not answer, it hangs, and only the
         // holder can do something about that.
-        let (mark, boot_id) = fleet.view.mark_and_boot(&place.serial).map_err(own)?;
+        let (mark, boot_id, transport) = fleet.view.mark_and_boot(&place.serial).map_err(own)?;
         if mark != lease {
             return Err(Refusal::new(
                 Code::LeaseMarkerMismatch,
@@ -179,11 +192,26 @@ impl Engine<'_> {
             return Err(expired(lease, place).into());
         }
         Ok(Checked {
+            transport,
             lease: lease.into(),
             avd: held.avd.clone(),
             serial: place.serial.clone(),
             boot_id,
             expires,
+        })
+    }
+
+    /// As [`Engine::check`] or [`Engine::check_phone`], for one command on the device, which
+    /// should then use only this connection. `device` is a serial that adb lists.
+    pub fn permit(&self, lease: &str, device: Option<&str>) -> Result<Permit> {
+        if self.phone_of(lease)?.is_some() {
+            return self.permit_phone(lease, device);
+        }
+        let checked = self.check(lease, device, &[])?;
+        Ok(Permit {
+            serial: checked.serial,
+            transport: checked.transport,
+            is_phone: false,
         })
     }
 

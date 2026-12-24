@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::acquire::RETRY;
-use crate::engine::{Engine, Expiry, Holder, why_ended};
+use crate::engine::{Engine, Expiry, Holder, Permit, why_ended};
 use crate::error::Refusal;
 use crate::fleet::name_lease;
 use crate::records::{Owner, PhoneKind, PhoneRecord, is_phone_serial};
@@ -112,7 +112,8 @@ pub struct Unidentified {
 /// One name that adb has for a device other than a local emulator.
 pub(crate) struct Transport {
     serial: String,
-    device: Answer<Device>,
+    /// The connection's number and what is at its end.
+    device: Answer<(u64, Device)>,
 }
 
 enum Device {
@@ -135,9 +136,14 @@ enum Offer {
 
 impl Engine<'_> {
     pub(crate) fn transports(&self) -> Result<Vec<Transport>> {
+        self.transports_that(|_| true)
+    }
+
+    /// Asks only the devices with such a serial.
+    fn transports_that(&self, is_wanted: impl Fn(&str) -> bool) -> Result<Vec<Transport>> {
         self.world.prepare(self.cancel)?;
         let mut devices = self.world.devices().map_err(Error::CannotTell)?;
-        devices.retain(|device| emulator_port(&device.serial).is_none());
+        devices.retain(|it| emulator_port(&it.serial).is_none() && is_wanted(&it.serial));
         let ready = devices.iter().filter(|device| device.state == "device");
         let ready: Vec<String> = ready.map(|device| device.serial.clone()).collect();
         let mut answers = self.world.shell_each(&ready, PROBE).into_iter();
@@ -146,7 +152,8 @@ impl Engine<'_> {
                 return Err(state);
             }
             let output = answers.next().ok_or("it was not asked")??;
-            Ok(Device::read(&String::from_utf8_lossy(&output.stdout)))
+            let device = Device::read(&String::from_utf8_lossy(&output.stdout));
+            Ok((output.transport, device))
         };
         Ok(devices
             .into_iter()
@@ -173,10 +180,10 @@ impl Engine<'_> {
         let mut matches: Vec<&str> = Vec::new();
         for transport in &transports {
             match &transport.device {
-                Ok(Device::Emulator) if transport.serial == name => {
+                Ok((_, Device::Emulator)) if transport.serial == name => {
                     return Err(not_a_phone().into());
                 }
-                Ok(Device::Phone { phone, .. })
+                Ok((_, Device::Phone { phone, .. }))
                     if (transport.serial == name || phone == name)
                         && !matches.contains(&phone.as_str()) =>
                 {
@@ -219,6 +226,13 @@ impl Device {
     }
 }
 
+fn wrong_phone(lease: &str, phone: &str) -> Refusal {
+    let message = format!("Lease {lease} is for {phone}.");
+    Refusal::new(Code::LeaseWrongDevice, message)
+        .with("lease", lease)
+        .with("phone", phone)
+}
+
 fn unidentified(transports: &[Transport]) -> Vec<Unidentified> {
     let silent = transports.iter().filter_map(|transport| {
         Some(Unidentified {
@@ -239,11 +253,14 @@ fn connected(
     let mut boots = Vec::new();
     let mut model = None;
     for transport in transports {
-        if let Ok(Device::Phone {
-            phone: this,
-            model: its_model,
-            boot_id,
-        }) = &transport.device
+        if let Ok((
+            _,
+            Device::Phone {
+                phone: this,
+                model: its_model,
+                boot_id,
+            },
+        )) = &transport.device
             && this == phone
         {
             names.push(transport.serial.clone());
@@ -304,7 +321,7 @@ pub(crate) fn status(
     phones.extend(records.valid.iter().map(|it| it.record.phone.as_str()));
     phones.extend(records.corrupt.iter().map(|it| it.name.as_str()));
     phones.extend(transports.iter().filter_map(|it| match &it.device {
-        Ok(Device::Phone { phone, .. }) => Some(phone.as_str()),
+        Ok((_, Device::Phone { phone, .. })) => Some(phone.as_str()),
         _ => None,
     }));
     let mut rows = Vec::new();
@@ -589,14 +606,9 @@ impl Engine<'_> {
         let (phone, _) = self.phone_lease_in_force(&self.lock()?, lease)?;
         let found = connected(&self.transports()?, &phone, serial)?;
         if serial.is_some_and(|serial| found.serial != serial) {
-            return Err(Refusal::new(
-                Code::LeaseWrongDevice,
-                format!("Lease {lease} is for {phone}."),
-            )
-            .with("lease", lease)
-            .with("phone", phone)
-            .with("transports", found.transports)
-            .into());
+            return Err(wrong_phone(lease, &phone)
+                .with("transports", found.transports)
+                .into());
         }
         // Reading the phone took time, and the lease may have ended meanwhile.
         let (_, expires) = self.phone_lease_in_force(&self.lock()?, lease)?;
@@ -604,6 +616,37 @@ impl Engine<'_> {
             lease: lease.into(),
             phone: found,
             expires,
+        })
+    }
+
+    /// Other phones are asked only if this one cannot be told otherwise: one that hangs
+    /// should not hold up everyone's commands.
+    pub(crate) fn permit_phone(&self, lease: &str, device: Option<&str>) -> Result<Permit> {
+        let (phone, _) = self.phone_lease_in_force(&self.lock()?, lease)?;
+        // Over USB, adb knows a phone by its hardware serial.
+        let usual = device.unwrap_or(&phone);
+        let mut transports = self.transports_that(|serial| serial == usual)?;
+        if device.is_none() && connected(&transports, &phone, None).is_err() {
+            transports = self.transports()?;
+        }
+        if let (Some(serial), [only]) = (device, transports.as_slice())
+            && let Ok((_, at_its_end)) = &only.device
+            && !matches!(at_its_end, Device::Phone { phone: this, .. } if *this == phone)
+        {
+            return Err(wrong_phone(lease, &phone).with("serial", serial).into());
+        }
+        let found = connected(&transports, &phone, device)?;
+        let mut answered = transports
+            .iter()
+            .filter(|it| it.serial == found.serial)
+            .filter_map(|it| Some(it.device.as_ref().ok()?.0));
+        let transport = answered.next();
+        // Reading the phone took time, and the lease may have ended meanwhile.
+        self.phone_lease_in_force(&self.lock()?, lease)?;
+        Ok(Permit {
+            serial: found.serial,
+            transport: transport.expect("the phone answered on it"),
+            is_phone: true,
         })
     }
 

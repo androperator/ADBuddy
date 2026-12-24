@@ -111,6 +111,9 @@ fn answer(mut stream: TcpStream, phones: &[[&str; 3]]) {
         let mut text = vec![0; length];
         stream.read_exact(&mut text).ok()?;
         stream.write_all(b"OKAY").ok()?;
+        if text.starts_with(b"host:tport:") {
+            stream.write_all(&1u64.to_le_bytes()).ok()?;
+        }
         String::from_utf8(text).ok()
     };
     let Some(first) = request() else {
@@ -123,7 +126,7 @@ fn answer(mut stream: TcpStream, phones: &[[&str; 3]]) {
         let list: String = list.collect();
         format!("{:04x}{list}", list.len()).into_bytes()
     } else {
-        let serial = first.strip_prefix("host:transport:").unwrap();
+        let serial = first.strip_prefix("host:tport:serial:").unwrap();
         let [_, hardware, boot] = phones.iter().find(|phone| phone[0] == serial).unwrap();
         // Leases only ever read a phone.
         let asked = request().unwrap();

@@ -92,9 +92,17 @@ impl Android {
             return;
         }
         let phones = self.phones.lock().unwrap().clone();
+        // The older tools do not ask for the connection's number.
+        let is_numbered = request.starts_with("host:tport:serial:");
+        let okay: &[u8] = if is_numbered {
+            b"OKAY\x07\0\0\0\0\0\0\0"
+        } else {
+            b"OKAY"
+        };
+        let request = request.replace("host:tport:serial:", "host:transport:");
         let phone = request.strip_prefix("host:transport:");
         if let Some(phone) = phone.filter(|phone| phones.iter().any(|it| it == phone)) {
-            stream.write_all(b"OKAY").unwrap();
+            stream.write_all(okay).unwrap();
             let command = read_request(&mut stream).unwrap();
             assert!(command.contains("getprop ro.serialno; "));
             return reply(&mut stream, &format!("{phone}\nModel\n0\n0\nboot\n"));
@@ -104,7 +112,7 @@ impl Android {
             return;
         };
         assert_eq!(request, format!("host:transport:emulator-{port}"));
-        stream.write_all(b"OKAY").unwrap();
+        stream.write_all(okay).unwrap();
         let command = read_request(&mut stream).unwrap();
         let silence = {
             let mut silence = self.silence.lock().unwrap();
