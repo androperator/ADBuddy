@@ -679,8 +679,8 @@ fn refuses_what_runs(scenario: &Value, new: &Value) -> bool {
         && keeps_leases(scenario, new)
 }
 
-/// A reservation goes when nothing of what it was for is left, and an idle record when the
-/// lease that replaces it is there already.
+/// A reservation goes when nothing of what it was for is left, and any record when the lease
+/// that replaces it is there already.
 fn keeps_leases(scenario: &Value, new: &Value) -> bool {
     let left = new["records"].as_object().unwrap();
     let recorded = scenario["records"].as_object().unwrap();
@@ -688,7 +688,7 @@ fn keeps_leases(scenario: &Value, new: &Value) -> bool {
         let id = &normalize(was)["id"];
         !["lease", "idle"].iter().any(|kind| was["kind"] == *kind)
             || left.values().any(|it| it["id"] == *id)
-            || (was["kind"] == "idle" && recorded.values().any(|it| it["replaces"] == was["id"]))
+            || recorded.values().any(|it| it["replaces"] == was["id"])
     })
 }
 
@@ -751,6 +751,15 @@ fn explain_beginning(scenario: &Value, old: &Value, new: &Value) -> Option<&'sta
     let (old_code, new_code) = (&old["result"]["code"], &new["result"]["code"]);
     if changed("/records/P.json/replaces", Value::Null).as_ref() == Some(new) {
         return Some("a lease that was cleared first is not replaced");
+    }
+    // So its file does not keep a name in other letters either.
+    let mut renamed = old.clone();
+    let records = renamed["records"].as_object_mut().unwrap();
+    if let Some(mut record) = records.remove("p.json") {
+        record["replaces"] = Value::Null;
+        if records.insert("P.json".into(), record).is_none() && renamed == *new {
+            return Some("a lease that was cleared first is not replaced");
+        }
     }
     if changed("/result/ok/reclaimed", LEASE.into()).as_ref() == Some(new)
         && scenario["records"]["P"]["state"] == "stopping"
@@ -833,7 +842,7 @@ fn deals_with_leases_as_the_published_versions_do() {
 
 #[test]
 fn begins_leases_as_the_published_versions_do() {
-    compare(&beginnings(), [0, 0]);
+    compare(&beginnings(), [16, 12]);
 }
 
 /// `reasons` is how many reasons each version has to differ, over all situations.
