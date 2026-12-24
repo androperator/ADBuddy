@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::adb::{self, Adb, Session};
 use crate::devices::{self, Device, IDENTITY_LIMIT, Kind};
-use crate::process::{Cancel, Ending, Next, Running};
+use crate::process::{Cancel, Next, Running};
 use crate::{Code, Error};
 
 /// adb sends the first list at once, unless it has to start its server.
@@ -21,6 +21,8 @@ const LAST_ASK_AGAIN: Duration = Duration::from_secs(30);
 /// Output closes when adb exits, which is noticed at once. This is only for something else
 /// that keeps it open.
 const EXIT_CHECK: Duration = Duration::from_secs(5);
+/// How long adb has to exit once it closed its output, so that it can say why.
+const EXIT_LIMIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 pub enum Update<'a> {
@@ -75,6 +77,9 @@ fn follow<E>(
     let broken = |message: String| {
         Some(Error::new(Code::AdbFailed, message).with("adb", adb.path.to_string_lossy()))
     };
+    if cancel.is_requested() {
+        return Ok(None);
+    }
     let mut command = Command::new(&adb.path);
     command
         .args(["track-devices", "-l"])
@@ -88,16 +93,24 @@ fn follow<E>(
     let mut devices: Option<Vec<Device>> = None;
     // The numbers of connections start again with each server, so this does too.
     let mut identities = Identities::default();
+    let mut exit_limit = None;
     loop {
-        let deadline = match &devices {
+        let deadline = exit_limit.or(match &devices {
             None => Some(first_list),
             Some(_) => identities.ask_again_at(),
-        };
+        });
         match running.next(deadline, cancel, EXIT_CHECK) {
             Ok(Next::Output(bytes)) => received.extend(bytes),
             Ok(Next::Canceled) => return Ok(None),
+            Ok(Next::OutputClosed) => {
+                exit_limit = Some(Instant::now() + EXIT_LIMIT);
+                continue;
+            }
+            Ok(Next::TimedOut) if exit_limit.is_some() => {
+                return Ok(broken("adb closed its output but did not exit.".into()));
+            }
             Ok(Next::TimedOut) if devices.is_none() => {
-                return Ok(Some(adb::failure_with(Ending::TimedOut, &[])));
+                return Ok(broken("adb sent no list of devices in time.".into()));
             }
             Ok(Next::TimedOut) => {}
             Ok(Next::Ended) => {
@@ -109,7 +122,12 @@ fn follow<E>(
         // Only the newest list still matters.
         loop {
             match take_list(&mut received) {
-                Ok(Some(list)) => devices = Some(devices::parse_lines(list.lines())),
+                Ok(Some(list)) => {
+                    devices = Some(devices::parse_lines(list.lines()));
+                    // What adb said before, such as that it started its server, will not be
+                    // why it ends.
+                    running.stderr.clear();
+                }
                 Ok(None) => break,
                 Err(()) => return Ok(broken("adb did not return a list of devices.".into())),
             }

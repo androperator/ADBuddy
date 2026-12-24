@@ -132,10 +132,12 @@ other program.
 {"protocolVersion":1,"ok":true,"data":{"ended":"inputClosed"}}
 ```
 
-- `devices` is always the whole list, as above. The first one comes at once.
+- `devices` is always the whole list, as above. The first one comes
+  at once if the `adb` server runs and every emulator answers.
 - `unavailable` means that there is no list for now, such as when the `adb` server ends.
   It tries again every second, which starts the server. The next `devices` ends this.
-- The last line is the only one with `ok`. There is none if nobody reads the output.
+- The last line is the only one with `ok`. It gives up
+  without one, with exit code 1, if nobody reads its output for 10 seconds.
 - It ends when its input closes, so it cannot outlive a program that gave it a pipe. With
   `</dev/null` it ends at once. In a terminal, use Ctrl-C.
 - An emulator that does not answer is listed after 2 seconds with an `identityError`, and

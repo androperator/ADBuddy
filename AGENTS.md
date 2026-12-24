@@ -30,7 +30,7 @@ which part owns what. Do not describe planned parts as available.
 ## Language and platform
 
 - Write portable device behavior in Rust. It must build on macOS and Linux.
-- Start every program through `adbuddy_core::process::run` or a lease launch, never
+- Start every program through `adbuddy_core::process` or a lease launch, never
   `Command` alone. Both take turns, so that one program cannot inherit another's pipes.
 - Use Swift for the Mac app and for work that needs Apple's media frameworks.
 - New device behavior belongs in the command-line tool once the part it depends on

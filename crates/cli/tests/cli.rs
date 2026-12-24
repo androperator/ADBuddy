@@ -1344,6 +1344,22 @@ impl Watch {
         Reply { exit, json: last }
     }
 
+    /// Ends with an error by itself, while its input is still open.
+    #[track_caller]
+    fn gives_up(mut self, mut meanwhile: impl FnMut()) {
+        let give_up = Instant::now() + LONG;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < give_up, "still runs");
+            meanwhile();
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(status.code(), Some(1));
+        assert!(is_gone(&self.fixture.wait_for("pid")), "adb is left");
+    }
+
     #[track_caller]
     fn close(mut self) {
         drop(self.child.stdin.take());
@@ -1443,8 +1459,20 @@ fn watch_goes_on_with_a_new_server() {
     drop(adb);
     assert_eq!(watch.unavailable()["code"], "ADB_FAILED");
     // It fails again in the same way, which is no news.
+    let runs = || {
+        watch
+            .fixture
+            .lines("calls")
+            .iter()
+            .filter(|it| it.starts_with("track"))
+            .count()
+    };
     drop(watch.server());
-    std::thread::sleep(Duration::from_millis(100));
+    let give_up = Instant::now() + LONG;
+    while runs() < 3 {
+        assert!(Instant::now() < give_up, "did not try again");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     // The new server counts connections from 1 again.
     watch.fixture.write("avd", "Foldable\n");
     let mut adb = watch.server();
@@ -1510,7 +1538,12 @@ fn watch_says_what_adb_said() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(Duration::from_millis(2500));
+    let give_up = Instant::now() + LONG;
+    // Until it has tried again and told whatever it had to tell about the first time.
+    while fixture.lines("calls").len() < 3 {
+        assert!(Instant::now() < give_up, "did not try again");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     drop(child.stdin.take());
     let output = child.wait_with_output().unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
@@ -1521,7 +1554,6 @@ fn watch_says_what_adb_said() {
     assert_eq!(lines.len(), 2, "{text}");
     assert_eq!(lines[0]["error"]["details"]["adbOutput"], "usage: adb");
     assert_eq!(lines[1]["data"]["ended"], "inputClosed");
-    assert!(fixture.lines("calls").len() > 1, "did not try again");
 }
 
 #[test]
@@ -1557,16 +1589,18 @@ fn watch_ends_when_nobody_can_read_it() {
     let mut watch = Watch::unread("");
     let mut adb = watch.server();
     drop(watch.child.stdout.take());
-    adb.write_all(&list(&[PHONE])).unwrap();
-    // Waiting would close the input otherwise.
-    let _input = watch.child.stdin.take();
-    assert_eq!(watch.child.wait().unwrap().code(), Some(1));
-    assert!(is_gone(&watch.fixture.wait_for("pid")));
+    // A program that another test just started may keep the output open a little longer, so one
+    // change is not enough.
+    let lists = [list(&[PHONE]), list(&[])];
+    let mut changes = lists.iter().cycle();
+    watch.gives_up(|| {
+        let _ = adb.write_all(changes.next().unwrap());
+    });
 }
 
 #[test]
 fn watch_ends_when_nobody_reads_it() {
-    let mut watch = Watch::unread("");
+    let watch = Watch::unread("");
     let mut adb = watch.server();
     // Far more than a pipe holds.
     let phones: Vec<_> = (0..900)
@@ -1574,10 +1608,7 @@ fn watch_ends_when_nobody_reads_it() {
         .collect();
     let phones: Vec<_> = phones.iter().map(String::as_str).collect();
     adb.write_all(&list(&phones)).unwrap();
-    // Waiting would close the input otherwise.
-    let _input = watch.child.stdin.take();
-    assert_eq!(watch.child.wait().unwrap().code(), Some(1));
-    assert!(is_gone(&watch.fixture.wait_for("pid")));
+    watch.gives_up(|| {});
 }
 
 #[test]
@@ -1591,4 +1622,83 @@ fn watch_without_input_ends_at_once() {
 fn watch_refuses_a_wrong_adb() {
     let reply = Fixture::new("").run(&["devices", "--watch", "--adb", "/no/adb"]);
     reply.error("ADB_INVALID");
+}
+
+#[test]
+fn watch_follows_what_a_serial_stands_for() {
+    // DroidSim shows only once it is online that it is no emulator. This adb is too old to
+    // number connections.
+    let scenario = "case \"$*\" in
+*\"emu avd\"*) echo OK;;
+*getprop*) echo Fold;;
+esac";
+    let watch = Watch::new(scenario);
+    let mut adb = watch.server();
+    adb.write_all(&list(&["emulator-5554 offline"])).unwrap();
+    assert_eq!(watch.names(), [named("emulator-5554", "emulator-5554")]);
+    adb.write_all(&list(&["emulator-5554 device model:x device:droidsim"]))
+        .unwrap();
+    let line = watch.next();
+    let device = &line["data"]["devices"][0];
+    assert_eq!(
+        (&device["kind"], &device["name"]),
+        (&json!("droidsim"), &json!("Fold"))
+    );
+    assert_eq!(device["identityError"], Value::Null);
+    watch.close();
+}
+
+#[test]
+fn watch_gives_up_on_an_adb_that_says_nothing() {
+    let watch = Watch::new("");
+    let adb = watch.server();
+    let error = watch.unavailable();
+    assert_eq!(error["message"], "adb sent no list of devices in time.");
+    drop(adb);
+    // It waits before the next try. A signal ends that too.
+    signal(&watch.child, libc::SIGTERM);
+    watch.end().error("CANCELED");
+}
+
+#[test]
+fn watch_gives_up_on_an_adb_that_closes_its_output() {
+    let fixture = Fixture::new(
+        "echo 'daemon started' >&2; printf '0000'; echo $$ >\"$folder/pid\"
+exec >/dev/null 2>&1; exec sleep 60",
+    );
+    let mut child = fixture
+        .command(&["devices", "--watch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut next = || -> Value { serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap() };
+    assert_eq!(next()["data"]["devices"], json!([]));
+    let error = next()["error"].clone();
+    assert_eq!(error["message"], "adb closed its output but did not exit.");
+    drop(child.stdin.take());
+    assert_eq!(next()["data"]["ended"], "inputClosed");
+    assert!(child.wait().unwrap().success());
+    assert!(is_gone(&fixture.wait_for("pid")));
+}
+
+#[test]
+fn watch_gives_the_reason_of_the_end_only() {
+    let fixture =
+        Fixture::new("echo 'daemon started' >&2; sleep 0.3; printf '0000'; sleep 0.3; exit 1");
+    let mut child = fixture
+        .command(&["devices", "--watch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut next = || -> Value { serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap() };
+    assert_eq!(next()["event"], "devices");
+    let error = next()["error"].clone();
+    assert_eq!(error["message"], "adb exited with status 1.");
+    assert_eq!(error["details"], json!({ "exitCode": 1 }));
+    drop(child.stdin.take());
+    child.wait().unwrap();
 }

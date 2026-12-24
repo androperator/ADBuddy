@@ -127,6 +127,7 @@ pub fn run_with_input(command: &mut Command, input: Stdio, limits: Limits) -> io
                     break Some(Ending::TooMuchOutput);
                 }
             }
+            Next::OutputClosed => {}
             Next::Ended => break None,
             Next::TimedOut => break Some(Ending::TimedOut),
             Next::Canceled => break Some(Ending::Canceled),
@@ -153,6 +154,8 @@ pub(crate) struct Running {
 
 pub(crate) enum Next {
     Output(Vec<u8>),
+    /// There will be no more output, though it may still run. Said once.
+    OutputClosed,
     /// It exited, and its output has all been handed over.
     Ended,
     TimedOut,
@@ -257,7 +260,10 @@ impl Running {
             {
                 match read_some(pipe)? {
                     Chunk::Data(bytes) => return Ok(Next::Output(bytes)),
-                    Chunk::Closed => self.stdout = None,
+                    Chunk::Closed => {
+                        self.stdout = None;
+                        return Ok(Next::OutputClosed);
+                    }
                     Chunk::Nothing => {}
                 }
             }
