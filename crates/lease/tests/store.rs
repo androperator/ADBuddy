@@ -198,10 +198,11 @@ fn a_held_lock_makes_others_wait_until_their_limit() {
     let store = Store::new(&path);
     let mut holder = Running::start(driver().arg("hold").arg(&path));
     holder.expect("locked");
-    let Err(Error::LockTimeout { holders, .. }) = store.lock(Duration::from_millis(50), None)
-    else {
-        panic!("it was not refused");
-    };
+    // Who has it is left out if lsof takes too long, as it can on a busy computer.
+    let holders = (0..5).find_map(|_| match store.lock(Duration::from_millis(50), None) {
+        Err(Error::LockTimeout { holders, .. }) => holders,
+        other => panic!("it was not refused: {:?}", other.map(drop)),
+    });
     let pid = holder.child.id().to_string();
     assert!(holders.unwrap().contains(&pid));
 

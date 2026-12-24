@@ -20,6 +20,9 @@ pub struct Cli {
 pub enum Command {
     /// List connected phones and emulators
     Devices {
+        /// Keep running, and print the whole list again after each change, until stdin closes
+        #[arg(long, conflicts_with = "timeout")]
+        watch: bool,
         #[command(flatten)]
         adb: AdbOptions,
     },

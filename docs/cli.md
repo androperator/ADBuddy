@@ -51,7 +51,8 @@ with `curl`: macOS blocks a copy that a browser downloaded.
 
 ## Results
 
-Every command prints one JSON object on one line.
+Every command prints one JSON object on one line. Only [`devices --watch`](#devices---watch)
+prints lines before that.
 
 ```json
 {"protocolVersion":1,"ok":true,"data":{}}
@@ -119,6 +120,29 @@ restart the shared `adb` server and interrupt other tools.
 
 No connected devices is a success with an empty list. An emulator that was added with
 `adb connect` is reported as `physical`, because `adb` does not say what it is.
+
+### `devices --watch`
+
+Keeps running and prints one line for each change. While nothing changes, it starts no
+other program.
+
+```json
+{"protocolVersion":1,"event":"devices","data":{"adb":{},"devices":[]}}
+{"protocolVersion":1,"event":"unavailable","error":{"code":"ADB_FAILED","message":"adb exited with status 1."}}
+{"protocolVersion":1,"ok":true,"data":{"ended":"inputClosed"}}
+```
+
+- `devices` is always the whole list, as above. The first one comes
+  at once if the `adb` server runs and every emulator answers.
+- `unavailable` means that there is no list for now, such as when the `adb` server ends.
+  It tries again every second, which starts the server. The next `devices` ends this.
+- The last line is the only one with `ok`. It gives up
+  without one, with exit code 1, if nobody reads its output for 10 seconds.
+- It ends when its input closes, so it cannot outlive a program that gave it a pipe. With
+  `</dev/null` it ends at once. In a terminal, use Ctrl-C.
+- An emulator that does not answer is listed after 2 seconds with an `identityError`, and
+  asked again later.
+- `--timeout` does not apply.
 
 ## `avds`
 

@@ -1,11 +1,13 @@
 //! Runs the real program against a stand-in for adb.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -224,6 +226,7 @@ fn reports_wrong_usage_as_json() {
         &["nope"],
         &["devices", "--nope"],
         &["devices", "--timeout", "5"],
+        &["devices", "--watch", "--timeout", "5s"],
         &["screenshot"],
         &["screenshot", "--output", "a", "--display", "x; reboot"],
         &["emulator"],
@@ -1235,4 +1238,484 @@ fn documents_every_command_and_error_code() {
     documented.sort();
     defined.sort();
     assert_eq!(documented, defined);
+}
+
+// Watching devices
+
+/// `adbuddy devices --watch` with an adb that says what the test writes.
+struct Watch {
+    fixture: Fixture,
+    child: Child,
+    lines: Receiver<String>,
+}
+
+const LONG: Duration = Duration::from_secs(20);
+
+impl Watch {
+    /// `scenario` answers what emulators are asked.
+    fn new(scenario: &str) -> Self {
+        let mut watch = Self::unread(scenario);
+        let (sender, lines) = channel();
+        let output = BufReader::new(watch.child.stdout.take().unwrap());
+        std::thread::spawn(move || {
+            for line in output.lines() {
+                if sender.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        watch.lines = lines;
+        watch
+    }
+
+    fn unread(scenario: &str) -> Self {
+        let fixture = Fixture::new(&format!(
+            "if [ \"$1\" = track-devices ]; then echo $$ >\"$folder/pid\"; \
+             exec cat \"$folder/feed\"; fi\n{scenario}"
+        ));
+        let feed = std::ffi::CString::new(fixture.path("feed").to_str().unwrap()).unwrap();
+        // SAFETY: the path is a terminated string.
+        assert_eq!(unsafe { libc::mkfifo(feed.as_ptr(), 0o600) }, 0);
+        let child = fixture
+            .command(&["devices", "--watch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Self {
+            fixture,
+            child,
+            lines: channel().1,
+        }
+    }
+
+    /// Waits until adb runs. It ends when the result is dropped, as if its server had.
+    fn server(&self) -> File {
+        let feed = self.fixture.path("feed");
+        OpenOptions::new().write(true).open(feed).unwrap()
+    }
+
+    #[track_caller]
+    fn next(&self) -> Value {
+        one_object(format!("{}\n", self.lines.recv_timeout(LONG).unwrap()).as_bytes())
+    }
+
+    /// The serials and names in the next list.
+    #[track_caller]
+    fn names(&self) -> Vec<(String, String)> {
+        let line = self.next();
+        assert_eq!(line["event"], "devices", "{line}");
+        assert_eq!(line.get("ok"), None);
+        let devices = line["data"]["devices"].as_array().unwrap().iter();
+        let text = |it: &Value| it.as_str().unwrap().to_owned();
+        devices
+            .map(|it| (text(&it["serial"]), text(&it["name"])))
+            .collect()
+    }
+
+    #[track_caller]
+    fn unavailable(&self) -> Value {
+        let line = self.next();
+        assert_eq!(line["event"], "unavailable", "{line}");
+        line["error"].clone()
+    }
+
+    #[track_caller]
+    fn says_nothing(&self) {
+        let line = self.lines.recv_timeout(Duration::from_millis(500));
+        assert!(line.is_err(), "{line:?}");
+    }
+
+    fn times_asked(&self) -> usize {
+        let calls = self.fixture.lines("calls");
+        calls
+            .iter()
+            .filter(|call| call.contains("emu avd name"))
+            .count()
+    }
+
+    /// The last line, once everything has ended.
+    #[track_caller]
+    fn end(mut self) -> Reply {
+        // On a slow computer, a change may still have been told before. An end is no failure.
+        let last = loop {
+            let line = self.next();
+            if line.get("ok").is_some() {
+                break line;
+            }
+            assert_eq!(line["event"], "devices", "{line}");
+            // Nor is it an emulator that does not answer.
+            assert!(!line.to_string().contains("Canceled"), "{line}");
+        };
+        assert!(self.lines.recv_timeout(LONG).is_err(), "more followed");
+        let exit = self.child.wait().unwrap().code();
+        assert!(is_gone(&self.fixture.wait_for("pid")), "adb is left");
+        Reply { exit, json: last }
+    }
+
+    /// Ends with an error by itself, while its input is still open.
+    #[track_caller]
+    fn gives_up(mut self, mut meanwhile: impl FnMut()) {
+        let give_up = Instant::now() + LONG;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < give_up, "still runs");
+            meanwhile();
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(status.code(), Some(1));
+        assert!(is_gone(&self.fixture.wait_for("pid")), "adb is left");
+    }
+
+    #[track_caller]
+    fn close(mut self) {
+        drop(self.child.stdin.take());
+        assert_eq!(self.end().data(), &json!({ "ended": "inputClosed" }));
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        // Let it end its adb.
+        drop(self.child.stdin.take());
+        let give_up = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < give_up && matches!(self.child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn list(devices: &[&str]) -> Vec<u8> {
+    let lines: String = devices.iter().map(|line| format!("{line}\n")).collect();
+    format!("{:04x}{lines}", lines.len()).into_bytes()
+}
+
+fn named(serial: &str, name: &str) -> (String, String) {
+    (serial.into(), name.into())
+}
+
+/// An emulator on connection `id`.
+fn emulator(state: &str, id: u32) -> String {
+    format!("emulator-5554 {state} product:s model:sdk device:emu64a transport_id:{id}")
+}
+
+/// Runs the AVD whose name is in the file `avd`, and hangs while there is no such file.
+const RUNS_AVD: &str = "if [ ! -e \"$folder/avd\" ]; then exec sleep 60; fi
+case \"$*\" in
+*name) cat \"$folder/avd\"; echo OK;;
+*path) printf '/avds/x.avd\nOK\n';;
+esac";
+
+#[test]
+fn watch_reports_each_change_once() {
+    let watch = Watch::new(RUNS_AVD);
+    watch.fixture.write("avd", "Tablet\n");
+    let mut adb = watch.server();
+    adb.write_all(&list(&[])).unwrap();
+    assert_eq!(watch.names(), []);
+    adb.write_all(&list(&[PHONE])).unwrap();
+    assert_eq!(watch.names(), [named("PHONE1", "Pixel 9")]);
+    adb.write_all(&list(&[PHONE])).unwrap();
+    watch.says_nothing();
+    let tablet = named("emulator-5554", "Tablet");
+    for state in ["device", "offline", "device"] {
+        let list = list(&[PHONE, &emulator(state, 8)]);
+        adb.write_all(&list).unwrap();
+        assert_eq!(watch.names()[1], tablet, "{state}");
+    }
+    assert_eq!(watch.times_asked(), 1);
+    adb.write_all(&list(&[])).unwrap();
+    assert_eq!(watch.names(), []);
+    watch.close();
+}
+
+#[test]
+fn watch_has_the_same_devices_as_the_list() {
+    let watch = Watch::new(RUNS_AVD);
+    watch.fixture.write("avd", "Tablet\n");
+    let devices = [PHONE, &emulator("device", 8)];
+    watch.server().write_all(&list(&devices)).unwrap();
+    let watched = watch.next()["data"].clone();
+    let scenario = format!("folder='{}'\n{RUNS_AVD}", watch.fixture.root.display());
+    let listed = Fixture::listing(&devices, &scenario).run(&["devices"]);
+    assert_eq!(watched["devices"], listed.data()["devices"]);
+    assert_eq!(watched["adb"]["source"], listed.data()["adb"]["source"]);
+}
+
+#[test]
+fn watch_puts_lists_together() {
+    let watch = Watch::new("");
+    let mut adb = watch.server();
+    for byte in list(&[PHONE]) {
+        adb.write_all(&[byte]).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(watch.names(), [named("PHONE1", "Pixel 9")]);
+    // The older of two that arrive together does not matter.
+    let other = "PHONE2 device model:Other transport_id:9";
+    let both = [list(&[]), list(&[other])].concat();
+    adb.write_all(&both).unwrap();
+    assert_eq!(watch.names(), [named("PHONE2", "Other")]);
+    watch.close();
+}
+
+#[test]
+fn watch_goes_on_with_a_new_server() {
+    let watch = Watch::new(RUNS_AVD);
+    watch.fixture.write("avd", "Tablet\n");
+    let running = list(&[&emulator("device", 1)]);
+    let mut adb = watch.server();
+    adb.write_all(&running).unwrap();
+    assert_eq!(watch.names(), [named("emulator-5554", "Tablet")]);
+    drop(adb);
+    assert_eq!(watch.unavailable()["code"], "ADB_FAILED");
+    // It fails again in the same way, which is no news.
+    let runs = || {
+        watch
+            .fixture
+            .lines("calls")
+            .iter()
+            .filter(|it| it.starts_with("track"))
+            .count()
+    };
+    drop(watch.server());
+    let give_up = Instant::now() + LONG;
+    while runs() < 3 {
+        assert!(Instant::now() < give_up, "did not try again");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The new server counts connections from 1 again.
+    watch.fixture.write("avd", "Foldable\n");
+    let mut adb = watch.server();
+    adb.write_all(&running).unwrap();
+    assert_eq!(watch.names(), [named("emulator-5554", "Foldable")]);
+    drop(adb);
+    watch.unavailable();
+    // The same list is news after a failure.
+    let mut adb = watch.server();
+    adb.write_all(&running).unwrap();
+    assert_eq!(watch.names(), [named("emulator-5554", "Foldable")]);
+    watch.close();
+}
+
+#[test]
+fn watch_asks_a_new_connection_what_it_runs() {
+    let watch = Watch::new(RUNS_AVD);
+    watch.fixture.write("avd", "Tablet\n");
+    let mut adb = watch.server();
+    adb.write_all(&list(&[&emulator("device", 1)])).unwrap();
+    assert_eq!(watch.names(), [named("emulator-5554", "Tablet")]);
+    watch.fixture.write("avd", "Foldable\n");
+    adb.write_all(&list(&[&emulator("device", 2)])).unwrap();
+    assert_eq!(watch.names(), [named("emulator-5554", "Foldable")]);
+    watch.close();
+}
+
+#[test]
+fn watch_asks_an_emulator_that_hangs_again() {
+    let watch = Watch::new(RUNS_AVD);
+    let mut adb = watch.server();
+    let start = Instant::now();
+    adb.write_all(&list(&[PHONE, &emulator("device", 1)]))
+        .unwrap();
+    let line = watch.next();
+    assert!(start.elapsed() < Duration::from_secs(8), "held the list up");
+    let devices = &line["data"]["devices"];
+    assert_eq!(devices[0]["name"], "Pixel 9");
+    assert_eq!(devices[1]["name"], "emulator-5554");
+    assert_ne!(devices[1]["identityError"], Value::Null);
+    watch.fixture.write("avd", "Tablet\n");
+    let line = watch.next();
+    assert_eq!(line["data"]["devices"][1]["name"], "Tablet");
+    assert_eq!(line["data"]["devices"][1]["identityError"], Value::Null);
+    watch.close();
+}
+
+#[test]
+fn watch_refuses_what_is_no_list() {
+    let watch = Watch::new("");
+    watch.server().write_all(b"error: unknown command").unwrap();
+    assert_eq!(watch.unavailable()["code"], "ADB_FAILED");
+    watch.server().write_all(&list(&[PHONE])).unwrap();
+    assert_eq!(watch.names(), [named("PHONE1", "Pixel 9")]);
+}
+
+#[test]
+fn watch_says_what_adb_said() {
+    let fixture = Fixture::new("echo 'usage: adb' >&2; exit 1");
+    let mut child = fixture
+        .command(&["devices", "--watch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let give_up = Instant::now() + LONG;
+    // Until it has tried again and told whatever it had to tell about the first time.
+    while fixture.lines("calls").len() < 3 {
+        assert!(Instant::now() < give_up, "did not try again");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|it| serde_json::from_str(it).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert_eq!(lines[0]["error"]["details"]["adbOutput"], "usage: adb");
+    assert_eq!(lines[1]["data"]["ended"], "inputClosed");
+}
+
+#[test]
+fn watch_ends_on_a_signal_at_any_time() {
+    for (what, devices) in [
+        ("before the first list", None),
+        ("while an emulator is asked", Some(emulator("device", 1))),
+        ("while nothing changes", Some(PHONE.to_owned())),
+    ] {
+        let watch = Watch::new("echo $$ >\"$folder/asked\"; exec sleep 60");
+        let mut adb = watch.server();
+        watch.fixture.wait_for("pid");
+        if let Some(device) = &devices {
+            adb.write_all(&list(&[device])).unwrap();
+            if device == PHONE {
+                watch.names();
+            } else {
+                watch.fixture.wait_for("asked");
+            }
+        }
+        signal(&watch.child, libc::SIGTERM);
+        let start = Instant::now();
+        let asked = watch.fixture.path("asked");
+        let asked = asked.exists().then(|| watch.fixture.wait_for("asked"));
+        watch.end().error("CANCELED");
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        assert!(asked.is_none_or(|pid| is_gone(&pid)), "{what}");
+    }
+}
+
+#[test]
+fn watch_ends_when_nobody_can_read_it() {
+    let mut watch = Watch::unread("");
+    let mut adb = watch.server();
+    drop(watch.child.stdout.take());
+    // A program that another test just started may keep the output open a little longer, so one
+    // change is not enough.
+    let lists = [list(&[PHONE]), list(&[])];
+    let mut changes = lists.iter().cycle();
+    watch.gives_up(|| {
+        let _ = adb.write_all(changes.next().unwrap());
+    });
+}
+
+#[test]
+fn watch_ends_when_nobody_reads_it() {
+    let watch = Watch::unread("");
+    let mut adb = watch.server();
+    // Far more than a pipe holds.
+    let phones: Vec<_> = (0..900)
+        .map(|id| format!("PHONE{id} device transport_id:{id}"))
+        .collect();
+    let phones: Vec<_> = phones.iter().map(String::as_str).collect();
+    adb.write_all(&list(&phones)).unwrap();
+    watch.gives_up(|| {});
+}
+
+#[test]
+fn watch_without_input_ends_at_once() {
+    let fixture = Fixture::new("exec sleep 60");
+    let reply = fixture.run(&["devices", "--watch"]);
+    assert_eq!(reply.data(), &json!({ "ended": "inputClosed" }));
+}
+
+#[test]
+fn watch_refuses_a_wrong_adb() {
+    let reply = Fixture::new("").run(&["devices", "--watch", "--adb", "/no/adb"]);
+    reply.error("ADB_INVALID");
+}
+
+#[test]
+fn watch_follows_what_a_serial_stands_for() {
+    // DroidSim shows only once it is online that it is no emulator. This adb is too old to
+    // number connections.
+    let scenario = "case \"$*\" in
+*\"emu avd\"*) echo OK;;
+*getprop*) echo Fold;;
+esac";
+    let watch = Watch::new(scenario);
+    let mut adb = watch.server();
+    adb.write_all(&list(&["emulator-5554 offline"])).unwrap();
+    assert_eq!(watch.names(), [named("emulator-5554", "emulator-5554")]);
+    adb.write_all(&list(&["emulator-5554 device model:x device:droidsim"]))
+        .unwrap();
+    let line = watch.next();
+    let device = &line["data"]["devices"][0];
+    assert_eq!(
+        (&device["kind"], &device["name"]),
+        (&json!("droidsim"), &json!("Fold"))
+    );
+    assert_eq!(device["identityError"], Value::Null);
+    watch.close();
+}
+
+#[test]
+fn watch_gives_up_on_an_adb_that_says_nothing() {
+    let watch = Watch::new("");
+    let adb = watch.server();
+    let error = watch.unavailable();
+    assert_eq!(error["message"], "adb sent no list of devices in time.");
+    drop(adb);
+    // It waits before the next try. A signal ends that too.
+    signal(&watch.child, libc::SIGTERM);
+    watch.end().error("CANCELED");
+}
+
+#[test]
+fn watch_gives_up_on_an_adb_that_closes_its_output() {
+    let fixture = Fixture::new(
+        "echo 'daemon started' >&2; printf '0000'; echo $$ >\"$folder/pid\"
+exec >/dev/null 2>&1; exec sleep 60",
+    );
+    let mut child = fixture
+        .command(&["devices", "--watch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut next = || -> Value { serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap() };
+    assert_eq!(next()["data"]["devices"], json!([]));
+    let error = next()["error"].clone();
+    assert_eq!(error["message"], "adb closed its output but did not exit.");
+    drop(child.stdin.take());
+    // It may have tried again meanwhile.
+    let last = std::iter::repeat_with(next).find(|line| line.get("ok").is_some());
+    assert_eq!(last.unwrap()["data"]["ended"], "inputClosed");
+    assert!(child.wait().unwrap().success());
+    assert!(is_gone(&fixture.wait_for("pid")));
+}
+
+#[test]
+fn watch_gives_the_reason_of_the_end_only() {
+    let fixture =
+        Fixture::new("echo 'daemon started' >&2; sleep 0.3; printf '0000'; sleep 0.3; exit 1");
+    let mut child = fixture
+        .command(&["devices", "--watch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut next = || -> Value { serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap() };
+    assert_eq!(next()["event"], "devices");
+    let error = next()["error"].clone();
+    assert_eq!(error["message"], "adb exited with status 1.");
+    assert_eq!(error["details"], json!({ "exitCode": 1 }));
+    drop(child.stdin.take());
+    child.wait().unwrap();
 }

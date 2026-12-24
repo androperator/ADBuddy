@@ -151,14 +151,19 @@ impl Adb {
         if output.succeeded() {
             return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
         }
-        let error = failure(output.ending, Code::AdbFailed);
-        let said = String::from_utf8_lossy(&output.stderr);
-        let said = said.trim();
-        Err(if output.ending == Ending::TimedOut || said.is_empty() {
-            error
-        } else {
-            error.with("adbOutput", said)
-        })
+        Err(failure_with(output.ending, &output.stderr))
+    }
+}
+
+/// As [`failure`], with what adb said about it.
+pub(crate) fn failure_with(ending: Ending, stderr: &[u8]) -> Error {
+    let error = failure(ending, Code::AdbFailed);
+    let said = String::from_utf8_lossy(stderr);
+    let said = said.trim();
+    if ending == Ending::TimedOut || said.is_empty() {
+        error
+    } else {
+        error.with("adbOutput", said)
     }
 }
 

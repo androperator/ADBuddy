@@ -6,6 +6,7 @@ mod hints;
 mod lease;
 mod reply;
 mod signals;
+mod watch;
 
 use std::os::fd::AsFd;
 use std::process::ExitCode;
@@ -45,7 +46,8 @@ fn main() -> ExitCode {
         }
     };
     match cli.command {
-        Command::Devices { adb } => answer(list_devices(&adb)),
+        Command::Devices { watch: true, adb } => watch::run(&adb.sdk),
+        Command::Devices { watch: false, adb } => answer(list_devices(&adb)),
         Command::Avds => answer(avds::list(&Host::from_process()).map(|list| json!(list))),
         Command::Screenshot(args) => {
             let stream = Stream::for_results(args.stdout);

@@ -2,9 +2,9 @@
 //! writes output under the same terms.
 
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
-use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -52,6 +52,13 @@ impl Cancel {
     pub fn is_requested(&self) -> bool {
         let mut fds = [poll_fd(self.reader.as_raw_fd())];
         poll(&mut fds, Duration::ZERO).is_ok() && fds[0].revents != 0
+    }
+
+    /// Waits this long, or until it is requested. Returns whether it is.
+    pub fn wait(&self, time: Duration) -> bool {
+        let deadline = Instant::now() + time;
+        let result = wait_until_ready(self.reader.as_fd(), libc::POLLIN, deadline, None);
+        !matches!(result, Err(Stopped::TimedOut))
     }
 }
 
@@ -110,29 +117,169 @@ pub fn run_with_input(command: &mut Command, input: Stdio, limits: Limits) -> io
     if limits.cancel.is_requested() {
         return Ok(output);
     }
-    let starting = spawn_lock();
-    let child = command
-        .process_group(0)
-        .stdin(input)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    drop(starting);
-    let mut group = Group {
-        child,
-        finished: false,
+    let mut running = Running::start(command, input)?;
+    let stopped = loop {
+        match running.next(Some(limits.deadline), limits.cancel, EXIT_CHECK)? {
+            Next::Output(bytes) => {
+                let room = limits.stdout - output.stdout.len();
+                output.stdout.extend(&bytes[..bytes.len().min(room)]);
+                if bytes.len() > room {
+                    break Some(Ending::TooMuchOutput);
+                }
+            }
+            Next::OutputClosed => {}
+            Next::Ended => break None,
+            Next::TimedOut => break Some(Ending::TimedOut),
+            Next::Canceled => break Some(Ending::Canceled),
+        }
     };
-    let stopped = collect(&mut group.child, limits, &mut output)?;
-    let status = group.finish();
-    output.ending = match (stopped, status) {
-        (Some(ending), _) => ending,
-        (None, Some(status)) => match status.signal() {
-            Some(signal) => Ending::Signaled(signal),
-            None => Ending::Exited(status.code().unwrap_or(-1)),
-        },
-        (None, None) => Ending::TimedOut,
-    };
+    let ending = running.finish();
+    output.ending = stopped.unwrap_or(ending);
+    output.stderr = std::mem::take(&mut running.stderr);
+    output.stderr_bytes = running.stderr_bytes;
     Ok(output)
+}
+
+/// A program whose output is handled as it arrives. Dropping it kills its group.
+pub(crate) struct Running {
+    group: Group,
+    stdout: Option<ChildStdout>,
+    stderr_pipe: Option<ChildStderr>,
+    /// The first 64 KiB.
+    pub(crate) stderr: Vec<u8>,
+    stderr_bytes: u64,
+    drain_until: Option<Instant>,
+    is_canceled: bool,
+}
+
+pub(crate) enum Next {
+    Output(Vec<u8>),
+    /// There will be no more output, though it may still run. Said once.
+    OutputClosed,
+    /// It exited, and its output has all been handed over.
+    Ended,
+    TimedOut,
+    Canceled,
+}
+
+impl Running {
+    /// Starts `command` in its own process group.
+    pub(crate) fn start(command: &mut Command, input: Stdio) -> io::Result<Self> {
+        let starting = spawn_lock();
+        let child = command
+            .process_group(0)
+            .stdin(input)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        drop(starting);
+        let mut group = Group {
+            child,
+            finished: false,
+        };
+        let stdout = group.child.stdout.take();
+        let stderr_pipe = group.child.stderr.take();
+        for fd in [
+            stdout.as_ref().map(AsRawFd::as_raw_fd),
+            stderr_pipe.as_ref().map(AsRawFd::as_raw_fd),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            set_nonblocking(fd)?;
+        }
+        Ok(Self {
+            group,
+            stdout,
+            stderr_pipe,
+            stderr: Vec::new(),
+            stderr_bytes: 0,
+            drain_until: None,
+            is_canceled: false,
+        })
+    }
+
+    /// Waits for output, until `deadline`. The program keeps running if that passes, so the
+    /// caller can go on. `exit_check` is how often to look for an exit while output is open.
+    pub(crate) fn next(
+        &mut self,
+        deadline: Option<Instant>,
+        cancel: &Cancel,
+        exit_check: Duration,
+    ) -> io::Result<Next> {
+        loop {
+            if self.is_canceled {
+                return Ok(Next::Canceled);
+            }
+            let now = Instant::now();
+            if self.drain_until.is_none() && has_exited(&self.group.child)? {
+                self.drain_until = Some(now + DRAIN_LIMIT);
+            }
+            let open = self.stdout.is_some() || self.stderr_pipe.is_some();
+            if let Some(until) = self.drain_until
+                && (!open || now >= until)
+            {
+                return Ok(Next::Ended);
+            }
+            if deadline.is_some_and(|deadline| now >= deadline) {
+                return Ok(Next::TimedOut);
+            }
+
+            let check = if !open {
+                // The exit is moments away, so look again sooner.
+                Duration::from_millis(1)
+            } else if self.drain_until.is_some() {
+                EXIT_CHECK
+            } else {
+                exit_check
+            };
+            let wait = deadline.map_or(check, |deadline| check.min(deadline - now));
+            let mut fds = [
+                poll_fd(cancel.reader.as_raw_fd()),
+                poll_fd(self.stdout.as_ref().map_or(-1, AsRawFd::as_raw_fd)),
+                poll_fd(self.stderr_pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd)),
+            ];
+            poll(&mut fds, wait)?;
+            // Output which has already arrived is handed over first.
+            self.is_canceled = fds[0].revents != 0;
+            if fds[2].revents != 0
+                && let Some(pipe) = &mut self.stderr_pipe
+            {
+                match read_some(pipe)? {
+                    Chunk::Data(bytes) => {
+                        self.stderr_bytes += bytes.len() as u64;
+                        let room = STDERR_LIMIT - self.stderr.len();
+                        self.stderr.extend(&bytes[..bytes.len().min(room)]);
+                    }
+                    Chunk::Closed => self.stderr_pipe = None,
+                    Chunk::Nothing => {}
+                }
+            }
+            if fds[1].revents != 0
+                && let Some(pipe) = &mut self.stdout
+            {
+                match read_some(pipe)? {
+                    Chunk::Data(bytes) => return Ok(Next::Output(bytes)),
+                    Chunk::Closed => {
+                        self.stdout = None;
+                        return Ok(Next::OutputClosed);
+                    }
+                    Chunk::Nothing => {}
+                }
+            }
+        }
+    }
+
+    /// Kills what is left of the group, and says how the program itself ended.
+    pub(crate) fn finish(&mut self) -> Ending {
+        match self.group.finish() {
+            Some(status) => match status.signal() {
+                Some(signal) => Ending::Signaled(signal),
+                None => Ending::Exited(status.code().unwrap_or(-1)),
+            },
+            None => Ending::TimedOut,
+        }
+    }
 }
 
 /// Why reading or writing stopped early.
@@ -240,83 +387,6 @@ impl Drop for Group {
     fn drop(&mut self) {
         if !self.finished {
             self.finish();
-        }
-    }
-}
-
-/// Reads until the program exits. Returns why it has to be stopped, if it does.
-fn collect(child: &mut Child, limits: Limits, output: &mut Output) -> io::Result<Option<Ending>> {
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-    for fd in [
-        stdout.as_ref().map(AsRawFd::as_raw_fd),
-        stderr.as_ref().map(AsRawFd::as_raw_fd),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        set_nonblocking(fd)?;
-    }
-    let mut drain_until: Option<Instant> = None;
-    loop {
-        let now = Instant::now();
-        if drain_until.is_none() && has_exited(child)? {
-            drain_until = Some(now + DRAIN_LIMIT);
-        }
-        let open = stdout.is_some() || stderr.is_some();
-        if let Some(until) = drain_until
-            && (!open || now >= until)
-        {
-            return Ok(None);
-        }
-        if now >= limits.deadline {
-            return Ok(Some(Ending::TimedOut));
-        }
-
-        // With the output closed the exit is moments away, so look again sooner.
-        let check = if open {
-            EXIT_CHECK
-        } else {
-            Duration::from_millis(1)
-        };
-        let wait = check.min(limits.deadline - now);
-        let mut fds = [
-            poll_fd(limits.cancel.reader.as_raw_fd()),
-            poll_fd(stdout.as_ref().map_or(-1, AsRawFd::as_raw_fd)),
-            poll_fd(stderr.as_ref().map_or(-1, AsRawFd::as_raw_fd)),
-        ];
-        poll(&mut fds, wait)?;
-        if fds[1].revents != 0
-            && let Some(pipe) = &mut stdout
-        {
-            match read_some(pipe)? {
-                Chunk::Data(bytes) => {
-                    let room = limits.stdout - output.stdout.len();
-                    output.stdout.extend(&bytes[..bytes.len().min(room)]);
-                    if bytes.len() > room {
-                        return Ok(Some(Ending::TooMuchOutput));
-                    }
-                }
-                Chunk::Closed => stdout = None,
-                Chunk::Nothing => {}
-            }
-        }
-        if fds[2].revents != 0
-            && let Some(pipe) = &mut stderr
-        {
-            match read_some(pipe)? {
-                Chunk::Data(bytes) => {
-                    output.stderr_bytes += bytes.len() as u64;
-                    let room = STDERR_LIMIT - output.stderr.len();
-                    output.stderr.extend(&bytes[..bytes.len().min(room)]);
-                }
-                Chunk::Closed => stderr = None,
-                Chunk::Nothing => {}
-            }
-        }
-        // Checked last, so that output which has already arrived is kept.
-        if fds[0].revents != 0 {
-            return Ok(Some(Ending::Canceled));
         }
     }
 }

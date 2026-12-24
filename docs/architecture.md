@@ -10,7 +10,7 @@ which parts exist.
 | --- | --- | --- |
 | ADBuddy for Mac | [`apps/mac`](../apps/mac) | Available |
 | MCP server, `adbuddy-mcp` | [`apps/mac/Sources/ADBuddyMCP`](../apps/mac/Sources/ADBuddyMCP) | Available, bundled with the app |
-| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development, not released. Lists devices and AVDs, takes screenshots, starts, stops, creates and deletes emulators, and leases devices |
+| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development, not released. Lists and follows devices, lists AVDs, takes screenshots, starts, stops, creates and deletes emulators, and leases devices |
 | Apple media framing (Swift) and the screen recorder | `helpers/` | Planned; both are inside `apps/mac` today |
 
 The Rust code has three parts. `crates/core` does the device work; it never prints or
