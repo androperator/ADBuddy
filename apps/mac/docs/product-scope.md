@@ -37,12 +37,7 @@ current product contract; they are not an outstanding implementation plan.
 
 - Offer **Take Screenshot** for each usable connected device from the menu bar
   and basic main window.
-- Capture binary PNG data with:
-
-  ```text
-  adb -s <serial> exec-out screencap -p
-  ```
-
+- Capture with the bundled `adbuddy screenshot` command, as the MCP server does.
 - Write a valid local PNG to the configured screenshot directory.
 - Default the directory to `~/Screenshots` and use a safe timestamped filename,
   for example `Pixel-9-Pro_2026-08-22_121530_123.png`.

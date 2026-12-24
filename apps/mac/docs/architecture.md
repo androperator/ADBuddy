@@ -78,11 +78,10 @@ SwiftUI scene
             -> bundled adbuddy devices --watch
                 -> adb executable
 
-ADBuddyMCP -> CommandLineTool -> bundled adbuddy devices
+ADBuddyMCP -> CommandLineTool -> bundled adbuddy devices and screenshot
 AndroidSDKLocator -> SDK folder -> CommandLineTool
-AppPreferences -> screenshot destination -> ScreenshotService
-AppPreferences -> screenshot framing options -> ScreenshotService -> Android SDK skins
-AppPreferences -> device-details overlay -> ScreenshotService and ScreenRecordingService -> Android device properties
+AppPreferences -> screenshot destination and options -> CommandLineTool -> bundled adbuddy screenshot -> adbuddy-media
+AppPreferences -> device-details overlay -> ScreenRecordingService -> Android device properties
 AppPreferences -> clipboard preference -> MediaClipboardService
 AppPreferences -> Finder reveal preference -> MediaFinderRevealService
 DeviceStore -> MediaNotificationService -> macOS notification center
@@ -212,11 +211,8 @@ the customized one exited, left nothing behind, and was not simply closed. The s
 records' names or modification times change, checked on the five-second poll, and after
 any refusal. A failed reading keeps the last labels and is tried again after 30 seconds.
 
-Before a screenshot or recording is saved, `DeviceStore` and the MCP service
-ask `AndroidEmulatorService` for the configured AVD name. They use that name
-only as the media filename's user-facing prefix; the original typed device,
-including its serial, remains the ADB target. If the emulator console does not
-return a name, media falls back to the parsed ADB device name.
+Screenshots and recordings are named after the device's name in the list, which is the AVD
+name for an emulator that gave one. The serial remains the ADB target.
 
 `LogcatStore` owns only one Logcat window's retained entries, application,
 minimum-level, crash-and-exception, and text-search filters, pause/follow
@@ -291,7 +287,7 @@ gates every control that relies on Android system services: on units, `monkey` a
 hang while the app runs, and `am start` reopens the app with a phone profile.
 ADB reports a generic phone's screen and language for every profile, so device
 details read the live screen from `ctl NAME display` and omit the language.
-`ScreenshotService` uses DroidSim's `screenshot` command because `screencap` is
+The `adbuddy` command captures with DroidSim's `screenshot` command because `screencap` is
 also missing.
 
 Stopping runs `ctl NAME quit`, then sends SIGTERM to that instance's `adbd`
@@ -304,30 +300,23 @@ unit stays listed until it is stopped.
 
 ## Screenshots
 
-`ScreenshotService` receives a typed device, destination URL, and screenshot
-framing options. It invokes ADB with a fixed executable plus argument array,
-validates stdout as binary PNG data, and returns either a saved file result or
-a structured failure. When framing is enabled for an emulator, it asks the
-Emulator console for the running AVD path, reads its `config.ini`, and matches
-the configured SDK skin against a cached index built from `<sdk>/skins/*/layout`.
-It uses the skin's declared display rectangle and frame layers instead of a
-bundled device-to-resolution map. A missing, custom, incompatible, or
-ambiguous SDK skin falls back to a generic black device frame. When the
-50%-size copy preference is enabled, the service resizes the final primary PNG
-locally after its optional frame and device-details label are applied. It does
-not take a second device screenshot.
+`CommandLineTool.screenshot` runs the bundled `adbuddy screenshot --folder` with the SDK, the
+device's serial, the destination and the user's options. The command captures, draws, names
+and saves; the app and `ADBuddyMCP` only show the result. They decide by the error's `code`,
+and never by its text. [The command's guide](../../../docs/cli.md#screenshot) describes the
+names, frames, labels and failures. DroidSim windows work the same way.
 
-When the device-details overlay preference is enabled, `ScreenshotService` and
-the recording framer use fixed ADB `getprop` arguments to read
-`ro.build.version.release` and `ro.build.version.sdk`. They write the resulting
-`Android 16 / API 36` label into the top-left of saved screenshots and framed
-recordings. A framed result receives its label after the device frame is
-composed, so it appears over the frame rather than inside the device display.
+The command draws with `adbuddy-media`, which sits beside it. Its library, `MediaFraming` in
+[`helpers/mac-media`](../../../helpers/mac-media), is also linked into the app, because the
+recording framer uses the same skins and labels. For a skin it reads the AVD's `config.ini`
+and matches the configured skin against an index built from `<sdk>/skins/*/layout`. It uses the
+skin's declared display rectangle and frame layers instead of a bundled device-to-resolution
+map. A missing, custom, incompatible, or ambiguous skin falls back to a generic black device
+frame. The label, such as `Android 16 / API 36`, goes in the top left, over the frame rather
+than inside the device display.
 
-Screenshot filenames must be sanitized, timestamped, and collision-resistant.
-The service must not silently replace an existing file. A framed capture uses
-the `_framed.png` suffix; when the user also saves the original, the service
-selects a collision-free pair before either file is written.
+When the device-details overlay preference is enabled, the recording framer uses fixed ADB
+`getprop` arguments to read `ro.build.version.release` and `ro.build.version.sdk`.
 
 After a successful screenshot or recording save, `DeviceStore` can copy media
 to the macOS pasteboard through `MediaClipboardService`. Screenshots and

@@ -1,6 +1,7 @@
 @preconcurrency import Foundation
 
 public typealias DeviceListResult = Result<[AndroidDevice], CommandLineToolError>
+public typealias ScreenshotResult = Result<ScreenshotCaptureOutput, CommandLineToolError>
 
 /// Where the app and the MCP server learn which devices are connected.
 public protocol DeviceListing: Sendable {
@@ -8,6 +9,18 @@ public protocol DeviceListing: Sendable {
     /// The complete list now and after every change. A failure means that there is no list for now.
     /// The stream ends when it cannot go on; ask for a new one to try again.
     func deviceUpdates(sdk: AndroidSDK) -> AsyncStream<DeviceListResult>
+}
+
+/// Where the app and the MCP server get screenshots.
+public protocol ScreenshotTaking: Sendable {
+    /// Saves every image that the options ask for, or none, under new names in the folder.
+    func screenshot(
+        ofDevice serial: String,
+        sdk: AndroidSDK,
+        in folder: URL,
+        framing: ScreenshotFramingOptions,
+        output: ScreenshotOutputOptions
+    ) async -> ScreenshotResult
 }
 
 public struct CommandLineToolError: Error, Equatable, Sendable {
@@ -25,10 +38,11 @@ public struct CommandLineToolError: Error, Equatable, Sendable {
     static let otherVersion = Self(message: "ADBuddy was updated. Quit and reopen it.")
     static let unreadable = Self(message: "ADBuddy could not read its device list.")
     static let stopped = Self(message: "ADBuddy's device list stopped unexpectedly.")
+    static let noScreenshot = Self(message: "The screenshot stopped unexpectedly.")
 }
 
 /// The `adbuddy` command inside the app. See `docs/cli.md` in the repository for what it answers.
-public struct CommandLineTool: DeviceListing {
+public struct CommandLineTool: DeviceListing, ScreenshotTaking {
     private let executablePath: String
     private let runner = ProcessRunner()
 
@@ -50,6 +64,26 @@ public struct CommandLineTool: DeviceListing {
         }
         let result = await runner.run(executablePath: executablePath, arguments: Self.arguments(sdk))
         return CommandLineReply(line: result.standardOutput)?.devices ?? .failure(.stopped)
+    }
+
+    public func screenshot(
+        ofDevice serial: String,
+        sdk: AndroidSDK,
+        in folder: URL,
+        framing: ScreenshotFramingOptions,
+        output: ScreenshotOutputOptions
+    ) async -> ScreenshotResult {
+        guard FileManager.default.isExecutableFile(atPath: executablePath) else {
+            return .failure(.missing)
+        }
+        // With `=`, a value that starts with a dash is still a value.
+        var arguments = ["screenshot", "--sdk=\(sdk.rootPath)", "--device=\(serial)", "--folder=\(folder.path)"]
+        if framing.addsFrame { arguments.append("--frame") }
+        if framing.alsoSavesOriginal { arguments.append("--original") }
+        if framing.overlaysDeviceDetails { arguments.append("--label") }
+        if output.alsoSavesFiftyPercentCopy { arguments.append("--half-size") }
+        let result = await runner.run(executablePath: executablePath, arguments: arguments)
+        return CommandLineReply(line: result.standardOutput)?.screenshot ?? .failure(.noScreenshot)
     }
 
     public func deviceUpdates(sdk: AndroidSDK) -> AsyncStream<DeviceListResult> {
@@ -126,32 +160,54 @@ public struct CommandLineTool: DeviceListing {
 
 /// One line from `adbuddy`.
 struct CommandLineReply {
-    /// Nil if the line is not about the device list.
-    let devices: DeviceListResult?
     let isLast: Bool
+    private let line: Data
+    private let event: String?
+    private let failure: CommandLineToolError?
 
     /// Nil if it is not a reply at all.
     init?(line: Data) {
+        self.line = line
         let decoder = JSONDecoder()
         guard let version = try? decoder.decode(Version.self, from: line) else { return nil }
         guard version.protocolVersion == 1 else {
-            devices = .failure(.otherVersion)
+            failure = .otherVersion
+            event = nil
             isLast = true
             return
         }
         guard let head = try? decoder.decode(Head.self, from: line) else { return nil }
         isLast = head.ok != nil
-        if let error = head.error {
+        event = head.event
+        failure = head.error.map { error in
+            // It belongs to the app just as the command does.
+            if error.code == "MEDIA_HELPER_MISSING" {
+                return .init(code: error.code, message: CommandLineToolError.missing.message)
+            }
             let adbOutput = error.details?.adbOutput?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let message = adbOutput.isEmpty ? error.message : "\(error.message)\n\n\(adbOutput)"
-            devices = .failure(.init(code: error.code, message: message))
-        } else if let list = try? decoder.decode(Body.self, from: line) {
-            devices = .success(list.data.devices.map(\.androidDevice))
-        } else if head.event == "devices" {
-            devices = .failure(.unreadable)
-        } else {
-            devices = nil
+            return .init(code: error.code, message: message)
         }
+    }
+
+    /// Nil if the line is not about the device list.
+    var devices: DeviceListResult? {
+        if let failure { return .failure(failure) }
+        if let body = try? JSONDecoder().decode(Body<DeviceList>.self, from: line) {
+            return .success(body.data.devices.map(\.androidDevice))
+        }
+        return event == "devices" ? .failure(.unreadable) : nil
+    }
+
+    /// Nil if the line is not about a screenshot.
+    var screenshot: ScreenshotResult? {
+        if let failure { return .failure(failure) }
+        guard let saved = try? JSONDecoder().decode(Body<SavedScreenshot>.self, from: line).data else { return nil }
+        return .success(ScreenshotCaptureOutput(
+            primaryFileURL: URL(fileURLWithPath: saved.output),
+            originalFileURL: saved.original.map { URL(fileURLWithPath: $0) },
+            fiftyPercentFileURL: saved.halfSize.map { URL(fileURLWithPath: $0) }
+        ))
     }
 
     private struct Version: Decodable { let protocolVersion: Int }
@@ -168,9 +224,14 @@ struct CommandLineReply {
         let error: Failure?
     }
 
-    private struct Body: Decodable {
-        struct List: Decodable { let devices: [ListedDevice] }
-        let data: List
+    private struct Body<Content: Decodable>: Decodable { let data: Content }
+
+    private struct DeviceList: Decodable { let devices: [ListedDevice] }
+
+    private struct SavedScreenshot: Decodable {
+        let output: String
+        let original: String?
+        let halfSize: String?
     }
 }
 

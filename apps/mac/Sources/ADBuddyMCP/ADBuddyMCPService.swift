@@ -9,7 +9,6 @@ enum ADBuddyMCPServiceError: LocalizedError, Sendable {
     case deviceUnavailable(String)
     case notAnEmulator(String)
     case virtualDeviceNotFound(String)
-    case screenshotFailure(ScreenshotCaptureError)
     case recordingAlreadyActive(String)
     case recordingNotFound(String)
     case recordingStartFailed(String)
@@ -31,8 +30,6 @@ enum ADBuddyMCPServiceError: LocalizedError, Sendable {
             "Android device \(serial) is not an emulator."
         case .virtualDeviceNotFound(let name):
             "No installed Android Virtual Device is named \(name)."
-        case .screenshotFailure(let error):
-            error.message
         case .recordingAlreadyActive(let serial):
             "A screen recording is already active for \(serial). Stop it before starting another recording."
         case .recordingNotFound(let recordingID):
@@ -45,6 +42,7 @@ actor ADBuddyMCPService {
     private let sdkLocator: AndroidSDKLocator
     private let processRunner: any ProcessRunning
     private let deviceList: any DeviceListing
+    private let screenshots: any ScreenshotTaking
     private let leases: EmulatorLeaseControl
     private var recordings: [String: ManagedRecording] = [:]
     private var stoppingRecordingIDs = Set<String>()
@@ -53,11 +51,13 @@ actor ADBuddyMCPService {
         sdkLocator: AndroidSDKLocator = AndroidSDKLocator(),
         processRunner: any ProcessRunning = ProcessRunner(),
         deviceList: any DeviceListing = CommandLineTool(),
+        screenshots: any ScreenshotTaking = CommandLineTool(),
         leases: EmulatorLeaseControl
     ) {
         self.sdkLocator = sdkLocator
         self.processRunner = processRunner
         self.deviceList = deviceList
+        self.screenshots = screenshots
         self.leases = leases
     }
 
@@ -169,17 +169,12 @@ actor ADBuddyMCPService {
     }
 
     func takeScreenshot(serial: String) async throws -> Data {
-        let (sdk, devices) = try await resolvedSDKAndDevices()
-        let device = try usableDevice(serial: serial, from: devices)
-        let destination = ADBuddySharedPreferences.mediaDestination()
+        let sdk = try resolvedSDK()
         AppLogger.screenshot.info("MCP screenshot capture requested")
-        let result = await ScreenshotService(
-            adbPath: sdk.adbPath,
-            sdkRootPath: sdk.rootPath,
-            processRunner: processRunner
-        ).capture(
-            device: device,
-            destination: destination,
+        let result = await screenshots.screenshot(
+            ofDevice: serial,
+            sdk: sdk,
+            in: ADBuddySharedPreferences.mediaDestination(),
             framing: ADBuddySharedPreferences.screenshotFramingOptions(),
             output: ADBuddySharedPreferences.screenshotOutputOptions()
         )
@@ -200,7 +195,7 @@ actor ADBuddyMCPService {
             }
             return try encodedPayload(payload)
         case .failure(let error):
-            throw ADBuddyMCPServiceError.screenshotFailure(error)
+            throw ADBuddyMCPServiceError.adbFailure(error.message)
         }
     }
 

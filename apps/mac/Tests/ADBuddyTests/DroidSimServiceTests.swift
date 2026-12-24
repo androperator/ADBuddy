@@ -164,30 +164,6 @@ final class DroidSimServiceTests: XCTestCase {
         XCTAssertNil(details?.screen)
     }
 
-    func testScreenshotUsesDroidSimInsteadOfScreencap() async {
-        let runner = DroidSimProcessRunner(["screenshot": .status(3)])
-        let adb = DroidSimProcessRunner([:])
-
-        let result = await ScreenshotService(
-            adbPath: "/adb",
-            processRunner: adb,
-            droidSim: service(runner: runner)
-        ).capture(device: unit(instance: instance), destination: URL(fileURLWithPath: "/tmp"))
-
-        XCTAssertEqual(result, .failure(.droidSimFailed("No app is running in this DroidSim window.")))
-        let calls = await runner.calls
-        XCTAssertEqual(calls, [[cli, "apksim", "--", "screenshot", "--instance", instance, "-"]])
-        let adbCalls = await adb.calls
-        XCTAssertTrue(adbCalls.isEmpty)
-    }
-
-    func testScreenshotWithoutDroidSimFailsClearly() async {
-        let result = await ScreenshotService(adbPath: "/adb", processRunner: DroidSimProcessRunner([:]))
-            .capture(device: unit(instance: instance), destination: URL(fileURLWithPath: "/tmp"))
-
-        XCTAssertEqual(result, .failure(.droidSimUnavailable))
-    }
-
     // MARK: Store
 
     @MainActor

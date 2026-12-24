@@ -7,8 +7,8 @@ devices from a computer. The project is becoming a command-line tool and library
 `adbuddy`, that other tools build on. ADBuddy for Mac will be a native app on top of it.
 
 People can use the Mac app and its bundled MCP server today. The command-line tool is
-in development. The app includes it for its device list, but it has not been released on its
-own. Read
+in development. The app includes it for its device list and screenshots, but it has not been
+released on its own. Read
 [docs/architecture.md](docs/architecture.md) for the layout, what is planned, and
 which part owns what. Do not describe planned parts as available.
 

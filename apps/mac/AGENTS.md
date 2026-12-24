@@ -60,8 +60,8 @@ Read `docs/logcat.md` before planning or changing Logcat behavior.
 - Parse other ADB output into typed models. Views must not consume raw text.
 - Treat no devices, unauthorized devices, offline devices, missing SDK tools,
   and failed ADB invocations as visible states, not silent failures.
-- Use direct binary PNG output for screenshots:
-  `adb -s <serial> exec-out screencap -p`.
+- Take screenshots with the bundled `adbuddy` command through `CommandLineTool`. It also names
+  and saves the files.
 
 ## Preferences and files
 

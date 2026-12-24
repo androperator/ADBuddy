@@ -387,6 +387,65 @@ final class DeviceStoreTests: XCTestCase {
         XCTAssertNil(store.screenRecordingActivity)
     }
 
+    func testTakesAScreenshotAsThePreferencesSay() async throws {
+        let suiteName = "DeviceStoreTests.\(UUID().uuidString)"
+        let userDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer {
+            userDefaults.removePersistentDomain(forName: suiteName)
+        }
+        let folder = URL(fileURLWithPath: "/shots", isDirectory: true)
+        let preferences = AppPreferences(userDefaults: userDefaults, defaultScreenshotDirectory: folder)
+        preferences.automaticallyCopyMedia = true
+        preferences.screenshotAddsFrame = true
+        preferences.screenshotAlsoSavesOriginal = true
+        preferences.screenshotOverlaysDeviceDetails = true
+        preferences.screenshotAlsoSavesFiftyPercentCopy = true
+        let output = ScreenshotCaptureOutput(
+            primaryFileURL: folder.appendingPathComponent("a_framed.png"),
+            originalFileURL: folder.appendingPathComponent("a.png"),
+            fiftyPercentFileURL: folder.appendingPathComponent("a_framed_50.png")
+        )
+        let screenshots = TestScreenshots([
+            .success(output), .failure(.init(code: "DEVICE_NOT_READY", message: "It is gone.")),
+        ])
+        let clipboard = RecordingMediaClipboard()
+        let notifier = RecordingSessionNotifier()
+        let store = DeviceStore(
+            preferences: preferences,
+            sdkLocator: sdkLocator,
+            processRunner: ScriptedDeviceStoreProcessRunner(results: []),
+            deviceList: TestDeviceList([.phone()]),
+            screenshots: screenshots,
+            mediaClipboard: clipboard,
+            mediaNotifier: notifier
+        )
+        store.start()
+        await waitForDeviceRefresh(in: store)
+        let device = try XCTUnwrap(store.devices.first)
+
+        store.takeScreenshot(of: device)
+        // The button can be pressed again before the first one is done.
+        store.takeScreenshot(of: device)
+        await wait(for: "the screenshot") { store.screenshotFeedback != nil }
+
+        XCTAssertEqual(store.screenshotFeedback, .success(output, copiedToClipboard: true))
+        XCTAssertEqual(clipboard.screenshotURLs, [output.primaryFileURL])
+        await wait(for: "the notification") { await notifier.fileGroups == [[output.primaryFileURL]] }
+        let expected = TestScreenshots.Request(
+            serial: device.serial,
+            sdkPath: "/SDK",
+            folder: preferences.screenshotDirectory,
+            framing: .init(addsFrame: true, alsoSavesOriginal: true, overlaysDeviceDetails: true),
+            output: .init(alsoSavesFiftyPercentCopy: true)
+        )
+        let requests = await screenshots.requests
+        XCTAssertEqual(requests, [expected])
+
+        store.takeScreenshot(of: device)
+        await wait(for: "the failure") { store.screenshotFeedback == .failure("It is gone.") }
+        XCTAssertEqual(clipboard.screenshotURLs.count, 1)
+    }
+
     func testRevealsSavedScreenshotsAndRecordingsWhenEnabled() async throws {
         let suiteName = "DeviceStoreTests.\(UUID().uuidString)"
         guard let userDefaults = UserDefaults(suiteName: suiteName) else {
@@ -420,6 +479,9 @@ final class DeviceStoreTests: XCTestCase {
             sdkLocator: sdkLocator,
             processRunner: RecordingDeviceStoreProcessRunner(),
             deviceList: TestDeviceList([.phone()]),
+            screenshots: TestScreenshots([
+                .success(.init(primaryFileURL: mediaDirectory.appendingPathComponent("a.png"), originalFileURL: nil)),
+            ]),
             mediaClipboard: TestMediaClipboard(),
             mediaFinderRevealer: finderRevealer,
             mediaNotifier: TestMediaNotifier(),
@@ -556,9 +618,11 @@ private struct TestMediaClipboard: MediaClipboardCopying {
 @MainActor
 private final class RecordingMediaClipboard: MediaClipboardCopying {
     private(set) var recordingURLs: [URL] = []
+    private(set) var screenshotURLs: [URL] = []
 
     func copyScreenshot(at fileURL: URL) -> MediaClipboardCopyResult {
-        .copied
+        screenshotURLs.append(fileURL)
+        return .copied
     }
 
     func copyRecordings(at fileURLs: [URL]) -> MediaClipboardCopyResult {
@@ -584,10 +648,6 @@ private final class RecordingMediaFinderRevealer: MediaFinderRevealing {
 
 private actor RecordingDeviceStoreProcessRunner: ProcessRunning {
     func run(executablePath: String, arguments: [String]) async -> ProcessResult {
-        if arguments.contains("exec-out") {
-            return successfulResult(standardOutput: Self.validPNG)
-        }
-
         if arguments.contains("pull"), let temporaryPath = arguments.last {
             let temporaryURL = URL(fileURLWithPath: temporaryPath)
             do {
@@ -615,17 +675,6 @@ private actor RecordingDeviceStoreProcessRunner: ProcessRunning {
         )
     }
 
-    private func successfulResult(standardOutput: Data) -> ProcessResult {
-        ProcessResult(
-            standardOutput: standardOutput,
-            standardError: Data(),
-            exitStatus: 0,
-            durationMilliseconds: 1,
-            failureDescription: nil,
-            wasCancelled: false
-        )
-    }
-
     private func failedResult(_ message: String) -> ProcessResult {
         ProcessResult(
             standardOutput: Data(),
@@ -636,11 +685,6 @@ private actor RecordingDeviceStoreProcessRunner: ProcessRunning {
             wasCancelled: false
         )
     }
-
-    private static let validPNG = Data([
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13,
-        73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
-    ])
 }
 
 private struct TestMediaNotifier: SavedMediaNotifying {

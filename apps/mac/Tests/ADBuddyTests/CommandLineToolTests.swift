@@ -73,6 +73,76 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertEqual(updates, [.failure(.missing)])
     }
 
+    // MARK: Screenshots
+
+    func testAsksForAndReadsEveryImage() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/screenshot.json""#)
+
+        let output = try await screenshot(
+            framing: .init(addsFrame: true, alsoSavesOriginal: true, overlaysDeviceDetails: true),
+            output: .init(alsoSavesFiftyPercentCopy: true)
+        ).get()
+
+        let name = "/shots/Pixel-9_2026-12-25_093005_042"
+        XCTAssertEqual(output.originalFileURL?.path, "\(name).png")
+        XCTAssertEqual(output.primaryFileURL.path, "\(name)_framed.png")
+        XCTAssertEqual(output.fiftyPercentFileURL?.path, "\(name)_framed_50.png")
+        XCTAssertEqual(try text("arguments"), """
+        screenshot
+        --sdk=/my sdk
+        --device=-S 1
+        --folder=/my shots
+        --frame
+        --original
+        --label
+        --half-size
+
+        """)
+    }
+
+    func testAsksForAPlainScreenshot() async throws {
+        try write(#"""
+        printf '%s\n' "$@" >"$folder/arguments"
+        echo '{"protocolVersion":1,"ok":true,"data":{"output":"/a.png","original":null,"halfSize":null,"new":1}}'
+        """#)
+
+        let output = try await screenshot().get()
+
+        XCTAssertEqual(output, .init(primaryFileURL: URL(fileURLWithPath: "/a.png"), originalFileURL: nil))
+        XCTAssertEqual(try text("arguments"), "screenshot\n--sdk=/my sdk\n--device=-S 1\n--folder=/my shots\n")
+    }
+
+    func testAScreenshotWithoutAnAnswerIsAFailure() async throws {
+        let failure = { (code: String) in
+            #"echo '{"protocolVersion":1,"ok":false,"error":{"code":"\#(code)","message":"No."}}'; exit 1"#
+        }
+        for (script, expected) in [
+            (failure("DEVICE_NOT_READY"), CommandLineToolError(code: "DEVICE_NOT_READY", message: "No.")),
+            (failure("MEDIA_HELPER_MISSING"), .init(
+                code: "MEDIA_HELPER_MISSING", message: "Part of ADBuddy is missing. Rebuild or reinstall ADBuddy."
+            )),
+            ("exit 3", .noScreenshot),
+            (#"echo '{"protocolVersion":1,"ok":true,"data":{}}'"#, .noScreenshot),
+            (#"echo '{"protocolVersion":2,"ok":true,"data":{"output":"/a.png"}}'"#, .otherVersion),
+        ] {
+            try write(script)
+            let result = await screenshot()
+            XCTAssertEqual(result, .failure(expected), script)
+        }
+        try FileManager.default.removeItem(at: program)
+        let result = await screenshot()
+        XCTAssertEqual(result, .failure(.missing))
+    }
+
+    private func screenshot(
+        framing: ScreenshotFramingOptions = .disabled,
+        output: ScreenshotOutputOptions = .standard
+    ) async -> ScreenshotResult {
+        await tool.screenshot(
+            ofDevice: "-S 1", sdk: sdk, in: URL(fileURLWithPath: "/my shots"), framing: framing, output: output
+        )
+    }
+
     // MARK: Updates
 
     func testFollowsEveryUpdate() async throws {
