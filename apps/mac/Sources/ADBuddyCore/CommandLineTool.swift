@@ -2,6 +2,7 @@
 
 public typealias DeviceListResult = Result<[AndroidDevice], CommandLineToolError>
 public typealias ScreenshotResult = Result<ScreenshotCaptureOutput, CommandLineToolError>
+public typealias ScreenRecordingResult = Result<ScreenRecordingCaptureOutput, CommandLineToolError>
 
 /// Where the app and the MCP server learn which devices are connected.
 public protocol DeviceListing: Sendable {
@@ -23,11 +24,11 @@ public protocol ScreenshotTaking: Sendable {
     ) async -> ScreenshotResult
 }
 
-/// What a mirror may do with a device that somebody else may be using.
-public enum MirrorAccess: Sendable {
+/// What a mirror or a recording may do with a device that somebody else may be using.
+public enum DeviceAccess: Sendable {
     /// Refused if somebody else has the device.
     case control
-    /// Shows the screen and sends nothing.
+    /// Shows or records the screen, and changes nothing.
     case viewOnly
     /// Only after the person at this Mac was asked.
     case controlDespiteLease
@@ -41,9 +42,55 @@ public protocol DeviceMirroring: Sendable {
     func mirror(
         device serial: String,
         sdk: AndroidSDK,
-        access: MirrorAccess,
+        access: DeviceAccess,
         onStarted: @escaping @MainActor @Sendable (Int32) -> Void
     ) async -> MirrorResult
+}
+
+public struct ScreenRecordingRequest: Sendable {
+    public let serial: String
+    public let sdk: AndroidSDK
+    public let folder: URL
+    public let options: ScreenRecordingOptions
+    public let framing: ScreenRecordingFramingOptions
+    /// Matters only for Show taps, which changes a setting of the device.
+    public var access: DeviceAccess
+    /// The caller's own lease on the device.
+    public let lease: String?
+
+    public init(
+        serial: String,
+        sdk: AndroidSDK,
+        folder: URL,
+        options: ScreenRecordingOptions,
+        framing: ScreenRecordingFramingOptions,
+        access: DeviceAccess = .control,
+        lease: String? = nil
+    ) {
+        self.serial = serial
+        self.sdk = sdk
+        self.folder = folder
+        self.options = options
+        self.framing = framing
+        self.access = access
+        self.lease = lease
+    }
+}
+
+public enum ScreenRecordingStage: Sendable {
+    case started
+    /// Every clip has its final name. Only the frames are missing, and they are drawn even if this
+    /// program quits.
+    case saved
+}
+
+public protocol ScreenRecording: Sendable {
+    /// Returns once everything is done. Cancel the task to stop recording; what was recorded is
+    /// still saved, framed and returned.
+    func record(
+        _ request: ScreenRecordingRequest,
+        onStage: @escaping @MainActor @Sendable (ScreenRecordingStage) -> Void
+    ) async -> ScreenRecordingResult
 }
 
 public struct CommandLineToolError: Error, Equatable, Sendable {
@@ -68,11 +115,12 @@ public struct CommandLineToolError: Error, Equatable, Sendable {
     static let unreadable = Self(message: "ADBuddy could not read its device list.")
     static let stopped = Self(message: "ADBuddy's device list stopped unexpectedly.")
     static let mirrorStopped = Self(message: "The mirror stopped unexpectedly.")
+    static let recordingStopped = Self(message: "The recording stopped unexpectedly.")
     static let noScreenshot = Self(message: "The screenshot stopped unexpectedly.")
 }
 
 /// The `adbuddy` command inside the app. See `docs/cli.md` in the repository for what it answers.
-public struct CommandLineTool: DeviceListing, ScreenshotTaking, DeviceMirroring {
+public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording, DeviceMirroring {
     private let executablePath: String
     private let runner = ProcessRunner()
 
@@ -131,7 +179,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, DeviceMirroring 
     public func mirror(
         device serial: String,
         sdk: AndroidSDK,
-        access: MirrorAccess,
+        access: DeviceAccess,
         onStarted: @escaping @MainActor @Sendable (Int32) -> Void
     ) async -> MirrorResult {
         guard !Task.isCancelled else { return .success(()) }
@@ -141,27 +189,64 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, DeviceMirroring 
         case .viewOnly: arguments.append("--view-only")
         case .controlDespiteLease: arguments.append("--ignore-lease")
         }
+        return await lastReply(to: arguments, orElse: .mirrorStopped) { reply in
+            if let pid = reply.windowProcess { onStarted(pid) }
+        }.flatMap(\.success)
+    }
+
+    public func record(
+        _ request: ScreenRecordingRequest,
+        onStage: @escaping @MainActor @Sendable (ScreenRecordingStage) -> Void
+    ) async -> ScreenRecordingResult {
+        var arguments = [
+            "record", "--sdk=\(request.sdk.rootPath)", "--device=\(request.serial)",
+            "--folder=\(request.folder.path)",
+            "--bit-rate=\(request.options.bitRateMegabitsPerSecond)",
+            "--scale=\(request.options.resolution.rawValue)",
+        ]
+        if request.framing.addsFrame {
+            arguments.append("--frame")
+            if request.framing.overlaysDeviceDetails { arguments.append("--label") }
+        }
+        if request.options.showsTaps, request.access != .viewOnly {
+            arguments.append("--show-taps")
+            if request.access == .controlDespiteLease {
+                arguments.append("--ignore-lease")
+            } else if let lease = request.lease {
+                arguments.append("--lease=\(lease)")
+            }
+        }
+        return await lastReply(to: arguments, orElse: .recordingStopped) { reply in
+            if let stage = reply.recordingStage { onStage(stage) }
+        }.flatMap { $0.recording ?? .failure(.recordingStopped) }
+    }
+
+    /// Runs a command until it ends. Canceling the task asks it to end, and still waits for that.
+    private func lastReply(
+        to arguments: [String],
+        orElse stopped: CommandLineToolError,
+        onEvent: @escaping @MainActor @Sendable (CommandLineReply) -> Void
+    ) async -> Result<CommandLineReply, CommandLineToolError> {
         enum News {
-            case started(Int32)
-            case ended(MirrorResult)
+            case event(CommandLineReply)
+            case ended(Result<CommandLineReply, CommandLineToolError>)
         }
         let (news, continuation) = AsyncStream.makeStream(of: News.self)
         let end = follow(arguments) { reply in
-            if let pid = reply.windowProcess { continuation.yield(.started(pid)) }
-            if reply.isLast { continuation.yield(.ended(reply.success)) }
+            continuation.yield(reply.isLast ? .ended(.success(reply)) : .event(reply))
         } onEnd: { failure in
             if let failure {
-                continuation.yield(.ended(.failure(failure == .stopped ? .mirrorStopped : failure)))
+                continuation.yield(.ended(.failure(failure == .stopped ? stopped : failure)))
             }
             continuation.finish()
         }
         return await withTaskCancellationHandler {
-            // Not canceled itself, so that this returns only once the window is closed.
+            // Not canceled itself, so that this returns only once the command has ended.
             await Task {
-                var result = MirrorResult.failure(.mirrorStopped)
+                var result = Result<CommandLineReply, CommandLineToolError>.failure(stopped)
                 for await item in news {
                     switch item {
-                    case let .started(pid): await onStarted(pid)
+                    case let .event(reply): await onEvent(reply)
                     case let .ended(how): result = how
                     }
                 }
@@ -242,7 +327,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, DeviceMirroring 
 }
 
 /// One line from `adbuddy`.
-struct CommandLineReply {
+struct CommandLineReply: Sendable {
     let isLast: Bool
     private let line: Data
     private let event: String?
@@ -298,6 +383,35 @@ struct CommandLineReply {
         ))
     }
 
+    /// Nil if the line is about something else.
+    var recordingStage: ScreenRecordingStage? {
+        switch event {
+        case "ready": .started
+        case "stopped": .saved
+        default: nil
+        }
+    }
+
+    /// Nil if the line is not about a recording.
+    var recording: ScreenRecordingResult? {
+        if let failure { return .failure(failure) }
+        guard let saved = try? JSONDecoder().decode(Body<SavedRecording>.self, from: line).data,
+              !saved.clips.isEmpty else { return nil }
+        let warnings = saved.warnings.map { warning in
+            let name = warning.file.map { URL(fileURLWithPath: $0).lastPathComponent }
+            return name.map { "\($0): \(warning.message)" } ?? warning.message
+        }
+        return .success(ScreenRecordingCaptureOutput(
+            clips: saved.clips.map { clip in
+                ScreenRecordingClip(
+                    primaryFileURL: URL(fileURLWithPath: clip.output),
+                    originalFileURL: clip.original.map { URL(fileURLWithPath: $0) }
+                )
+            },
+            warning: warnings.isEmpty ? nil : warnings.joined(separator: " ")
+        ))
+    }
+
     /// The process that has a mirror's window. Nil if the line is about something else.
     var windowProcess: Int32? {
         guard event == "started" else { return nil }
@@ -338,6 +452,19 @@ struct CommandLineReply {
     private struct DeviceList: Decodable { let devices: [ListedDevice] }
 
     private struct Window: Decodable { let pid: Int32 }
+
+    private struct SavedRecording: Decodable {
+        struct Clip: Decodable {
+            let output: String
+            let original: String?
+        }
+        struct Warning: Decodable {
+            let message: String
+            let file: String?
+        }
+        let clips: [Clip]
+        let warnings: [Warning]
+    }
 
     private struct SavedScreenshot: Decodable {
         let output: String

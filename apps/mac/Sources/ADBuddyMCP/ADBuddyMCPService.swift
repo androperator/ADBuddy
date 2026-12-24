@@ -43,6 +43,7 @@ actor ADBuddyMCPService {
     private let processRunner: any ProcessRunning
     private let deviceList: any DeviceListing
     private let screenshots: any ScreenshotTaking
+    private let recorder: any ScreenRecording
     private let leases: EmulatorLeaseControl
     private var recordings: [String: ManagedRecording] = [:]
     private var stoppingRecordingIDs = Set<String>()
@@ -52,12 +53,14 @@ actor ADBuddyMCPService {
         processRunner: any ProcessRunning = ProcessRunner(),
         deviceList: any DeviceListing = CommandLineTool(),
         screenshots: any ScreenshotTaking = CommandLineTool(),
+        recorder: any ScreenRecording = CommandLineTool(),
         leases: EmulatorLeaseControl
     ) {
         self.sdkLocator = sdkLocator
         self.processRunner = processRunner
         self.deviceList = deviceList
         self.screenshots = screenshots
+        self.recorder = recorder
         self.leases = leases
     }
 
@@ -203,64 +206,62 @@ actor ADBuddyMCPService {
         serial: String,
         bitRateMegabitsPerSecond: Int?,
         resolutionPercentage: Int?,
-        showsTaps: Bool?
+        showsTaps: Bool?,
+        lease: String?
     ) async throws -> Data {
-        guard recordings.values.contains(where: { $0.session.device.serial == serial }) == false else {
+        guard !recordings.values.contains(where: { $0.serial == serial && !$0.hasEnded }) else {
             throw ADBuddyMCPServiceError.recordingAlreadyActive(serial)
         }
 
-        let (sdk, devices) = try await resolvedSDKAndDevices()
-        let device = try usableDevice(serial: serial, from: devices)
+        let sdk = try resolvedSDK()
         let options = try recordingOptions(
             bitRateMegabitsPerSecond: bitRateMegabitsPerSecond,
             resolutionPercentage: resolutionPercentage,
             showsTaps: showsTaps
         )
-        let session = ScreenRecordingSession(device: device)
-        let readiness = RecordingReadiness()
-        let recordingService = ScreenRecordingService(
-            adbPath: sdk.adbPath,
-            sdkRootPath: sdk.rootPath,
-            processRunner: processRunner
+        let request = ScreenRecordingRequest(
+            serial: serial,
+            sdk: sdk,
+            folder: ADBuddySharedPreferences.mediaDestination(),
+            options: options,
+            framing: ADBuddySharedPreferences.screenRecordingFramingOptions(),
+            lease: lease
         )
-        let destination = ADBuddySharedPreferences.mediaDestination()
-        let framing = ADBuddySharedPreferences.screenRecordingFramingOptions()
         AppLogger.recording.info("MCP screen recording requested")
+        let recordingID = UUID().uuidString
+        let hasStarted = Milestone()
+        let isSaved = Milestone()
         let task = Task {
-            let result = await recordingService.record(
-                session: session,
-                options: options,
-                destination: destination,
-                framing: framing,
-                onScreenRecorderStarted: {
-                    Task {
-                        await readiness.markStarted()
-                    }
+            let result = await recorder.record(request) { stage in
+                switch stage {
+                case .started: hasStarted.reach()
+                case .saved: isSaved.reach()
                 }
-            )
-            await readiness.markFinishedIfNeeded(with: result)
+            }
+            hasStarted.giveUp()
+            isSaved.giveUp()
+            recordings[recordingID]?.hasEnded = true
             return result
         }
-        let recordingID = UUID().uuidString
-        recordings[recordingID] = ManagedRecording(session: session, task: task)
+        recordings[recordingID] = ManagedRecording(serial: serial, task: task, isSaved: isSaved)
 
-        switch await readiness.waitForStart() {
-        case .started:
-            AppLogger.recording.info("MCP screen recording started")
-            return try encodedPayload([
-                "recordingId": recordingID,
-                "serial": serial,
-                "state": "recording",
-            ])
-        case .failed(let message):
+        guard await hasStarted.wait() else {
+            let result = await task.value
             recordings[recordingID] = nil
-            _ = await task.value
-            throw ADBuddyMCPServiceError.recordingStartFailed(message)
-        case .waiting:
-            fatalError("Recording readiness returned before a terminal state.")
+            guard case .failure(let error) = result else {
+                throw ADBuddyMCPServiceError.recordingStartFailed("The recording ended before it started.")
+            }
+            throw ADBuddyMCPServiceError.recordingStartFailed(error.message)
         }
+        AppLogger.recording.info("MCP screen recording started")
+        return try encodedPayload([
+            "recordingId": recordingID,
+            "serial": serial,
+            "state": "recording",
+        ])
     }
 
+    /// Also gives the result of a recording that has ended by itself.
     func stopScreenRecording(recordingID: String) async throws -> Data {
         guard let recording = recordings[recordingID] else {
             throw ADBuddyMCPServiceError.recordingNotFound(recordingID)
@@ -274,32 +275,18 @@ actor ADBuddyMCPService {
             stoppingRecordingIDs.remove(recordingID)
         }
 
-        let (_, devices) = try await resolvedSDKAndDevices()
-        let sdk = try resolvedSDK()
-        let recordingService = ScreenRecordingService(adbPath: sdk.adbPath, processRunner: processRunner)
-        let activeDevice = try usableDevice(serial: recording.session.device.serial, from: devices)
-        guard activeDevice.serial == recording.session.device.serial else {
-            throw ADBuddyMCPServiceError.deviceUnavailable(recording.session.device.serial)
-        }
-
-        switch await recordingService.stop(session: recording.session) {
-        case .stopped:
-            break
-        case .failure(let message):
-            throw ADBuddyMCPServiceError.recordingStopFailed(message)
-        }
-
+        recording.task.cancel()
         let result = await recording.task.value
         recordings[recordingID] = nil
         switch result {
-        case .success(let output, let warning):
+        case .success(let output):
             AppLogger.recording.info("MCP screen recording saved")
             var response: [String: Any] = [
                 "recordingId": recordingID,
-                "path": output.primaryFileURL.path,
+                "path": output.clips[0].primaryFileURL.path,
                 "mediaType": "video/mp4",
             ]
-            if let originalFileURL = output.originalFileURL {
+            if let originalFileURL = output.clips[0].originalFileURL {
                 response["originalPath"] = originalFileURL.path
             }
             response["clips"] = output.clips.map { clip in
@@ -307,7 +294,7 @@ actor ADBuddyMCPService {
                 if let original = clip.originalFileURL { item["originalPath"] = original.path }
                 return item
             }
-            if let warning {
+            if let warning = output.warning {
                 response["warning"] = warning
             }
             return try encodedPayload(response)
@@ -316,21 +303,13 @@ actor ADBuddyMCPService {
         }
     }
 
-    func stopAllScreenRecordings() async {
-        let activeRecordings = recordings
-        let sdk: AndroidSDK?
-        if case .found(let foundSDK) = sdkLocator.resolve() {
-            sdk = foundSDK
-        } else {
-            sdk = nil
-        }
-
-        guard let sdk else {
-            return
-        }
-        let recordingService = ScreenRecordingService(adbPath: sdk.adbPath, processRunner: processRunner)
-        for recording in activeRecordings.values {
-            _ = await recordingService.stop(session: recording.session)
+    /// Returns once every clip is safe. Frames are still drawn after this program has ended.
+    func stopAllScreenRecordings(atMost limit: Duration = .seconds(20)) async {
+        for recording in recordings.values { recording.task.cancel() }
+        await withTaskGroup(of: Void.self) { group in
+            for recording in recordings.values {
+                group.addTask { await recording.isSaved.wait(atMost: limit) }
+            }
         }
     }
 
@@ -397,53 +376,10 @@ actor ADBuddyMCPService {
 }
 
 private struct ManagedRecording: Sendable {
-    let session: ScreenRecordingSession
+    let serial: String
     let task: Task<ScreenRecordingResult, Never>
-}
-
-private actor RecordingReadiness {
-    enum State {
-        case waiting
-        case started
-        case failed(String)
-    }
-
-    private var state: State = .waiting
-    private var continuation: CheckedContinuation<State, Never>?
-
-    func markStarted() {
-        guard case .waiting = state else {
-            return
-        }
-        state = .started
-        continuation?.resume(returning: state)
-        continuation = nil
-    }
-
-    func markFinishedIfNeeded(with result: ScreenRecordingResult) {
-        guard case .waiting = state else {
-            return
-        }
-        let message: String
-        switch result {
-        case .success:
-            message = "Screen recording finished before it could be started."
-        case .failure(let error):
-            message = error.message
-        }
-        state = .failed(message)
-        continuation?.resume(returning: state)
-        continuation = nil
-    }
-
-    func waitForStart() async -> State {
-        if case .waiting = state {
-            return await withCheckedContinuation { continuation in
-                self.continuation = continuation
-            }
-        }
-        return state
-    }
+    let isSaved: Milestone
+    var hasEnded = false
 }
 
 private extension DeviceConnectionState {

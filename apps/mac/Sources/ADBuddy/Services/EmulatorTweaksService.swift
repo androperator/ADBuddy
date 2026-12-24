@@ -38,7 +38,7 @@ struct EmulatorTweaksService: Sendable {
     init(sdk: AndroidSDK, node: String, bundleURL: URL = Bundle.main.bundleURL, backupDirectory: String? = nil,
          execute: @escaping Execute = { executable, arguments, environment in
              await ProcessRunner().run(executablePath: executable, arguments: arguments,
-                                       identifier: UUID().uuidString, environment: environment, onStarted: nil)
+                                       environment: environment)
          }) {
         self.sdk = sdk
         self.node = node

@@ -10,8 +10,8 @@ which parts exist.
 | --- | --- | --- |
 | ADBuddy for Mac | [`apps/mac`](../apps/mac) | Available |
 | MCP server, `adbuddy-mcp` | [`apps/mac/Sources/ADBuddyMCP`](../apps/mac/Sources/ADBuddyMCP) | Available, bundled with the app |
-| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development. Not released on its own; the Mac app and its MCP server include it and take their device list, screenshots and mirrors from it. Lists and follows devices, lists AVDs, takes screenshots, shows a device in a window, records screens, starts, stops, creates and deletes emulators, and leases devices |
-| Device frames and labels for images and videos (Swift) | [`helpers/mac-media`](../helpers/mac-media) | Available, in the app. The library `MediaFraming` is shared with the app; its program `adbuddy-media` draws for `adbuddy` and nobody else |
+| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development. Not released on its own; the Mac app and its MCP server include it and take their device list, screenshots, recordings and mirrors from it. Lists and follows devices, lists AVDs, takes screenshots, shows a device in a window, records screens, starts, stops, creates and deletes emulators, and leases devices |
+| Device frames and labels for images and videos (Swift) | [`helpers/mac-media`](../helpers/mac-media) | Available, in the app. Its program `adbuddy-media` draws for `adbuddy` and nobody else |
 | The screen recorder | `helpers/` | Planned; it is inside `apps/mac` today |
 
 The Rust code has three parts. `crates/core` does the device work; it never prints or
@@ -40,10 +40,10 @@ both against the same files.
   and deletes emulators, on macOS and Linux. On Macs with Apple silicon it also has leases,
   which keep agents off each other's devices, and a [guard](cli.md#guard) for `adb`. It
   will own installs and settings too. Frames and labels need macOS. Mirroring and recording
-  need the scrcpy inside the Mac app, which still records with code of its own.
+  need the scrcpy inside the Mac app.
 - **The Mac app** owns windows, menus, notifications, the clipboard, Finder, and
-  anything else a person sees. It takes the device list, screenshots and mirrors from
-  `adbuddy`, and will call it for other device work instead of doing it itself.
+  anything else a person sees. It takes the device list, screenshots, recordings and
+  mirrors from `adbuddy`, and will call it for other device work instead of doing it itself.
 - **UI automation** is out of scope. Tools that read screens and tap controls can use
   `adbuddy` to find, reserve and capture devices.
 

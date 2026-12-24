@@ -13,9 +13,7 @@ public struct EnvironmentProcessRunner: ProcessRunning {
         await runner.run(
             executablePath: executablePath,
             arguments: arguments,
-            identifier: UUID().uuidString,
-            environment: environment,
-            onStarted: nil
+            environment: environment
         )
     }
 }

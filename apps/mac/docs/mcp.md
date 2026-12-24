@@ -16,8 +16,8 @@ newline-delimited JSON-RPC messages. Diagnostics use the macOS unified log.
 - `stop_emulator` stops a running AVD by ADB serial.
 - `take_screenshot` saves a PNG from a selected usable device.
 - `start_screen_recording` begins a recording and returns a `recordingId`.
-- `stop_screen_recording` stops the matching recording and returns the saved
-  MP4 clips in capture order, with `path` pointing to the first primary clip.
+- `stop_screen_recording` stops the matching recording, or takes one that has ended by itself,
+  and returns the saved MP4 clips in capture order, with `path` pointing to the first primary clip.
 
 On Apple silicon with shared emulator leases in use, `start_emulator` returns once
 Android has booted, which can take several minutes, with `state` set to `running` and
@@ -58,7 +58,12 @@ or reveal Finder windows.
 
 Recordings use the same three-minute limit and dimension-change splitting as
 the GUI. Recording IDs belong to the server process that started them. Stop
-through that same process; closing its input stops its owned recordings.
+through that same process; closing its input stops its owned recordings
+and saves them. A recording that reaches its limit, or whose device goes away, keeps its result
+until `stop_screen_recording` asks for it.
+
+`showsTaps` changes a setting of the device. If the device is leased, pass your own `lease`, or
+set `ADBUDDY_LEASE` for the server. Somebody else's lease is refused; record without taps then.
 
 ## Tool arguments and responses
 
@@ -67,7 +72,7 @@ through that same process; closing its input stops its owned recordings.
 | `list_devices`, `list_emulators` | None |
 | `start_emulator` | Required `name`; optional `mode`: `quick_boot` (default) or `cold_boot` |
 | `stop_emulator`, `take_screenshot` | Required `serial` |
-| `start_screen_recording` | Required `serial`; optional `bitRateMegabitsPerSecond` (1-200), `resolutionPercentage` (100, 75, 50, 25), and `showsTaps` (boolean) |
+| `start_screen_recording` | Required `serial`; optional `bitRateMegabitsPerSecond` (1-200), `resolutionPercentage` (100, 75, 50, 25), `showsTaps` (boolean), and `lease` |
 | `stop_screen_recording` | Required `recordingId` |
 
 Omitted recording options use saved defaults. Unknown arguments are rejected.

@@ -19,7 +19,8 @@ final class DeviceStore {
     private let deviceList: any DeviceListing
     private let screenshots: any ScreenshotTaking
     private let deviceListRetryDelay: Duration
-    private let recordingCapture: (any ScreenRecordingCapturing)?
+    private let recorder: any ScreenRecording
+    private let askAboutLease: (String, String) -> LeasedDeviceChoice
     private let droidSimLocator: DroidSimLocator
     private let mediaClipboard: any MediaClipboardCopying
     private let mediaFinderRevealer: any MediaFinderRevealing
@@ -32,7 +33,10 @@ final class DeviceStore {
     @ObservationIgnored
     var onDevicesChange: (([AndroidDevice], AndroidSDK?) -> Void)?
     private var capturingDeviceSerials = Set<String>()
-    private var activeScreenRecording: ScreenRecordingSession?
+    @ObservationIgnored
+    private var screenRecordingTask: Task<Void, Never>?
+    @ObservationIgnored
+    private var recordingIsSaved = Milestone()
     private var appActionDeviceSerials = Set<String>()
     private var deepLinkLaunchDeviceSerials = Set<String>()
     private var deviceSettingDeviceSerials = Set<String>()
@@ -63,7 +67,13 @@ final class DeviceStore {
         mediaClipboard: any MediaClipboardCopying = MediaClipboardService(),
         mediaFinderRevealer: any MediaFinderRevealing = MediaFinderRevealService(),
         mediaNotifier: any SavedMediaNotifying = MediaNotificationService(),
-        recordingCapture: (any ScreenRecordingCapturing)? = nil,
+        recorder: any ScreenRecording = CommandLineTool(),
+        askAboutLease: @escaping (String, String) -> LeasedDeviceChoice = { deviceName, reason in
+            LeasedDeviceChoice.ask(
+                about: deviceName, reason: reason, viewOnly: "Record Without Taps",
+                harm: "Showing taps changes a setting of the device, which could disturb that work."
+            )
+        },
         droidSimLocator: DroidSimLocator = DroidSimLocator()
     ) {
         self.preferences = preferences
@@ -75,7 +85,8 @@ final class DeviceStore {
         self.mediaClipboard = mediaClipboard
         self.mediaFinderRevealer = mediaFinderRevealer
         self.mediaNotifier = mediaNotifier
-        self.recordingCapture = recordingCapture
+        self.recorder = recorder
+        self.askAboutLease = askAboutLease
         self.droidSimLocator = droidSimLocator
     }
 
@@ -263,7 +274,7 @@ final class DeviceStore {
             showScreenRecordingFeedback(.failure("\(device.displayName) is not available for recording."))
             return
         }
-        guard activeScreenRecording == nil else {
+        guard screenRecordingActivity == nil else {
             showScreenRecordingFeedback(.failure("Finish the current recording before starting another one."))
             return
         }
@@ -287,7 +298,7 @@ final class DeviceStore {
             showScreenRecordingFeedback(.failure("ADB is not currently available. Device discovery will retry automatically."))
             return
         }
-        guard activeScreenRecording == nil else {
+        guard screenRecordingActivity == nil else {
             showScreenRecordingFeedback(.failure("Finish the current recording before starting another one."))
             return
         }
@@ -300,43 +311,70 @@ final class DeviceStore {
         preferences.screenRecordingResolutionPercentage = options.resolution.rawValue
         preferences.screenRecordingShowsTaps = options.showsTaps
 
-        let session = ScreenRecordingSession(device: device)
-        activeScreenRecording = session
-        screenRecordingActivity = .preparing(session)
+        screenRecordingActivity = .preparing(device)
         screenRecordingFeedback = nil
         AppLogger.recording.info("Preparing screen recording")
 
-        let screenRecordingService = ScreenRecordingService(
-            adbPath: resolvedSDK.adbPath,
-            sdkRootPath: resolvedSDK.rootPath,
-            processRunner: processRunner,
-            capture: recordingCapture
-        )
-        let destination = preferences.screenshotDirectory
-        let framing = ScreenRecordingFramingOptions(
-            addsFrame: preferences.screenRecordingAddsFrame,
-            overlaysDeviceDetails: preferences.screenshotOverlaysDeviceDetails
-        )
-
-        Task { [weak self] in
-            let result = await screenRecordingService.record(
-                session: session,
-                options: options,
-                destination: destination,
-                framing: framing,
-                onScreenRecorderStarted: { @MainActor [weak self] in
-                    self?.markScreenRecordingStarted(session)
-                }
+        var request = ScreenRecordingRequest(
+            serial: device.serial,
+            sdk: resolvedSDK,
+            folder: preferences.screenshotDirectory,
+            options: options,
+            framing: ScreenRecordingFramingOptions(
+                addsFrame: preferences.screenRecordingAddsFrame,
+                overlaysDeviceDetails: preferences.screenshotOverlaysDeviceDetails
             )
-            guard let self else {
-                return
+        )
+        let isSaved = Milestone()
+        recordingIsSaved = isSaved
+        screenRecordingTask = Task {
+            var result = await record(request, of: device, isSaved: isSaved)
+            if case .failure(let error) = result, error.isAboutLease, !Task.isCancelled {
+                switch askAboutLease(device.displayName, error.message) {
+                case .viewOnly:
+                    request.access = .viewOnly
+                case .continueAnyway:
+                    request.access = .controlDespiteLease
+                case .cancel:
+                    screenRecordingActivity = nil
+                    screenRecordingTask = nil
+                    return
+                }
+                result = await record(request, of: device, isSaved: isSaved)
             }
-            self.finishScreenRecording(session: session, result: result)
+            isSaved.giveUp()
+            finishScreenRecording(with: result)
         }
     }
 
+    private func record(
+        _ request: ScreenRecordingRequest,
+        of device: AndroidDevice,
+        isSaved: Milestone
+    ) async -> ScreenRecordingResult {
+        await recorder.record(request) { [weak self] stage in
+            switch stage {
+            case .started:
+                self?.screenRecordingActivity = .recording(device)
+                AppLogger.recording.info("Screen recording started")
+            case .saved:
+                self?.screenRecordingActivity = .stopping(device)
+                isSaved.reach()
+            }
+        }
+    }
+
+    /// Returns once every clip is safe. Frames are still drawn after the app has quit.
+    func stopScreenRecordingToQuit(atMost limit: Duration = .seconds(20)) async {
+        guard let screenRecordingTask else {
+            return
+        }
+        screenRecordingTask.cancel()
+        await recordingIsSaved.wait(atMost: limit)
+    }
+
     func canStartScreenRecording(for device: AndroidDevice) -> Bool {
-        device.supportsSystemActions && activeScreenRecording == nil
+        device.supportsSystemActions && screenRecordingActivity == nil
     }
 
     var hasActiveScreenRecording: Bool {
@@ -347,63 +385,41 @@ final class DeviceStore {
     }
 
     var activeScreenRecordingDevice: AndroidDevice? {
-        guard case .recording(let session) = screenRecordingActivity else {
+        guard case .recording(let device) = screenRecordingActivity else {
             return nil
         }
-        return session.device
+        return device
     }
 
     func canStopScreenRecording(for device: AndroidDevice) -> Bool {
-        guard case .recording(let session) = screenRecordingActivity else {
+        guard case .recording(let current) = screenRecordingActivity else {
             return false
         }
-        return session.device.serial == device.serial
+        return current.serial == device.serial
     }
 
     func isPreparingScreenRecording(for device: AndroidDevice) -> Bool {
-        guard case .preparing(let session) = screenRecordingActivity else {
+        guard case .preparing(let current) = screenRecordingActivity else {
             return false
         }
-        return session.device.serial == device.serial
+        return current.serial == device.serial
     }
 
     func isStoppingScreenRecording(for device: AndroidDevice) -> Bool {
-        guard case .stopping(let session) = screenRecordingActivity else {
+        guard case .stopping(let current) = screenRecordingActivity else {
             return false
         }
-        return session.device.serial == device.serial
+        return current.serial == device.serial
     }
 
     func stopScreenRecording(for device: AndroidDevice) {
-        guard case .recording(let session) = screenRecordingActivity,
-              session.device.serial == device.serial,
-              let resolvedSDK else {
+        guard canStopScreenRecording(for: device) else {
             return
         }
 
-        screenRecordingActivity = .stopping(session)
+        screenRecordingActivity = .stopping(device)
         AppLogger.recording.info("Stopping screen recording")
-        let screenRecordingService = ScreenRecordingService(
-            adbPath: resolvedSDK.adbPath,
-            processRunner: processRunner,
-            capture: recordingCapture
-        )
-
-        Task { [weak self] in
-            let result = await screenRecordingService.stop(session: session)
-            guard let self, self.activeScreenRecording == session else {
-                return
-            }
-
-            switch result {
-            case .stopped:
-                break
-            case .failure(let message):
-                self.screenRecordingActivity = .recording(session)
-                AppLogger.recording.error("Could not stop screen recording: \(message, privacy: .public)")
-                self.showScreenRecordingFeedback(.failure("Could not stop recording: \(message)"))
-            }
-        }
+        screenRecordingTask?.cancel()
     }
 
     func clearScreenRecordingFeedback(ifMatching feedback: ScreenRecordingFeedback) {
@@ -650,32 +666,22 @@ final class DeviceStore {
         }
     }
 
-    private func markScreenRecordingStarted(_ session: ScreenRecordingSession) {
-        guard activeScreenRecording == session else {
-            return
-        }
-        screenRecordingActivity = .recording(session)
-        AppLogger.recording.info("Screen recording started")
-    }
-
-    private func finishScreenRecording(
-        session: ScreenRecordingSession,
-        result: ScreenRecordingResult
-    ) {
-        guard activeScreenRecording == session else {
-            return
-        }
-
-        activeScreenRecording = nil
+    private func finishScreenRecording(with result: ScreenRecordingResult) {
+        screenRecordingTask = nil
         screenRecordingActivity = nil
 
         switch result {
-        case .success(let output, let warning):
+        case .success(let output):
             let copiedToClipboard = copyRecordingToClipboardIfNeeded(at: output.primaryFileURLs)
             revealMediaInFinderIfNeeded(at: output.savedFileURLs)
             AppLogger.recording.info("Screen recording saved")
             showScreenRecordingFeedback(
-                .success(output.primaryFileURL, warning: warning, copiedToClipboard: copiedToClipboard, clipCount: output.clips.count)
+                .success(
+                    output.clips[0].primaryFileURL,
+                    warning: output.warning,
+                    copiedToClipboard: copiedToClipboard,
+                    clipCount: output.clips.count
+                )
             )
 
             let mediaNotifier = mediaNotifier
@@ -686,7 +692,8 @@ final class DeviceStore {
                 )
             }
         case .failure(let error):
-            AppLogger.recording.error("Screen recording failed: \(error.message, privacy: .public)")
+            // With a code, the message can hold private paths.
+            AppLogger.recording.error("Screen recording failed: \(error.code ?? error.message, privacy: .public)")
             showScreenRecordingFeedback(.failure(error.message))
         }
     }

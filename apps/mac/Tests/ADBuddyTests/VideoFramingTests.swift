@@ -40,6 +40,22 @@ final class VideoFramingTests: XCTestCase {
 
     // The job that `adbuddy` asks for
 
+    func testAGenericFrameKeepsTheLengthOfAClip() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clip = folder.appendingPathComponent("clip.mp4")
+        try await TestVideo.write(to: clip)
+        _ = try await run(clip, [:])
+
+        let framed = AVURLAsset(url: folder.appendingPathComponent("framed.mp4"))
+        let tracks = try await framed.loadTracks(withMediaType: .video)
+        let size = try await XCTUnwrap(tracks.first).load(.naturalSize)
+        let duration = try await framed.load(.duration)
+        XCTAssertEqual(size, CGSize(width: 104, height: 168))
+        XCTAssertEqual(CMTimeGetSeconds(duration), 1, accuracy: 0.01)
+    }
+
     func testDrawsTheSkinAndTheLabelOnAClip() async throws {
         let fixture = try ScreenshotFrameFixture.make()
         let folder = fixture.temporaryDirectory
