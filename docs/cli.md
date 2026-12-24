@@ -196,8 +196,9 @@ after the command, and after the terminal is closed.
 
 - If Android is not up in time, or you cancel, the emulator goes on. `details` has its `avd`,
   its `log`, and its `serial` if it has one.
-- `emulator stop NAME`, or `--device SERIAL`, returns once the emulator is gone. `data` has
-  `avd`, `serial` and `stopped`. It stops only emulators that run one of this account's AVDs.
+- `emulator stop NAME`, or `--device SERIAL`, returns once adb no longer lists the
+  emulator. `data` has `avd`, `serial` and `stopped`. It stops only emulators that run one of
+  this account's AVDs.
 - Where there are leases, neither command touches an emulator that someone has leased, and
   neither works during maintenance. An emulator that you start without a lease is not
   reserved for you: use `lease acquire` for that.

@@ -1356,6 +1356,29 @@ fn a_start_that_someone_else_cleared_up_after_still_counts() {
 }
 
 #[test]
+fn an_emulator_that_replaced_ones_own_is_not_called_ones_own() {
+    for is_canceled in [false, true] {
+        // Never listed by adb before the other one has its place.
+        let it = without_records("nothing", json!({ "bootedAfter": 900_000 }));
+        let cancel = it.cancel.clone();
+        during_the_wait(&it, 1, move |world| {
+            let other = device("unmarked other emulator");
+            for part in ["processes", "emulators"] {
+                world.replace(part, other[part].clone());
+            }
+            if is_canceled {
+                cancel.request();
+            }
+        });
+        let result = it.run(&start(json!({})));
+        assert_eq!(result["code"], "EMULATOR_START_FAILED", "{result}");
+        assert!(result["details"]["exited"].is_null(), "{result}");
+        assert!(it.world.has_emulator());
+        assert_eq!(it.records(), json!({}));
+    }
+}
+
+#[test]
 fn an_error_of_a_start_names_the_emulator_it_leaves() {
     let mut named = 0;
     for steps in 0.. {

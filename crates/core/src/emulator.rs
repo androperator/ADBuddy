@@ -160,7 +160,8 @@ pub fn start(
             ..session
         };
         adb.text(&args, session).map_err(|error| {
-            let mut failed = setup_failed(&running, &error.message);
+            let said = error.details.get("adbOutput").and_then(|it| it.as_str());
+            let mut failed = setup_failed(&running, said.unwrap_or(&error.message));
             if error.code == Code::Canceled {
                 failed.code = error.code;
             }
@@ -200,7 +201,9 @@ pub fn stop(adb: &Adb, host: &Host, which: &Which, session: Session) -> Result<S
         Which::Avd(name) => {
             let avd = find(&list, name)?;
             let serial = serial_of(&listed, avd).ok_or_else(|| {
-                let unknown = listed.iter().find(|device| device.identity_error.is_some());
+                let unknown = listed.iter().find(|device| {
+                    device.kind == Kind::Emulator && device.identity_error.is_some()
+                });
                 let error = unknown.map_or_else(
                     || not_running(&avd.name),
                     |device| {
