@@ -304,7 +304,12 @@ fn ask<'s>(fleet: &'s Fleet<'s>, avd: &Avd, request: &Request) -> Result<Answer<
                 match state {
                     Ok(DeviceState::OwnUnregistered) => return Ok(Answer::No(not_gone())),
                     Err(cannot @ CannotTell::Guest { .. }) => {
-                        return Ok(Answer::No(cannot.refusal().with("recover", true)));
+                        return Ok(Answer::No(
+                            cannot
+                                .refusal()
+                                .with("avd", avd.name.clone())
+                                .with("recover", true),
+                        ));
                     }
                     Err(cannot) => return Err(cannot.into()),
                     Ok(_) => {}

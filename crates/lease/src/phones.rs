@@ -565,9 +565,13 @@ impl Engine<'_> {
                 expires_at,
             },
         });
-        // It may be on record all the same.
-        written.map_err(|error| {
-            Error::from(Refusal::from(name_lease(error, &lease, None)).with("phone", phone))
+        written.map_err(|error| match error {
+            // Refused before anything was written.
+            Error::Refused(_) => error,
+            // It may be on record all the same.
+            _ => Refusal::from(name_lease(error, &lease, None))
+                .with("phone", phone)
+                .into(),
         })?;
         Ok(Ok(Acquired {
             lease: Checked {

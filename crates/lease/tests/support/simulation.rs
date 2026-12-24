@@ -129,7 +129,7 @@ impl Simulation {
         }
     }
 
-    fn is_locked(&self) -> bool {
+    pub fn is_locked(&self) -> bool {
         // Asked of the kernel, because `Store::lock` also finds out who holds it.
         File::open(self.store.root().join("fleet.lock"))
             .is_ok_and(|lock| matches!(lock.try_lock(), Err(TryLockError::WouldBlock)))

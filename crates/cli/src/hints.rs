@@ -114,6 +114,15 @@ pub fn for_error(error: &Error) -> Option<String> {
     Some(hint.map_or(left.clone(), |hint| format!("{hint} {left}")))
 }
 
+fn boot_again(names: &Names) -> String {
+    format!(
+        "You still hold this lease. Run {} to boot it again. If restart is refused, or you are \
+         done, run {}.",
+        names.restart(),
+        names.stop()
+    )
+}
+
 fn next_step(error: &Error) -> Option<String> {
     let details = &error.details;
     let is = |name: &str, wanted: &str| details.get(name).is_some_and(|value| value == wanted);
@@ -196,6 +205,17 @@ fn next_step(error: &Error) -> Option<String> {
              maintenance off; ask the user."
         }
 
+        Code::LeaseNotFound if !has("lease") => {
+            "Nothing is on record for this AVD, so there is nothing to clear. `adbuddy lease \
+             status` shows the names of all AVDs."
+        }
+        Code::LeaseNotFound if has("log") => {
+            return Some(format!(
+                "Another command ended or restarted this lease during its boot. Run {}. If the \
+                 lease is not found, stop using its device and acquire a new lease.",
+                names.check()
+            ));
+        }
         Code::LeaseNotFound => {
             "This lease has ended, or the ID is wrong. Stop using its device and acquire a new lease."
         }
@@ -214,20 +234,20 @@ fn next_step(error: &Error) -> Option<String> {
             ));
         }
         Code::LeaseNotReady if is("state", "stopping") => {
-            return Some(format!("Run {} to finish stopping it.", names.stop()));
+            return Some(format!(
+                "Run {} to finish stopping it. If the lease is not found, it has already ended.",
+                names.stop()
+            ));
         }
         Code::LeaseMarkerFailed if !has("lease") => {
             "No lease was granted, because the emulator could not be marked as leased. Run the \
              acquire again once. If it fails again, name another AVD with --avd."
         }
-        Code::LeaseNotReady | Code::LeaseMarkerFailed => {
-            return Some(format!(
-                "You still hold this lease. Run {} to boot it again. If restart is refused, or \
-                 you are done, run {}.",
-                names.restart(),
-                names.stop()
-            ));
+        // This boot was the lease's own, so `check` would refuse from now on.
+        Code::LeaseBootUnconfirmed if has("lease") && has("log") => {
+            return Some(boot_again(&names));
         }
+        Code::LeaseNotReady | Code::LeaseMarkerFailed => return Some(boot_again(&names)),
         Code::LeaseWrongDevice if has("phone") => {
             return Some(format!(
                 "This lease holds a phone, which leases never start, stop or restart. Use only a \
@@ -276,12 +296,13 @@ fn next_step(error: &Error) -> Option<String> {
              once. If it fails again, name another AVD with --avd."
         }
 
-        Code::EmulatorBootTimeout | Code::EmulatorStartFailed
-            if on("recover") && !on("leaseKept") =>
-        {
+        Code::EmulatorBootTimeout | Code::EmulatorStartFailed if on("recover") => {
             return Some(format!(
-                "This start left a record. Read details.log, the emulator's output, for the cause. \
-                 Run {}, then start it once more. If it fails again, report the cause to the user.",
+                "You still hold lease {}, but restart and release may refuse it. Read details.log, \
+                 the emulator's output, for the cause. Run {}, which ends the lease. If it says \
+                 that the lease is still being stopped, run it again after five minutes. Then \
+                 acquire once more. If that fails too, report the cause to the user.",
+                names.lease,
                 names.recover()
             ));
         }
@@ -314,8 +335,9 @@ fn next_step(error: &Error) -> Option<String> {
         }
         Code::LeaseNotGone if has("lease") => {
             return Some(format!(
-                "The emulator may still be running and you still hold the lease. Run {}. If that \
-                 fails too, wait five minutes, then run {}.",
+                "The emulator may still be running, and you still hold this lease. Run {}. If \
+                 that is refused too, run {}. If it says that the lease is still being stopped, \
+                 run it again after five minutes. If it is refused then, report it to the user.",
                 names.stop(),
                 names.recover()
             ));
@@ -562,7 +584,7 @@ mod tests {
     }
 
     /// Each kind of error that has a hint of its own, as leases report it.
-    fn errors() -> Vec<(&'static str, Code, Value)> {
+    pub(super) fn errors() -> Vec<(&'static str, Code, Value)> {
         let live = holder(Value::Null);
         let stale = holder("expired".into());
         let kept = json!({ "id": HOLDER, "file": "SENTINEL", "action": "kept" });
@@ -574,6 +596,7 @@ mod tests {
         };
         let avd = json!({ "avd": "Pixel" });
         let lease = json!({ "lease": "0123abcd" });
+        let booting = json!({ "lease": "0123abcd", "log": "/l" });
         let mine = |more: Value| {
             let mut details = json!({ "lease": "0123abcd", "avd": "Pixel", "log": "/l" });
             details
@@ -584,23 +607,31 @@ mod tests {
         };
         use Code::*;
         vec![
-            ("live", LeaseHeld, json!({ "avd": "Pixel", "holder": live })),
+            (
+                "live",
+                LeaseHeld,
+                json!({ "avd": "Pixel", "holder": live, "retryable": true }),
+            ),
             (
                 "stale",
                 LeaseHeld,
-                json!({ "avd": "Pixel", "holder": stale }),
+                json!({ "avd": "Pixel", "holder": stale, "retryable": true }),
             ),
             (
                 "live phone",
                 LeaseHeld,
-                json!({ "phone": "R5", "holder": live }),
+                json!({ "phone": "R5", "holder": live, "retryable": true }),
             ),
             (
                 "stale phone",
                 LeaseHeld,
-                json!({ "phone": "R5", "holder": stale }),
+                json!({ "phone": "R5", "holder": stale, "retryable": true }),
             ),
-            ("in between", LeaseHeld, json!({ "retryable": true })),
+            (
+                "in between",
+                LeaseHeld,
+                json!({ "avd": "Pixel", "retryable": true }),
+            ),
             ("recover, live", LeaseHeld, left("LEASE_HELD", "ready")),
             (
                 "recover, stopping",
@@ -641,9 +672,13 @@ mod tests {
             (
                 "in between",
                 LeaseRunningUnleased,
-                json!({ "retryable": true }),
+                json!({ "avd": "Pixel", "retryable": true }),
             ),
-            ("", LeaseReserved, avd.clone()),
+            (
+                "",
+                LeaseReserved,
+                json!({ "avd": "Pixel", "retryable": true }),
+            ),
             (
                 "busy",
                 LeaseNoneAvailable,
@@ -653,19 +688,25 @@ mod tests {
             ("", LeaseNoMatchingAvd, json!({})),
             ("", LeaseMaintenance, json!({})),
             ("", LeaseNotFound, lease.clone()),
+            ("no record", LeaseNotFound, json!({})),
+            ("during its boot", LeaseNotFound, booting.clone()),
             ("", LeaseExpired, lease.clone()),
             (
                 "booting",
                 LeaseNotReady,
-                mine(json!({ "state": "booting" })),
+                json!({ "lease": "0123abcd", "state": "booting" }),
             ),
             (
                 "stopping",
                 LeaseNotReady,
-                mine(json!({ "state": "stopping" })),
+                json!({ "lease": "0123abcd", "state": "stopping" }),
             ),
-            ("failed", LeaseNotReady, mine(json!({ "state": "failed" }))),
-            ("", LeaseMarkerFailed, lease.clone()),
+            (
+                "failed",
+                LeaseNotReady,
+                json!({ "lease": "0123abcd", "state": "failed" }),
+            ),
+            ("", LeaseMarkerFailed, booting.clone()),
             (
                 "new",
                 LeaseMarkerFailed,
@@ -685,6 +726,7 @@ mod tests {
             ("", LeaseMarkerMismatch, lease.clone()),
             ("", LeaseRebooted, mine(json!({}))),
             ("own", LeaseBootUnconfirmed, lease.clone()),
+            ("own boot", LeaseBootUnconfirmed, booting.clone()),
             (
                 "previous",
                 LeaseBootUnconfirmed,
@@ -708,12 +750,12 @@ mod tests {
             (
                 "record left",
                 EmulatorBootTimeout,
-                mine(json!({ "leaseKept": false, "recover": true })),
+                mine(json!({ "leaseKept": true, "recover": true })),
             ),
             (
                 "record left",
                 EmulatorStartFailed,
-                mine(json!({ "recover": true, "exited": true })),
+                mine(json!({ "recover": true, "exited": true, "leaseKept": true })),
             ),
             (
                 "kept",
@@ -734,9 +776,13 @@ mod tests {
             (
                 "own",
                 LeasePortBusy,
-                json!({ "lease": "0123abcd", "port": 5554 }),
+                json!({ "lease": "0123abcd", "port": 5554, "retryable": true }),
             ),
-            ("asked for", LeasePortBusy, json!({ "port": 5554 })),
+            (
+                "asked for",
+                LeasePortBusy,
+                json!({ "port": 5554, "retryable": true }),
+            ),
             ("all", LeasePortBusy, json!({ "retryable": true })),
             (
                 "",
@@ -780,11 +826,15 @@ mod tests {
                 json!({ "avd": "Pixel", "files": [] }),
             ),
             ("", AndroidSdkToolMissing, json!({ "searched": [] })),
-            ("booting", Canceled, mine(json!({ "leaseKept": true }))),
+            (
+                "booting",
+                Canceled,
+                json!({ "lease": "0123abcd", "log": "/l", "leaseKept": true }),
+            ),
         ]
     }
 
-    fn error(code: Code, details: &Value) -> Error {
+    pub(super) fn error(code: Code, details: &Value) -> Error {
         let mut error = Error::new(code, "It failed.");
         error.details = details.as_object().unwrap().clone();
         error
