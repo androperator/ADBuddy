@@ -80,7 +80,8 @@ The pinned scrcpy source contains the original build configuration and dependenc
 build scripts in `release/build_macos.sh` and `app/deps/`. ADBuddy's release source
 bundle also contains its client extension and build script in `adbuddy-recording`.
 The script applies the integration hook to upstream `recorder.c`, and
-`segments.c` contains the extension.
+`segments.c` contains the extension. It also lets more than one connection wait in
+`adb/adb_tunnel.c`; without that, a mirror sometimes fails to open.
 
 ### Rebuild from the release source ZIP
 
