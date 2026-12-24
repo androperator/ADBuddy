@@ -1,7 +1,7 @@
 //! Runs `adbuddy lease` with its own folder and adb server.
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -454,6 +454,51 @@ fn the_list_of_avds_says_who_has_them() {
     let data = run();
     assert_eq!(data["leaseError"]["code"], "LEASE_STORE_ERROR");
     assert_eq!(data["avds"][0]["name"], "Pixel");
+}
+
+/// The server has no rules about leases of its own: the commands it runs refuse.
+#[test]
+fn agents_cannot_use_what_others_have() {
+    let fixture = Fixture::new();
+    let phone = fixture.data("acquire --phone PHONE1 --purpose tests")["lease"].clone();
+    let (file, record) = lease_pixel(&fixture, "2999-01-01T00:00:00.000Z");
+    let mut command = fixture.command_of("mcp", "--sdk=/none");
+    command.env("ADB_PATH", "/none");
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    for (tool, arguments) in [
+        ("start_emulator", json!({ "name": "Pixel" })),
+        (
+            "start_emulator",
+            json!({ "name": "Pixel", "mode": "cold_boot" }),
+        ),
+    ] {
+        let params = json!({ "name": tool, "arguments": arguments });
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+        writeln!(input, "{call}").unwrap();
+        let answer = lines.next().unwrap().unwrap();
+        for id in [
+            "0123abcd",
+            phone.as_str().unwrap(),
+            "ignore-lease",
+            "adbuddy lease",
+        ] {
+            assert!(!answer.contains(id), "{answer}");
+        }
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        let payload = &answer["result"]["structuredContent"];
+        assert_eq!(payload["code"], "LEASE_HELD", "{answer}");
+        assert_eq!(payload["details"]["holder"]["purpose"], "tests");
+        assert!(payload["hint"].is_string());
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), record.to_string());
 }
 
 /// Agents often stop a command that takes long, and starting the adb server can.

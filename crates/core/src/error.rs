@@ -35,6 +35,9 @@ pub enum Code {
     RecorderMissing,
     MirrorFailed,
     RecordingFailed,
+    /// The file is damaged. It is never replaced, because it is the user's.
+    SettingsUnreadable,
+    SettingsNotSaved,
 
     // Emulators and leases. Older tools use the same names.
     /// This Mac could not answer a question that a decision depends on.

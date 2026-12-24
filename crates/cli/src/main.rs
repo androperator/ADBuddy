@@ -6,11 +6,13 @@ mod guard;
 mod hints;
 mod input;
 mod lease;
+mod mcp;
 mod mirror;
 mod record;
 mod reply;
 mod scrcpy;
 mod screenshot;
+mod settings;
 mod signals;
 mod watch;
 
@@ -74,6 +76,12 @@ fn main() -> ExitCode {
         #[cfg(not(target_os = "macos"))]
         Command::Guard(Guard::Path | Guard::Status) => answer(Err(lease::unsupported())),
         Command::Emulator(command) => answer(emulator::run(&command)),
+        Command::Settings { change } => answer(settings::run(change.as_ref())),
+        Command::Mcp(sdk) => match mcp::run(&sdk) {
+            Ok(()) => ExitCode::SUCCESS,
+            // Only its protocol belongs on stdout.
+            Err(error) => fail(Stream::Stderr, &error),
+        },
         Command::Version => answer(Ok(version())),
         Command::Capabilities => answer(Ok(capabilities())),
     }

@@ -1,5 +1,7 @@
 //! Runs the real program against a stand-in for adb.
 
+mod mcp;
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -370,6 +372,8 @@ fn describes_itself() {
             "emulator",
             "lease",
             "guard",
+            "settings",
+            "mcp",
             "version",
             "capabilities"
         ])

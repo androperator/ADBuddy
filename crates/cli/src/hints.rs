@@ -195,6 +195,11 @@ fn next_step(error: &Error) -> Option<String> {
             "Run adbuddy devices to see its state. If it is unauthorized, accept the prompt on the \
              device."
         }
+        Code::SettingsUnreadable => {
+            "The file is as it was. Ask the user to correct it, or to delete it to begin anew. \
+             ADBuddy uses it too."
+        }
+        Code::SettingsNotSaved => "The settings are as they were. Report the message to the user.",
         Code::OutputExists => "Choose another file, or add --overwrite to replace it.",
         Code::MediaHelperMissing | Code::ImageProcessingFailed => {
             "Leave out the options that draw, such as --frame, to get only what is on the screen."

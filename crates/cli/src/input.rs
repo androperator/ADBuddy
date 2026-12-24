@@ -35,12 +35,32 @@ pub fn can_close() -> bool {
 }
 
 fn wait_until_closed() {
+    read(|_| {});
+}
+
+/// Hands over each line, and returns when the input has closed.
+pub fn read_lines(mut each: impl FnMut(Vec<u8>)) {
+    let mut line = Vec::new();
+    read(|mut bytes| {
+        while let Some(end) = bytes.iter().position(|byte| *byte == b'\n') {
+            line.extend(&bytes[..end]);
+            each(std::mem::take(&mut line));
+            bytes = &bytes[end + 1..];
+        }
+        line.extend(bytes);
+    });
+    if !line.is_empty() {
+        each(line);
+    }
+}
+
+fn read(mut each: impl FnMut(&[u8])) {
     let mut input = std::io::stdin().lock();
-    let mut ignored = [0; 1024];
+    let mut buffer = [0; 16 * 1024];
     loop {
-        match input.read(&mut ignored) {
+        match input.read(&mut buffer) {
             Ok(0) => return,
-            Ok(_) => {}
+            Ok(count) => each(&buffer[..count]),
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             // Whoever shares the input made it nonblocking.
             Err(error) if error.kind() == ErrorKind::WouldBlock => {

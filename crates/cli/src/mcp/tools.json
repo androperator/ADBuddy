@@ -1,0 +1,75 @@
+[
+  {
+    "name": "list_devices",
+    "description": "List Android devices currently visible to ADB.",
+    "inputSchema": { "type": "object", "additionalProperties": false }
+  },
+  {
+    "name": "list_emulators",
+    "description": "List installed Android Virtual Devices and their running state. A running emulator may belong to someone else or to another task: call start_emulator before using one, and use only what it lets you use.",
+    "inputSchema": { "type": "object", "additionalProperties": false }
+  },
+  {
+    "name": "start_emulator",
+    "description": "Open an installed Android Emulator in its normal window, and wait until Android has finished starting, which can take several minutes. Returns the serial, adds a note if the emulator was already running, and refuses an emulator that another task holds.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "mode": { "type": "string", "enum": ["quick_boot", "cold_boot"] }
+      },
+      "required": ["name"]
+    }
+  },
+  {
+    "name": "stop_emulator",
+    "description": "Stop a running Android Emulator by its ADB serial. Refuses an emulator that another task holds; choose another emulator or wait for that task to finish.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "serial": { "type": "string", "minLength": 1 } },
+      "required": ["serial"]
+    }
+  },
+  {
+    "name": "take_screenshot",
+    "description": "Save a PNG screenshot from a connected Android device to ADBuddy's shared media folder.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "serial": { "type": "string", "minLength": 1 } },
+      "required": ["serial"]
+    }
+  },
+  {
+    "name": "start_screen_recording",
+    "description": "Start an Android screen recording. Returns a recordingId for stop_screen_recording.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "serial": { "type": "string", "minLength": 1 },
+        "bitRateMegabitsPerSecond": { "type": "integer", "minimum": 1, "maximum": 200 },
+        "resolutionPercentage": { "type": "integer", "enum": [100, 75, 50, 25] },
+        "showsTaps": { "type": "boolean" },
+        "lease": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Your lease on the device. Only showsTaps needs it, and only if the device is leased."
+        }
+      },
+      "required": ["serial"]
+    }
+  },
+  {
+    "name": "stop_screen_recording",
+    "description": "Stop an Android screen recording, or get one that ended by itself, and save its MP4 clips to ADBuddy's shared media folder. Returns clips in capture order; path remains the first clip.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "recordingId": { "type": "string", "minLength": 1 } },
+      "required": ["recordingId"]
+    }
+  }
+]

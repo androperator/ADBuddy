@@ -15,6 +15,8 @@ It is under development. Its commands can still change between development build
 | `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. Other `emulator` commands stop, create and delete AVDs and download system images |
 | `adbuddy lease …` | Keeps a phone or emulator for you while you use it. Needs a Mac with Apple silicon |
 | `adbuddy guard …` | Makes `adb` refuse devices that you have not leased. Needs a Mac with Apple silicon |
+| `adbuddy settings` | Shows or changes how captures are made for the Mac app and for `mcp` |
+| `adbuddy mcp` | Serves coding agents over the Model Context Protocol |
 | `adbuddy version` | Shows which `adbuddy` this is |
 | `adbuddy capabilities` | Shows what this `adbuddy` can do |
 
@@ -501,6 +503,75 @@ server) and `root` (the folder of the records):
 
 [How leases work](leases.md) has the rules behind this.
 
+## `settings`
+
+How captures are made when nobody says otherwise: by the tools of [`mcp`](#mcp). The commands
+`screenshot` and `record` do not use them; they do what their options say.
+
+```sh
+adbuddy settings
+adbuddy settings set --screenshot-frame on --recording-bit-rate 20
+```
+
+`set` changes what it names and leaves the rest alone.
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `--folder FOLDER` | `default` | Where captures go. `default` is Screenshots in your home folder |
+| `--screenshot-frame on` | `off` | Draws the device around screenshots |
+| `--screenshot-keep-original on` | `off` | Also saves framed screenshots without the frame |
+| `--screenshot-half-size on` | `off` | Also saves a copy of half the width and height |
+| `--screenshot-label on` | `off` | Writes the Android version on screenshots and on framed recordings |
+| `--recording-bit-rate MBPS` | `8` | Megabits per second, from 1 to 200 |
+| `--recording-scale PERCENT` | `100` | 100, 75, 50 or 25 percent of the screen's own size |
+| `--recording-show-taps on` | `off` | Shows a dot where the screen is touched |
+| `--recording-frame on` | `off` | Also saves each clip with the device drawn around it |
+
+Both commands answer with all settings, the `file` they are in, and `exists`, which is `false`
+as long as nobody has changed anything:
+
+```json
+{"protocolVersion":1,"ok":true,"data":{"exists":false,"file":"/Users/you/Library/Application Support/ADBuddy/settings.json","folder":null,"recording":{"bitRate":8,"frame":false,"scale":100,"showTaps":false},"screenshot":{"frame":false,"halfSize":false,"keepOriginal":false,"label":false}}}
+```
+
+A `folder` of `null` is the default one.
+
+## `mcp`
+
+A Model Context Protocol server for coding agents, on stdin and stdout. It opens no network port.
+Your MCP client starts it, with a configuration such as:
+
+```json
+{"mcpServers":{"adbuddy":{"command":"/path/to/adbuddy","args":["mcp"]}}}
+```
+
+Add `--sdk` or `--adb` as for the other commands if it cannot [find `adb`](#finding-adb).
+
+| Tool | Arguments | What it does |
+| --- | --- | --- |
+| `list_devices` | | Lists what `adb` sees |
+| `list_emulators` | | Lists AVDs, and which of them run |
+| `start_emulator` | `name`, `mode` | Starts an AVD, or uses it if it runs. `mode` is `quick_boot` (default) or `cold_boot` |
+| `stop_emulator` | `serial` | Stops an emulator |
+| `take_screenshot` | `serial` | Saves the screen as a PNG |
+| `start_screen_recording` | `serial`, `bitRateMegabitsPerSecond`, `resolutionPercentage`, `showsTaps`, `lease` | Records for up to three minutes. Only in the Mac app's `adbuddy` |
+| `stop_screen_recording` | `recordingId` | Ends a recording, or gets one that has ended by itself, and saves its `clips` |
+
+Files go where the [settings](#settings) say, which also decide about frames, copies and labels,
+and about a recording's arguments that were left out. They are read for each call.
+
+Results are in `structuredContent`, and as text. If `isError` is `true`, they have `error` and
+`code`, which is one of the [error codes](#error-codes) or `RECORDING_ACTIVE`,
+`RECORDING_NOT_FOUND`, `RECORDING_STOPPING` or `COMMAND_FAILED`, and maybe `hint` and `details`.
+A recording can be saved and still have a `warning`.
+
+The tools respect [leases](#lease), and cannot override one. If you have a lease yourself, set
+`ADBUDDY_LEASE` for the server. Nothing here can erase an AVD.
+
+A call that the client cancels ends without an answer. A recording whose stop is canceled
+is still saved, and can be asked for again. When the client closes the input, recordings end and
+their clips are saved; frames are finished after that. Emulators go on.
+
 ## `version` and `capabilities`
 
 - `version`: `version`, `commit` (`null` unless it was set when building) and
@@ -580,6 +651,8 @@ device.
 | `AVD_HOME_UNREADABLE` | The AVD folder is there but cannot be read |
 | `CAPTURE_FAILED` | The device could not capture its screen |
 | `INVALID_IMAGE` | What arrived is not one complete PNG |
+| `SETTINGS_UNREADABLE` | The settings file is damaged or cannot be read. `details.file` names it |
+| `SETTINGS_NOT_SAVED` | The settings could not be saved, and are as they were |
 | `OUTPUT_EXISTS` | The output file is already there |
 | `OUTPUT_FAILED` | The image could not be saved |
 | `IMAGE_PROCESSING_FAILED` | A frame, label or smaller copy could not be made. `details.step` is `frame`, `label`, `halfSize` or `helper` |

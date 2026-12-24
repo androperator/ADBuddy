@@ -1,0 +1,2 @@
+{"protocolVersion":1,"ok":true,"data":{"exists":false,"file":"/settings.json","folder":null,"recording":{"bitRate":8,"frame":false,"scale":100,"showTaps":false},"screenshot":{"frame":false,"halfSize":false,"keepOriginal":false,"label":false}}}
+{"protocolVersion":1,"ok":true,"data":{"exists":true,"file":"/settings.json","folder":"/shots","recording":{"bitRate":8,"frame":false,"scale":50,"showTaps":false},"screenshot":{"frame":true,"halfSize":false,"keepOriginal":false,"label":false}}}
