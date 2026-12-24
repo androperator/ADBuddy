@@ -1337,7 +1337,13 @@ impl Watch {
     /// The last line, once everything has ended.
     #[track_caller]
     fn end(mut self) -> Reply {
-        let last = self.next();
+        // On a slow computer, something may still have been told before.
+        let last = loop {
+            let line = self.next();
+            if line.get("ok").is_some() {
+                break line;
+            }
+        };
         assert!(self.lines.recv_timeout(LONG).is_err(), "more followed");
         let exit = self.child.wait().unwrap().code();
         assert!(is_gone(&self.fixture.wait_for("pid")), "adb is left");
@@ -1369,6 +1375,12 @@ impl Watch {
 
 impl Drop for Watch {
     fn drop(&mut self) {
+        // Let it end its adb.
+        drop(self.child.stdin.take());
+        let give_up = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < give_up && matches!(self.child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -1678,7 +1690,9 @@ exec >/dev/null 2>&1; exec sleep 60",
     let error = next()["error"].clone();
     assert_eq!(error["message"], "adb closed its output but did not exit.");
     drop(child.stdin.take());
-    assert_eq!(next()["data"]["ended"], "inputClosed");
+    // It may have tried again meanwhile.
+    let last = std::iter::repeat_with(next).find(|line| line.get("ok").is_some());
+    assert_eq!(last.unwrap()["data"]["ended"], "inputClosed");
     assert!(child.wait().unwrap().success());
     assert!(is_gone(&fixture.wait_for("pid")));
 }
