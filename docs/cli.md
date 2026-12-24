@@ -220,7 +220,7 @@ These use `avdmanager` and `sdkmanager` from the Android SDK Command-line Tools.
 | `create NAME` | Makes an AVD. `--storage 12G` sets its internal storage, which is 10G otherwise. `data` is one entry as in [`avds`](#avds) |
 | `create NAME --replace` | Also deletes the AVD of this name if there is one. **This erases everything on it** |
 | `delete NAME` | **Erases the AVD and everything on it.** `data` has `avd` and `deleted` |
-| `images` | `data.images` lists system images: `id`, `apiLevel`, `tag`, `abi`, `description` and `installed`. `--installed` leaves out the others and needs no network |
+| `images` | `data.images` lists system images: `id`, `apiLevel`, `tag`, `abi`, `description` and `installed`. `--installed` leaves out the others and does not ask for them |
 | `profiles` | `data.profiles` lists the device profiles |
 | `install-image ID` | Downloads a system image, which can be more than a gigabyte. `data` has `image` and `installed`, which is `false` if it was there already |
 

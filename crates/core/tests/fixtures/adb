@@ -12,7 +12,9 @@ devices*)
     fi
     ;;
 "-s emulator-5554 emu avd name") [ ! -e "$folder/mute" ] || exit 1; printf '%s\r\nOK\r\n' "$running" ;;
-"-s emulator-5554 emu avd path") printf '%s/avd/%s.avd\r\nOK\r\n' "$folder" "$running" ;;
+"-s emulator-5554 emu avd path")
+    printf '%s/avd/%s.avd\r\nOK\r\n' "$folder" "$(cat "$folder/runs-from" 2>/dev/null || echo "$running")"
+    ;;
 "-s emulator-5554 emu kill") [ -e "$folder/stuck" ] || rm "$folder/running" ;;
 "-s emulator-5554 shell getprop sys.boot_completed") [ -e "$folder/slow" ] || echo 1 ;;
 "-s emulator-5554 shell settings"*) [ ! -e "$folder/locked" ] ;;

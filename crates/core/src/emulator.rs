@@ -303,6 +303,7 @@ pub fn create(
     } else if avds::spelled(&home, &new.name)?.is_some() || has_folder(&new.name) {
         return Err(already_exists(&new.name));
     }
+    refuse_if_canceled(session)?;
     drop(avd_files::swap(&home, &new.name, Some(&built))?);
     created(&home, &new.name)
 }
@@ -334,8 +335,17 @@ pub fn delete(adb: &Adb, host: &Host, name: &str, session: Session) -> Result<De
             .with("avdHome", home.to_string_lossy())
     })?;
     check_unused(adb, &home, &avd, session)?;
+    refuse_if_canceled(session)?;
     drop(avd_files::swap(&home, &avd, None)?);
     Ok(Deleted { avd, deleted: true })
+}
+
+/// For the last moment at which nothing has changed.
+fn refuse_if_canceled(session: Session) -> Result<()> {
+    if session.cancel.is_requested() {
+        return Err(Error::new(Code::Canceled, "Canceled."));
+    }
+    Ok(())
 }
 
 fn check_unused(adb: &Adb, home: &Path, name: &str, session: Session) -> Result<()> {
@@ -344,6 +354,9 @@ fn check_unused(adb: &Adb, home: &Path, name: &str, session: Session) -> Result<
         .iter()
         .find(|avd| avd.name == name)
         .map(|avd| &avd.path);
+    // An emulator can run from here although the `.ini` file that led here is gone.
+    let usual = home.join(format!("{name}.avd")).canonicalize().ok();
+    let usual = usual.filter(|folder| avds.iter().all(|avd| avd.path != *folder));
     for device in devices::list_identified(adb, session)? {
         if device.kind != Kind::Emulator {
             continue;
@@ -357,7 +370,8 @@ fn check_unused(adb: &Adb, home: &Path, name: &str, session: Session) -> Result<
                 .with("retryable", true)
                 .with("serial", device.serial));
         };
-        if Some(&running.path) == path || running.name == name {
+        let serves = Some(&running.path);
+        if serves == path || serves == usual.as_ref() || running.name == name {
             let message = format!("{name} is running.");
             return Err(Error::new(Code::EmulatorAlreadyRunning, message)
                 .with("avd", name)

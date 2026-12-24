@@ -51,6 +51,7 @@ pub fn home(host: &Host) -> Option<PathBuf> {
     let home = named("ANDROID_AVD_HOME")
         .or_else(|| Some(named("ANDROID_USER_HOME")?.join("avd")))
         .or_else(|| Some(account_home()?.join(".android/avd")))?;
+    let home = std::path::absolute(&home).unwrap_or(home);
     Some(fs::canonicalize(&home).unwrap_or(home))
 }
 

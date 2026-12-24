@@ -240,6 +240,8 @@ New details and other wording are fine.
 - `delete` is refused while a record of another AVD is about the usual folder of this one.
 - If the AVD was moved out of the usual folder, `create` with replace first says who uses the
   AVD, then what is in the way of its new folder.
+- `check` asks only about its own emulator, so it works, or says what is wrong with
+  the lease, where 0.4 has `ADB_QUERY_FAILED` because another one hangs or `ps` fails.
 - A stop by serial that only had to finish an earlier one is `EMULATOR_NOT_RUNNING`, not
   `ADB_QUERY_FAILED`.
 

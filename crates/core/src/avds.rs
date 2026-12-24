@@ -129,7 +129,11 @@ fn names_in(home: &Path) -> Result<Option<Vec<String>>> {
 }
 
 pub(crate) fn home(host: &Host) -> Result<(PathBuf, HomeSource)> {
-    let folder = |name| host.var(name).map(PathBuf::from);
+    // An AVD's `.ini` file has to name its folder from the root.
+    let folder = |name| {
+        let path = PathBuf::from(host.var(name)?);
+        Some(std::path::absolute(&path).unwrap_or(path))
+    };
     if let Some(path) = folder("ANDROID_AVD_HOME") {
         Ok((path, HomeSource::AndroidAvdHome))
     } else if let Some(path) = folder("ANDROID_USER_HOME") {

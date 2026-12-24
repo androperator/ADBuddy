@@ -183,6 +183,51 @@ fn leaves_an_avd_that_may_be_running() {
     it.create(&pixel(), false).unwrap();
     it.set("running", "Other");
     assert!(it.delete("Pixel").unwrap());
+
+    // Another AVD uses the folder that would be this one's.
+    let it = Fixture::new();
+    it.create(&pixel(), false).unwrap();
+    let other = NewAvd {
+        name: "Other".into(),
+        ..pixel()
+    };
+    it.create(&other, false).unwrap();
+    let folder = |name: &str| it.home.join(format!("{name}.avd"));
+    let moved = it.sdk.join("moved.avd");
+    fs::rename(folder("Pixel"), &moved).unwrap();
+    fs::rename(folder("Other"), folder("Pixel")).unwrap();
+    for (name, folder) in [("Pixel", &moved), ("Other", &folder("Pixel"))] {
+        let ini = format!("path={}\n", folder.display());
+        fs::write(it.home.join(format!("{name}.ini")), ini).unwrap();
+    }
+    it.set("running", "Other");
+    it.set("runs-from", "Pixel");
+    fails(it.delete("Other"), Code::EmulatorAlreadyRunning);
+    assert!(it.delete("Pixel").unwrap());
+    assert!(folder("Pixel").join("config.ini").exists());
+
+    // It runs from the folder, which has lost its name.
+    let it = Fixture::new();
+    it.create(&pixel(), false).unwrap();
+    fs::remove_file(it.home.join("Pixel.ini")).unwrap();
+    it.set("running", "Other");
+    it.set("runs-from", "Pixel");
+    fails(it.create(&pixel(), true), Code::EmulatorAlreadyRunning);
+    assert_eq!(it.files(), ["Pixel.avd"]);
+}
+
+#[test]
+fn an_avd_is_found_from_any_folder() {
+    let mut it = Fixture::new();
+    let here = std::env::current_dir().unwrap();
+    let up: PathBuf = here.components().skip(1).map(|_| "..").collect();
+    let home = up.join(it.home.strip_prefix("/").unwrap());
+    assert!(home.is_relative());
+    it.host.vars.insert("ANDROID_AVD_HOME".into(), home.into());
+    let avd = it.create(&pixel(), false).unwrap();
+    assert!(avd.path.is_absolute(), "{avd:?}");
+    let ini = fs::read_to_string(it.home.join("Pixel.ini")).unwrap();
+    assert!(ini.contains("path=/"), "{ini}");
 }
 
 #[test]
