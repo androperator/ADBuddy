@@ -11,6 +11,7 @@ mod situations;
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 use adbuddy_core::process::Cancel;
@@ -540,18 +541,23 @@ fn any_launch(findings: &mut Findings, share: usize) {
                 let stride = if *plan == json!({}) { 3 } else { 23 };
                 for (what, act) in [("canceled", cancel), ("broken", break_folder)] {
                     for step in (0..).step_by(stride) {
+                        let has_happened = Rc::new(Cell::new(false));
                         let make = || {
                             let it = make();
                             let act = act(&it, step);
-                            it.world.on_step.replace(Some((step, act)));
+                            let happened = has_happened.clone();
+                            let act = move |world: &Simulation| {
+                                happened.set(true);
+                                act(world);
+                            };
+                            it.world.on_step.replace(Some((step, Box::new(act))));
                             it
                         };
-                        let probe = make();
-                        probe.run(operation);
-                        if probe.world.on_step.take().is_some() {
+                        findings.check(&format!("{name} | {what} at {step}"), &make, operation);
+                        // It ended before that step.
+                        if !has_happened.get() {
                             break;
                         }
-                        findings.check(&format!("{name} | {what} at {step}"), &make, operation);
                     }
                 }
             }
