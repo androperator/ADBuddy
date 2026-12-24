@@ -12,7 +12,7 @@
   `rustup target add aarch64-apple-darwin x86_64-apple-darwin`,
   and Rosetta on Apple silicon, to run the Intel command once;
 - an Android SDK containing `platform-tools/adb` for live-device checks;
-- externally installed Node.js 24+ for emulator creation.
+- externally installed Node.js 24+ for Android Auto.
 
 The local scripts use the selected Xcode installation. If Xcode setup is
 incomplete, they can use separately installed Command Line Tools with the
@@ -103,7 +103,7 @@ Normal packaged launches use the pinned catalog-capable helper inside ADBuddy.
 The helper version, URL and checksum are defined in
 [the dependency manifest](../bundled-dependencies.json), which is copied
 into the app. No global helper installation is required. Node.js 24+ must be
-installed separately for creation. See
+installed separately for Android Auto. See
 [the bundle pin and rebuild instructions](../vendor/emulator/README.md).
 
 For local helper development, build the checkout explicitly (`npm ci` and
@@ -111,17 +111,16 @@ For local helper development, build the checkout explicitly (`npm ci` and
 to that checkout's absolute path or compiled `dist/cli.js`. Blank selects the
 bundled helper. The Node executable override is independent; blank discovers
 installed Node through PATH, Homebrew, Volta and nvm locations. Node 24+ is required. Invalid paths,
-wrong package identity, protocol mismatch, or missing catalog capabilities fail
+wrong package identity, protocol mismatch, or missing capabilities fail
 visibly without fallback. Settings displays the checked active version and both
-paths. Reopen Create Emulator after changing settings. Nearby checkouts and
+paths. Nearby checkouts and
 global helper installations are never selected automatically.
 
 Android SDK tools, images, accepted licenses and SDK-compatible Java remain
 external. Existing SDK, Android user home, AVD home and Java discovery apply.
 Packaging does not download or include Node, build or read the sibling helper
 checkout. SDK tools, images and Java remain external. The rest of ADBuddy does
-not require Node; creation shows an actionable error when it is absent
-or incompatible. A dedicated Node setup UI is deferred.
+not require Node.
 
 Run focused checks with:
 
@@ -135,14 +134,11 @@ success and list refresh. Verify Create leaves the emulator stopped and Create &
 launches it after successful creation. Check duplicate-name and
 invalid-capacity feedback. Verify automatic downloadable catalog loading, offline fallback to installed images, retry, and installed state
 and device-family/ABI selection. A missing image may be downloaded on creation;
-licenses must already be accepted. Do not accept licenses or remove an existing
-user AVD as part of routine testing. Verify missing/unbuilt helper and outdated
-capability errors with explicit path overrides, then restore the previous values.
-
-Use the helper to clean up only the disposable AVD created for validation after
+ADBuddy asks before that, because it accepts the SDK's licenses. Do not accept licenses or remove an existing
+user AVD as part of routine testing.
+Use `adbuddy emulator delete` to clean up only the disposable AVD created for validation after
 stopping it. Record actual boot/storage results separately from configured size.
-Native helper cancellation and snapshot-free allocation remain outside this
-prototype. Stopped AVD menus support confirmed deletion.
+Stopped AVD menus support confirmed deletion.
 
 Draft validation on Apple Silicon (2026-10-04, before integration onto current main):
 

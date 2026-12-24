@@ -83,11 +83,10 @@ Choose **Create** to leave it stopped or **Create & Start** to launch it.
 Images already installed are marked with a drive icon; downloadable images
 are marked with a download icon. Disk space is allocated as needed.
 
-Creation requires Node.js 24 or newer. The Android SDK emulator
-tools, system images, SDK-compatible Java, and accepted SDK licenses are also
-required. Creation can download a selected image, but does not accept licenses
-for you or replace an existing emulator. Settings → Emulators lets you select
-a Node executable or configure Java.
+Creation needs the Android SDK's emulator, its command-line tools and a Java that they can use,
+such as the one in Android Studio. If the image is not installed, ADBuddy asks before it downloads
+it, because that accepts the licenses of the Android SDK. It never
+replaces an existing emulator. Settings → Emulators lets you choose another Java.
 
 Start a stopped emulator from its play button or by double-clicking its row.
 Its menu also offers Cold Boot, Reveal in Finder, and confirmed deletion.
@@ -148,7 +147,7 @@ MCP use the stock SDK.
 The patch supports Apple Silicon builds when the executable structure and
 embedded icons match. Applying the patch requires Node.js 22+. The native
 launcher can then start the customized emulator without Node.js. The shared
-Node executable setting is also used by emulator creation, which
+Node executable setting is also used by Android Auto, which
 requires Node.js 24+.
 
 If an older ADBuddy release modified the shared SDK, **Restore Original** uses

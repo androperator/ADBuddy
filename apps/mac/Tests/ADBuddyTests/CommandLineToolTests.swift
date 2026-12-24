@@ -517,6 +517,7 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertTrue(error.isRetryable)
         XCTAssertTrue(error.message.hasPrefix("a b cxx"))
         XCTAssertEqual(error.message.count, 1_000)
+    }
 
     // MARK: Creating emulators
 

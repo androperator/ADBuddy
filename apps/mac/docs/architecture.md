@@ -427,39 +427,33 @@ waits for its mirrors to close on normal quit.
 The command refuses a device that somebody else has leased. The app then asks the person
 at the Mac, and runs it again with `--view-only` or `--ignore-lease` as they choose.
 
-## Emulator creation prototype
+## Emulator creation
 
 `EmulatorCreationWindowController` presents one native, closable **Create Android Emulator**
 window with a fresh `EmulatorCreationStore` each time it opens. It opens at the
 top center of the main window, constrained to that display’s usable area. `EmulatorCreationView`
 presents the form. Closing is disabled while creation is in progress.
-`EmulatorCreationService` calls the bundled JavaScript helper using external Node through `ProcessRunner`
-with fixed argument arrays and explicit SDK/Java environment. It checks Node 24+,
-protocol version 1, package identity and catalog capabilities, decodes typed JSON,
-and verifies creation returns the requested AVD name and existence. On Apple silicon
-it also requires the `lease` capability. Everything else about emulators is up to `adbuddy`.
 
-`EmulatorHelperInvocation` resolves explicit Settings overrides first and otherwise
-uses `Contents/Resources/Emulator/package/dist/cli.js`. It never searches for
-helpers on PATH or in neighboring checkouts. Node is external, discovered through
-PATH, Homebrew, Volta and nvm, or selected through its explicit override. Missing or incompatible overrides fail without
-fallback. Settings displays the validated active version and paths, and successful
-checks log the same details. Overrides persist through `AppPreferences`.
-The helper receives the same SDK root and ADB executable as normal app operations.
-Command-line tools are resolved as a pair from the selected SDK, preferring
-`cmdline-tools/latest` and then the newest executable versioned pair. The creation
-window reports the selected SDK and missing tools with installation instructions.
-Java uses its explicit override, inherited JAVA_HOME, or Android Studio's runtime
-in system or user Applications. With the bundled helper, ADBuddy reads the
-system image catalog directly from sdkmanager so carriage-return progress lines
-cannot obscure a package heading. An explicitly selected helper continues to
-provide its own image catalog.
-See [bundle provenance](../vendor/emulator/README.md) for immutable helper bytes,
-published package integrity, source revision and license notices.
+The store gets device profiles and system images from `adbuddy emulator profiles` and
+`images`: installed images first, so that they can be used while the rest loads. `EmulatorImageSelection`
+picks those that suit the device and this Mac's processor.
 
-Creation refuses replacement, uses accepted licenses only, and refreshes discovery
-on success or failure. No helper progress stream or cancellation guarantee is
-assumed; the sheet remains open during an operation. ADBuddy must remain running.
+An image that is not installed is downloaded with `adbuddy emulator install-image --accept-licenses`.
+That accepts the licenses of the Android SDK, so the store asks first, through `imageToLicense`,
+and needs the ID of the very image that the person agreed to. Only
+`installSystemImageAcceptingLicenses` passes the option. Then `adbuddy emulator create` makes the
+AVD. It refuses a name that is taken. If it fails, the image stays, and trying again asks nothing.
+
+A Java home folder from Settings is passed on as `JAVA_HOME`. Without one the command looks for
+`JAVA_HOME` and Android Studio's Java by itself.
+
+## Android Auto's helper
+
+`DesktopHeadUnitService` runs the bundled JavaScript helper's commands for Android Auto with
+Node.js 24 or newer. It is the only user of `EmulatorHelperInvocation`, which takes the paths in
+Settings first and otherwise `Contents/Resources/Emulator/package/dist/cli.js`. It never looks for
+helpers on PATH or in neighboring checkouts, and a path that does not work fails without a fallback.
+See [bundle provenance](../vendor/emulator/README.md).
 
 ## Emulator tweaks integration
 
@@ -479,8 +473,7 @@ copies the installed naming runtime into its own durable backup generation.
 `DesktopHeadUnitStore` owns app-scoped setup and one cancellable DHU session.
 `AndroidAutoConfigurationView` presents installation, phone selection, setup
 guidance and Start/Stop actions inside `EmulatorCreationView`, selected through
-its device-type picker. The creation window receives the shared session store. The store uses `EmulatorCreationService` and the same
-explicit SDK, Node, Java and helper selection as emulator creation, requiring
+its device-type picker. The creation window receives the shared session store. The store uses `DesktopHeadUnitService`, requiring
 the helper's `dhu` capability. Normal app quit awaits session cleanup.
 
 The helper installs `extras;google;auto`, checks the SDK executable and starts
