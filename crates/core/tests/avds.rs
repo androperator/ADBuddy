@@ -183,6 +183,29 @@ fn leaves_an_avd_that_may_be_running() {
     it.create(&pixel(), false).unwrap();
     it.set("running", "Other");
     assert!(it.delete("Pixel").unwrap());
+
+    // It runs from the folder, which has lost its name.
+    let it = Fixture::new();
+    it.create(&pixel(), false).unwrap();
+    fs::remove_file(it.home.join("Pixel.ini")).unwrap();
+    it.set("running", "Other");
+    it.set("runs-from", "Pixel");
+    fails(it.create(&pixel(), true), Code::EmulatorAlreadyRunning);
+    assert_eq!(it.files(), ["Pixel.avd"]);
+}
+
+#[test]
+fn an_avd_is_found_from_any_folder() {
+    let mut it = Fixture::new();
+    let here = std::env::current_dir().unwrap();
+    let up: PathBuf = here.components().skip(1).map(|_| "..").collect();
+    let home = up.join(it.home.strip_prefix("/").unwrap());
+    assert!(home.is_relative());
+    it.host.vars.insert("ANDROID_AVD_HOME".into(), home.into());
+    let avd = it.create(&pixel(), false).unwrap();
+    assert!(avd.path.is_absolute(), "{avd:?}");
+    let ini = fs::read_to_string(it.home.join("Pixel.ini")).unwrap();
+    assert!(ini.contains("path=/"), "{ini}");
 }
 
 #[test]
