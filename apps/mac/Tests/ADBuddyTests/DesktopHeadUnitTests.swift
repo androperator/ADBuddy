@@ -108,6 +108,58 @@ final class DesktopHeadUnitTests: XCTestCase {
         XCTAssertNil(store.isInstalled)
     }
 
+    func testADeviceThatDoesNotAnswerSaysNothingAboutTheSDK() async {
+        for installed in [true, false] {
+            let store = store()
+            backend.statusWithoutDevice = .success(.init(installed: installed))
+            backend.status = .failure(.init(code: "ADB_FAILED", message: "ADB failed."))
+            store.selectDevice("phone")
+            await store.check(sdk: sdk)
+            XCTAssertEqual(store.isInstalled, installed)
+            XCTAssertEqual(store.message, "ADB failed.")
+            XCTAssertNil(store.app)
+        }
+        // Not even if nothing can be asked right after a download.
+        let store = store()
+        backend.statusWithoutDevice = .success(.init(installed: false))
+        await store.check(sdk: sdk)
+        XCTAssertEqual(store.isInstalled, false)
+        backend.statusWithoutDevice = backend.status
+        store.installAcceptingLicenses(sdk: sdk, javaHome: "")
+        await wait { store.message != nil }
+        XCTAssertEqual(store.isInstalled, true)
+    }
+
+    func testOpensOnePageAtATime() async {
+        let store = store()
+        store.selectDevice("phone")
+        backend.holds = true
+        store.open(.store, on: device(), sdk: sdk)
+        store.open(.store, on: device(), sdk: sdk)
+        store.start(device: device(), sdk: sdk)
+        XCTAssertNil(store.activeSerial)
+        await wait { !backend.calls.isEmpty }
+        backend.changes = [.failure(.init(code: "ADB_FAILED", message: "No page."))]
+        // This is about a device that nobody looks at anymore.
+        store.selectDevice("other")
+        backend.holds = false
+        await wait { !store.isOpening }
+        XCTAssertEqual(backend.calls, [.open(.store, "phone", despiteLease: false)])
+        XCTAssertNil(store.message)
+    }
+
+    func testQuittingDoesNotAskAboutAPage() async {
+        let store = store()
+        backend.holds = true
+        backend.leaseRefusal = .init(code: "LEASE_HELD", message: "Leased.")
+        store.open(.store, on: device(), sdk: sdk)
+        await wait { !backend.calls.isEmpty }
+        await store.stopAll()
+        backend.holds = false
+        await wait { !store.isOpening }
+        XCTAssertTrue(questions.isEmpty)
+    }
+
     func testInstallsAndThenChecks() async {
         let store = store()
         store.installAcceptingLicenses(sdk: sdk, javaHome: "/java")
@@ -234,11 +286,12 @@ private final class FakeAndroidAuto: AndroidAutoRunning {
 
     let ready = HeadUnitStatus(installed: true, androidAuto: .init(version: "14", serverRunning: true))
     lazy var status: Result<HeadUnitStatus, CommandLineToolError> = .success(ready)
+    var statusWithoutDevice: Result<HeadUnitStatus, CommandLineToolError>?
     var calls: [Call] = []
     var changes: [Result<Void, CommandLineToolError>] = []
     /// What anybody is told who does not insist.
     var leaseRefusal: CommandLineToolError?
-    /// Keeps every status back.
+    /// Keeps every status and page back.
     var holds = false
     var isRunning = false
     var startsBeforeEnd = true
@@ -249,7 +302,7 @@ private final class FakeAndroidAuto: AndroidAutoRunning {
     func headUnitStatus(device serial: String?, sdk: AndroidSDK) async -> Result<HeadUnitStatus, CommandLineToolError> {
         calls.append(.status(serial))
         while holds { try? await Task.sleep(for: .milliseconds(1)) }
-        return status
+        return serial == nil ? statusWithoutDevice ?? status : status
     }
 
     func installHeadUnitAcceptingLicenses(with tools: EmulatorToolchain) async -> Result<Void, CommandLineToolError> {
@@ -261,8 +314,9 @@ private final class FakeAndroidAuto: AndroidAutoRunning {
         _ page: AndroidAutoPage, onDevice serial: String, sdk: AndroidSDK, despiteLease: Bool
     ) async -> Result<Void, CommandLineToolError> {
         calls.append(.open(page, serial, despiteLease: despiteLease))
+        while holds { try? await Task.sleep(for: .milliseconds(1)) }
         if let leaseRefusal, !despiteLease { return .failure(leaseRefusal) }
-        return .success(())
+        return changes.isEmpty ? .success(()) : changes.removeFirst()
     }
 
     func runHeadUnit(

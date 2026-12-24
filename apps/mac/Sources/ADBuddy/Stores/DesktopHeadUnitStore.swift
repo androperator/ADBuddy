@@ -13,6 +13,7 @@ final class DesktopHeadUnitStore {
     private(set) var app: AndroidAutoApp?
     private(set) var isChecking = false
     private(set) var isInstalling = false
+    private(set) var isOpening = false
     private(set) var activeSerial: String?
     private(set) var message: String?
     private(set) var connectionEnded = false
@@ -74,7 +75,13 @@ final class DesktopHeadUnitStore {
         guard checkID == id, !Task.isCancelled else { return }
         switch result {
         case let .success(status): use(status)
-        case let .failure(error): message = message ?? error.message
+        case let .failure(error):
+            message = message ?? error.message
+            guard !selectedSerial.isEmpty else { return }
+            // The device may be the problem, and the SDK can be asked about without it.
+            let sdkOnly = await backend.headUnitStatus(device: nil, sdk: sdk)
+            guard checkID == id, !Task.isCancelled, case let .success(status) = sdkOnly else { return }
+            use(status)
         }
     }
 
@@ -98,6 +105,7 @@ final class DesktopHeadUnitStore {
             switch result {
             case .success:
                 AppLogger.emulator.info("Installed the Desktop Head Unit")
+                isInstalled = true
                 await check(sdk: sdk)
             case let .failure(error):
                 message = error.message
@@ -106,18 +114,21 @@ final class DesktopHeadUnitStore {
     }
 
     func open(_ page: AndroidAutoPage, on device: AndroidDevice, sdk: AndroidSDK?) {
-        guard let sdk, activeSerial == nil, !isShuttingDown else { return }
+        guard let sdk, activeSerial == nil, !isOpening, !isShuttingDown else { return }
+        isOpening = true
+        message = nil
         Task {
+            defer { isOpening = false }
             let result = await askingAboutLease(of: device) { [backend] despiteLease in
                 await backend.open(page, onDevice: device.serial, sdk: sdk, despiteLease: despiteLease)
             }
-            guard activeSerial == nil, selectedSerial == device.serial else { return }
-            if case let .failure(error) = result { message = error.message } else { message = nil }
+            guard selectedSerial == device.serial else { return }
+            if case let .failure(error) = result { message = error.message }
         }
     }
 
     func start(device: AndroidDevice, sdk: AndroidSDK?) {
-        guard !isInstalling, activeSerial == nil, !isShuttingDown else { return }
+        guard !isInstalling, !isOpening, activeSerial == nil, !isShuttingDown else { return }
         selectDevice(device.serial)
         forgetCheck()
         message = nil
@@ -142,7 +153,8 @@ final class DesktopHeadUnitStore {
             use(status)
             guard !Task.isCancelled else { return nil }
             guard status.installed else { return "The Desktop Head Unit is not installed." }
-            guard let app = status.androidAuto, app.canStart else { return (status.androidAuto ?? .init(version: nil)).guidance }
+            let app = status.androidAuto ?? .init(version: nil)
+            guard app.canStart else { return app.guidance }
         }
         AppLogger.emulator.info("Starting the Desktop Head Unit")
         let result = await askingAboutLease(of: device) { [backend] despiteLease in
@@ -166,7 +178,7 @@ final class DesktopHeadUnitStore {
 
     /// Nil if the person chose not to disturb whoever has the device.
     private func askingAboutLease<Value>(
-        of device: AndroidDevice, _ action: (_ despiteLease: Bool) async -> Result<Value, CommandLineToolError>
+        of device: AndroidDevice, _ action: @MainActor (_ despiteLease: Bool) async -> Result<Value, CommandLineToolError>
     ) async -> Result<Value, CommandLineToolError>? {
         let result = await action(false)
         guard case let .failure(error) = result, error.isAboutLease, !Task.isCancelled, !isShuttingDown else { return result }

@@ -13,7 +13,7 @@ struct AndroidAutoConfigurationView: View {
 
     private var availableDevices: [AndroidDevice] { devices.devices.filter(\.supportsSystemActions) }
     private var device: AndroidDevice? { availableDevices.first { $0.serial == serial } }
-    private var canCheck: Bool { store.activeSerial == nil && !store.isChecking && !store.isInstalling }
+    private var canCheck: Bool { store.activeSerial == nil && !store.isChecking && !store.isInstalling && !store.isOpening }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -114,14 +114,14 @@ struct AndroidAutoConfigurationView: View {
         } else if let app = store.app {
             if !app.isFull {
                 statusRow("Android Auto", value: app.version == nil ? "Not installed" : "Update required") {
-                    Button("Open Google Play") { open(.store) }
+                    Button("Open Google Play") { open(.store) }.disabled(store.isOpening)
                 }
             } else if app.serverRunning == true {
                 Label("Server detected", systemImage: "checkmark.circle")
             } else {
                 statusRow("Android Auto", value: "Installed") { EmptyView() }
                 statusRow("Head unit server", value: app.serverRunning == false ? "Not running" : "Couldn’t check") {
-                    Button("Open Settings") { open(.settings) }
+                    Button("Open Settings") { open(.settings) }.disabled(store.isOpening)
                 }
             }
         } else if serial.isEmpty {

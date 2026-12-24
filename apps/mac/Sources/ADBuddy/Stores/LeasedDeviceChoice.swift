@@ -11,7 +11,7 @@ enum LeasedDeviceChoice {
         let alert = NSAlert()
         alert.messageText = "“\(deviceName)” May Be in Use"
         alert.informativeText = "\(reason)\n\n\(harm)"
-        // Return presses the first one, so it is one that disturbs nobody.
+        // Return presses the first one, unless that is Cancel, which has Escape. Neither key disturbs anybody.
         let buttons: [(String, Self)] = if let viewOnly {
             [(viewOnly, .viewOnly), ("Continue Anyway", .continueAnyway), ("Cancel", .cancel)]
         } else {

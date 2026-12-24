@@ -30,12 +30,11 @@ final class NodeLocatorTests: XCTestCase {
 
     func testFindsTheNewestNodeOfNvmAndPrefersThePath() throws {
         XCTAssertThrowsError(try find()) { XCTAssertTrue($0.localizedDescription.contains("Install it")) }
-        let old = try install(".nvm/versions/node/v9.9.0/bin/node")
-        let new = try install(".nvm/versions/node/v24.10.0/bin/node")
+        _ = try install(".nvm/versions/node/v9.9.0/bin/node")
+        _ = try install(".nvm/versions/node/v24.10.0/bin/node")
         _ = try install(".nvm/versions/node/v24.9.0/bin/node")
         // The test's folder may be reached through a link.
         XCTAssertTrue(try find().hasSuffix("/v24.10.0/bin/node"))
-        XCTAssertNotEqual(old, new)
         let onPath = try install("tools/node")
         XCTAssertEqual(try find(searching: home.appendingPathComponent("tools").path), onPath)
     }

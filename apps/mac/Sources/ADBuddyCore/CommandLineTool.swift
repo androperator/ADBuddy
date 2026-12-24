@@ -156,6 +156,8 @@ public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
     static let noCatalog = Self(message: "ADBuddy could not read what the Android SDK offers.")
     static let emulatorCommandStopped = Self(message: "ADBuddy stopped unexpectedly while it changed the emulator.")
     static let noHeadUnitStatus = Self(message: "ADBuddy could not check Android Auto.")
+    static let headUnitDownloadStopped = Self(message: "The download stopped unexpectedly.")
+    static let androidAutoNotOpened = Self(message: "ADBuddy could not open Android Auto on the device.")
     static let headUnitStopped = Self(message: "The Desktop Head Unit stopped unexpectedly.")
     static let noScreenshot = Self(message: "The screenshot stopped unexpectedly.")
 }
@@ -302,7 +304,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
     ) async -> Result<Void, CommandLineToolError> {
         await reply(
             to: ["head-unit", "install", "--sdk=\(tools.sdk.rootPath)", "--accept-licenses"], java: tools.javaHome,
-            orElse: .headUnitStopped
+            orElse: .headUnitDownloadStopped
         ).flatMap(\.success)
     }
 
@@ -312,7 +314,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         await reply(
             to: ["head-unit", "open", page.rawValue, "--sdk=\(sdk.rootPath)", "--device=\(serial)"]
                 + (despiteLease ? ["--ignore-lease"] : []),
-            orElse: .noHeadUnitStatus
+            orElse: .androidAutoNotOpened
         ).flatMap(\.success)
     }
 

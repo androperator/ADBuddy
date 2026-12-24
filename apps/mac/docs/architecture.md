@@ -478,6 +478,7 @@ The store reaches the command through `AndroidAutoRunning`:
   certainly does not run prevents that. An answer that the device does not give does not.
 - If somebody else has leased the device, the store asks before it starts the head unit or opens
   something on the device. There is no view-only choice.
+- If the device does not answer, the store asks about the SDK alone.
 - An answer about a device that is no longer selected is dropped. A message stays during automatic
   checks, until the person checks again or chooses another device.
 - Both windows show the same selected device, which stays the session's while that runs. Closing a
