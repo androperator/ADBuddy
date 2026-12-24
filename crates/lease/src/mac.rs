@@ -8,11 +8,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use adbuddy_core::adb::{Adb, Session};
+use adbuddy_core::avd_files::{self, Built, Trash};
 use adbuddy_core::host::Host;
 use adbuddy_core::process::Cancel;
 use adbuddy_core::wire::{self, Console};
 
 use crate::avds::{self, Avd};
+use crate::change::Files;
 use crate::endpoint;
 use crate::error::Refusal;
 use crate::host::{self, Lookup};
@@ -146,6 +148,24 @@ impl World for Mac {
 
     fn avds(&self) -> Answer<Vec<Avd>> {
         avds::discover(&self.avd_home)
+    }
+
+    fn avd_home(&self) -> PathBuf {
+        self.avd_home.clone()
+    }
+
+    fn avd_files(&self, name: &str) -> Answer<Files> {
+        let folder = self.avd_home.join(format!("{name}.avd"));
+        let resolved = fs::canonicalize(&folder).unwrap_or(folder.clone());
+        Ok(Files {
+            name: adbuddy_core::avds::spelled(&self.avd_home, name).map_err(reason)?,
+            folder: resolved.to_string_lossy().into_owned(),
+            has_folder: folder.symlink_metadata().is_ok(),
+        })
+    }
+
+    fn swap(&self, _: &Section, name: &str, built: Option<&Built>) -> Result<Trash> {
+        Ok(avd_files::swap(&self.avd_home, name, built)?)
     }
 
     fn sdk_files_consistent(

@@ -35,8 +35,10 @@ fn everything() -> bool {
 }
 
 /// Whether to run every situation that has this in its name, to look into some of them.
+/// Several parts are separated by semicolons.
 fn is_asked_for(name: &str) -> bool {
-    std::env::var("ADBUDDY_EVERY_SITUATION").is_ok_and(|part| name.contains(&part))
+    std::env::var("ADBUDDY_EVERY_SITUATION")
+        .is_ok_and(|parts| parts.split(';').any(|part| name.contains(part)))
 }
 
 fn hash(text: &str) -> u64 {
@@ -428,6 +430,69 @@ fn beginnings() -> Vec<Value> {
     scenarios
 }
 
+/// `N` is a new name.
+fn changes_of_avds() -> Vec<Value> {
+    let new = ["/avds/N.ini", "/avds/N.avd"];
+    let mut circumstances = circumstances();
+    circumstances.retain(|(name, _)| !name.contains("marker") && !name.contains("SDK"));
+    let other_home = json!({ "avdList": [
+        { "name": "P", "path": "/else/P.avd", "api": 35, "form": "phone", "playStore": false },
+    ] });
+    circumstances.extend([
+        (
+            "the AVD and its files are gone",
+            json!({ "avdList": [], "missing": ["/avds/P.ini", "/avds/P.avd"] }),
+        ),
+        (
+            "the AVD's folder is gone",
+            json!({ "avdList": [], "missing": ["/avds/P.avd"] }),
+        ),
+        (
+            "only the AVD's folder is left",
+            json!({ "avdList": [], "missing": ["/avds/P.ini"] }),
+        ),
+        ("the AVD's folder is elsewhere", other_home),
+        (
+            "the AVD's folder is that of the new name",
+            json!({ "avdList": [
+                { "name": "P", "path": "/avds/N.avd", "api": 35, "form": "phone", "playStore": false },
+            ] }),
+        ),
+    ]);
+    for (_, changes) in &mut circumstances {
+        let mut missing: Vec<Value> = changes["missing"].as_array().cloned().unwrap_or_default();
+        missing.extend(new.map(Value::from));
+        changes["missing"] = missing.into();
+        changes["sdkFilesWhole"] = true.into();
+    }
+    let mut all = scenarios(
+        &[
+            json!({ "name": "create", "avd": "P" }),
+            json!({ "name": "create", "avd": "P", "replace": true }),
+            json!({ "name": "delete", "avd": "P" }),
+        ],
+        &circumstances,
+    );
+    // Little about the other AVD matters to these.
+    circumstances.retain(|(name, _)| {
+        ["", "adb is down", "the Mac's boot cannot be read"].contains(name)
+            || name.contains("new name")
+    });
+    all.extend(scenarios(
+        &[
+            json!({ "name": "create", "avd": "N" }),
+            json!({ "name": "create", "avd": "N", "replace": true }),
+        ],
+        &circumstances,
+    ));
+    all
+}
+
+#[test]
+fn changes_avds_as_the_published_versions_do() {
+    compare(&changes_of_avds(), [7, 5]);
+}
+
 fn run_old(version: &str, scenarios: &[Value]) -> Vec<Value> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/old-engines");
     assert!(
@@ -531,13 +596,15 @@ fn lost_details(scenario: &Value, old: &Value, new: &Value) -> Vec<String> {
         lost.retain(|(name, _)| name != "retryable");
     }
     // An AVD's name is always called that, and a reservation's ID is of no use to anyone.
-    if ["start", "stop"]
+    if ["start", "stop", "create", "delete"]
         .iter()
         .any(|name| scenario["operation"]["name"] == *name)
     {
         lost.retain(|(name, value)| match name.as_str() {
             "name" => !value.is_null() && new.get("avd") != Some(value),
             "record" => false,
+            // It may name what uses the AVD, not what is in the way of its new folder.
+            "path" => !scenario["name"].as_str().unwrap().contains(MOVED),
             _ => true,
         });
     }
@@ -743,6 +810,16 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
     {
         return Some(reason);
     }
+    if operation["name"] == "check" && could_not_tell && explain_check(scenario, old, new) {
+        return Some("a check does not need to know about other emulators and processes");
+    }
+    if ["create", "delete"]
+        .iter()
+        .any(|name| operation["name"] == *name)
+        && let Some(reason) = explain_change(scenario, old, new)
+    {
+        return Some(reason);
+    }
     if ["start", "stop"]
         .iter()
         .any(|name| operation["name"] == *name)
@@ -937,6 +1014,102 @@ fn explain_start_or_stop(
     None
 }
 
+/// Whether the new one rightly knows more about the lease than that something else failed.
+fn explain_check(scenario: &Value, old: &Value, new: &Value) -> bool {
+    let (mut old, mut unanswered) = (without_time(old), without_time(new));
+    old["result"] = Value::Null;
+    unanswered["result"] = Value::Null;
+    if old != unanswered {
+        return false;
+    }
+    let recorded = scenario["records"].as_object().unwrap();
+    let lease = recorded.values().find(|it| it["id"] == LEASE).unwrap();
+    let emulators = scenario["world"]["emulators"].as_array().unwrap();
+    let Some(own) = emulators.iter().find(|it| it["serial"] == lease["serial"]) else {
+        return false;
+    };
+    let session = &lease["session"];
+    let is_own = own["pid"] == session["process"]["pid"] && own["avd"] == lease["avd"];
+    let is_confirmed = is_own && own["marker"] == LEASE && own["bootId"] == session["bootId"];
+    match new["result"]["code"].as_str() {
+        None => is_confirmed,
+        Some("LEASE_EXPIRED") => is_confirmed && lease["expiresAt"] == RECENT,
+        Some("LEASE_BOOT_UNCONFIRMED") => is_own && own["guestHangs"] == true,
+        Some("LEASE_MARKER_MISMATCH") => {
+            is_own && own["guestHangs"] != true && own["marker"] != LEASE
+        }
+        Some("LEASE_REBOOTED") => {
+            is_own && own["marker"] == LEASE && own["bootId"] != session["bootId"]
+        }
+        _ => false,
+    }
+}
+
+/// Of a situation where the AVD is not in the folder that a new one would get.
+const MOVED: &str = "| the AVD's folder is ";
+
+fn explain_change(scenario: &Value, old: &Value, new: &Value) -> Option<&'static str> {
+    let (old_code, new_code) = (&old["result"]["code"], &new["result"]["code"]);
+    let is_named = |part: &str| scenario["name"].as_str().unwrap().ends_with(part);
+    let events = |it: &Value| it["events"].as_array().unwrap().clone();
+    let operation = &scenario["operation"];
+    let done = if operation["name"] == "delete" {
+        "delete"
+    } else {
+        "create"
+    };
+    let done = Value::from(format!("{done} {}", operation["avd"].as_str().unwrap()));
+    let with_done = |it: &Value| [events(it), vec![done.clone()]].concat();
+    if is_named("the Mac's boot cannot be read")
+        && old_code == "ADB_QUERY_FAILED"
+        && new["result"] == json!({ "ok": { "done": true } })
+        && with_done(old) == events(new)
+        && new["records"] == old["records"]
+    {
+        return Some("a change of an AVD files no record, so the Mac's boot does not matter");
+    }
+    if new_code == "AVD_FOLDER_SHARED" {
+        if old_code == "INVALID_ARGUMENT" && old["events"] == new["events"] {
+            return Some("a folder that another AVD uses has its own error");
+        }
+        if is_named("the AVD has a second name")
+            && old_code.is_null()
+            && events(old) == with_done(new)
+        {
+            return Some("an AVD is not deleted if another one uses its folder");
+        }
+    }
+    let recorded = scenario["records"].as_object().unwrap();
+    if done.as_str().unwrap().starts_with("delete")
+        && old_code.is_null()
+        && new_code == "LEASE_RESERVED"
+        && events(old) == with_done(new)
+        && new["records"] == old["records"]
+        && recorded
+            .values()
+            .any(|it| it["avd"] != operation["avd"] && it["path"] == "/avds/P.avd")
+    {
+        return Some("a folder that a record of another AVD is about is not deleted");
+    }
+    let refusals = [
+        "ADB_QUERY_FAILED",
+        "EMULATOR_ALREADY_RUNNING",
+        "LEASE_CONFLICTING_RECORDS",
+        "LEASE_HELD",
+        "LEASE_RESERVED",
+    ];
+    let is_refusal = |code: &Value| refusals.iter().any(|refusal| code == refusal);
+    if scenario["name"].as_str().unwrap().contains(MOVED)
+        && is_refusal(old_code)
+        && is_refusal(new_code)
+        && old["events"] == new["events"]
+        && (keeps_leases(scenario, new) || old["records"] == new["records"])
+    {
+        return Some("what uses the AVD is named before what is in the way of its new folder");
+    }
+    None
+}
+
 fn explain_beginning(scenario: &Value, old: &Value, new: &Value) -> Option<&'static str> {
     let changed = |path: &str, value: Value| {
         let mut old = old.clone();
@@ -1036,7 +1209,7 @@ fn in_parallel<T: Send>(scenarios: &[Value], run: impl Fn(&[Value]) -> Vec<T> + 
 #[test]
 fn deals_with_leases_as_the_published_versions_do() {
     let scenarios = scenarios(&operations(), &circumstances());
-    compare(&scenarios, [10, 7]);
+    compare(&scenarios, [11, 8]);
 }
 
 #[test]

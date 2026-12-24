@@ -12,12 +12,14 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use adbuddy_core::Code;
+use adbuddy_core::avd_files::{Built, Trash};
 use adbuddy_core::emulator::{Mode, Which};
 use adbuddy_core::process::Cancel;
 use adbuddy_core::wire;
 use adbuddy_lease::acquire::{Request, Wanted};
 use adbuddy_lease::avds::{Avd, Form};
 use adbuddy_lease::boot::Start;
+use adbuddy_lease::change::Files;
 use adbuddy_lease::engine::Engine;
 use adbuddy_lease::host::{Listed, Lookup, Process};
 use adbuddy_lease::launch::{Journal, Outcome};
@@ -31,6 +33,7 @@ use adbuddy_lease::{Error, Result};
 use serde_json::{Map, Value, json};
 
 const MARKER: &str = "/data/local/tmp/androperator-lease";
+const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 const PROBE: &str = "getprop ro.serialno; getprop ro.product.model; getprop ro.kernel.qemu; getprop ro.boot.qemu; cat /proc/sys/kernel/random/boot_id";
 
 /// What a run panics with at the moment it is to die.
@@ -53,6 +56,8 @@ pub struct Simulation {
     pub on_id: RefCell<Option<OnSleep>>,
     /// Called once phones were read, each time.
     pub on_read: RefCell<Option<OnSleep>>,
+    /// Called once, while an AVD is being made without the lock.
+    pub on_build: RefCell<Option<OnSleep>>,
     /// The scenario's `world`, changed as things happen.
     world: RefCell<Value>,
     start: i64,
@@ -84,6 +89,7 @@ impl Simulation {
             on_step: RefCell::default(),
             on_id: RefCell::default(),
             on_read: RefCell::default(),
+            on_build: RefCell::default(),
             world: RefCell::new(world.clone()),
             start: clock,
             clock: Cell::new(clock),
@@ -328,6 +334,60 @@ impl World for Simulation {
             play_store: is(&avd["playStore"]),
         };
         Ok(self.list("avdList").into_iter().map(avd).collect())
+    }
+
+    fn avd_home(&self) -> PathBuf {
+        "/avds".into()
+    }
+
+    fn avd_files(&self, name: &str) -> Answer<Files> {
+        self.check_lock_is_held();
+        self.check("avdFiles")?;
+        let folder = format!("/avds/{name}.avd");
+        let avds = self
+            .list("avdList")
+            .into_iter()
+            .map(|avd| text(&avd["name"]));
+        let spelled = avds.into_iter().find(|avd| avd.eq_ignore_ascii_case(name));
+        let has_name = !self.is_missing(&format!("/avds/{name}.ini"));
+        Ok(Files {
+            name: has_name.then(|| spelled.unwrap_or_else(|| name.into())),
+            has_folder: !self.is_missing(&folder),
+            folder,
+        })
+    }
+
+    fn swap(&self, _: &Section, name: &str, built: Option<&Built>) -> Result<Trash> {
+        self.step();
+        self.check_lock_is_held();
+        let folder = format!("/avds/{name}.avd");
+        let mut avds = self.list("avdList");
+        let path = avds.iter().find(|avd| avd["name"] == name);
+        // The real one looks into more ways of sharing a folder. Without an AVD of its own, a
+        // name can be deleted, which leaves the folder to the AVD that has it.
+        let path = match path {
+            Some(avd) => Some(text(&avd["path"])),
+            None => built.is_some().then(|| folder.clone()),
+        };
+        if path.is_some_and(|path| {
+            avds.iter()
+                .any(|avd| avd["name"] != name && avd["path"] == *path)
+        }) {
+            let error = adbuddy_core::Error::new(Code::AvdFolderShared, "shared");
+            return Err(error.into());
+        }
+        if self.check("swap").is_err() {
+            let error = adbuddy_core::Error::new(Code::AndroidAvdCreateFailed, "swap");
+            return Err(error.into());
+        }
+        avds.retain(|avd| avd["name"] != name);
+        if built.is_some() {
+            avds.push(json!({ "name": name, "path": folder, "playStore": false }));
+        }
+        self.replace("avdList", avds.into());
+        let done = if built.is_some() { "create" } else { "delete" };
+        self.events.borrow_mut().push(format!("{done} {name}"));
+        Ok(Trash::default())
     }
 
     fn sdk_files_consistent(&self, _: SdkOperation, _: &str, _: &str) -> Answer<bool> {
@@ -591,11 +651,11 @@ impl World for Simulation {
                 exit_code: 0,
             })
         };
-        if command == "cat /proc/sys/kernel/random/boot_id" {
+        if command == format!("cat {BOOT_ID}") {
             return ok(format!("{}\n", text(&emulator["bootId"])));
         }
-        if command == format!("cat {MARKER} 2>/dev/null") {
-            return ok(format!("{marker}\n"));
+        if command == format!("cat {MARKER} 2>/dev/null; echo ==; cat {BOOT_ID}") {
+            return ok(format!("{marker}\n==\n{}\n", text(&emulator["bootId"])));
         }
         if command == "getprop sys.boot_completed" {
             let is_up = self.clock.get() >= emulator["bootedAt"].as_i64().unwrap_or(0);
@@ -720,6 +780,26 @@ impl Situation {
                 let avd = operation["avd"].as_str().map(|avd| Which::Avd(avd.into()));
                 let which = avd.unwrap_or_else(|| Which::Serial(text(&operation["serial"])));
                 engine.stop_emulator(&which).map(|it| json!(it))
+            }
+            "create" => {
+                let folder = self.leases().with_file_name("new");
+                let build = |_: &std::path::Path, name: &str| {
+                    self.world.check_lock_is_free();
+                    if let Some(on_build) = self.world.on_build.take() {
+                        on_build(&self.world);
+                    }
+                    Ok(Built::begin(&folder, name).unwrap())
+                };
+                let done = engine.create_avd(
+                    &text(&operation["avd"]),
+                    operation["replace"] == true,
+                    build,
+                );
+                done.map(|_| json!({ "done": true }))
+            }
+            "delete" => {
+                let done = engine.delete_avd(&text(&operation["avd"]));
+                done.map(|_| json!({ "done": true }))
             }
             "recover" => engine.recover(operation["avd"].as_str().unwrap()).map(
                 |entries| json!({ "avd": operation["avd"], "recovered": true, "records": entries }),

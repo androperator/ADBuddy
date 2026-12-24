@@ -31,9 +31,17 @@ pub enum Code {
     // Emulators and leases. Older tools use the same names.
     /// This Mac could not answer a question that a decision depends on.
     AdbQueryFailed,
+    AndroidAvdAlreadyExists,
+    AndroidAvdCreateFailed,
+    /// The SDK's lists of system images or device profiles cannot be had.
+    AndroidCatalogQueryFailed,
     AndroidSdkToolMissing,
+    AndroidSystemImageInstallFailed,
+    /// Deleting the AVD would delete something else too.
+    AvdFolderShared,
     EmulatorAlreadyRunning,
     EmulatorBootTimeout,
+    EmulatorDeleteFailed,
     EmulatorNotFound,
     EmulatorNotRunning,
     /// The emulator runs, but its settings could not be changed.
@@ -72,6 +80,7 @@ pub enum Code {
     PhoneOnHold,
     /// It cannot be told which phone this is.
     PhoneUnidentified,
+    SystemImageNotInstalled,
 }
 
 #[derive(Clone, Debug, PartialEq)]

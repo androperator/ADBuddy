@@ -419,3 +419,101 @@ fn emulators_start_and_stop_beside_leases() {
     fails("start Pixel", "LEASE_MAINTENANCE");
     fails("stop Pixel", "LEASE_MAINTENANCE");
 }
+
+/// An SDK with a stand-in for its `avdmanager`.
+fn add_sdk(it: &Fixture) -> PathBuf {
+    let sdk = it.folder.path().join("sdk");
+    let bin = sdk.join("cmdline-tools/latest/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(sdk.join("system-images/android-36/default/arm64-v8a")).unwrap();
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/avdmanager");
+    std::os::unix::fs::symlink(real, bin.join("avdmanager")).unwrap();
+    sdk
+}
+
+fn create(it: &Fixture, sdk: &Path, name: &str) -> Command {
+    let options = "--image system-images;android-36;default;arm64-v8a --profile pixel_9";
+    let args = format!("create {name} {options} --sdk {}", sdk.display());
+    it.command_of("emulator", &args)
+}
+
+fn avd_files(it: &Fixture) -> Vec<String> {
+    let entries = std::fs::read_dir(it.folder.path().join("avd")).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let mut names: Vec<_> = names.collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn creates_and_deletes_avds_beside_leases() {
+    let it = Fixture::new();
+    let sdk = add_sdk(&it);
+    let made = reply(&mut create(&it, &sdk, "New"));
+    assert_eq!(made["data"]["name"], "New", "{made}");
+    assert_eq!(
+        made["data"]["systemImage"],
+        "system-images;android-36;default;arm64-v8a"
+    );
+    let files = ["New.avd", "New.ini", "Pixel.avd", "Pixel.ini"];
+    assert_eq!(avd_files(&it), files);
+    let again = reply(&mut create(&it, &sdk, "new"));
+    assert_eq!(
+        again["error"]["code"], "ANDROID_AVD_ALREADY_EXISTS",
+        "{again}"
+    );
+    let deleted = reply(&mut it.command_of("emulator", "delete new"));
+    assert_eq!(deleted["data"], json!({ "avd": "New", "deleted": true }));
+    assert_eq!(avd_files(&it), ["Pixel.avd", "Pixel.ini"]);
+    let records = std::fs::read_dir(it.root().join("leases")).unwrap();
+    assert_eq!(records.count(), 0);
+}
+
+#[test]
+fn others_go_on_while_an_avd_is_made() {
+    let it = Fixture::new();
+    let sdk = add_sdk(&it);
+    std::fs::write(sdk.join("slow"), "").unwrap();
+    let mut first = create(&it, &sdk, "New");
+    let mut first = first.stdout(std::process::Stdio::null()).spawn().unwrap();
+    while !sdk.join("is-slow").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::fs::remove_file(sdk.join("slow")).unwrap();
+    // It holds no lock, and nobody sees what it has so far.
+    let status = it.data("status --timeout 5s");
+    assert_eq!(status["avds"].as_array().unwrap().len(), 1, "{status}");
+    let second = reply(&mut create(&it, &sdk, "New"));
+    assert_eq!(second["ok"], true, "{second}");
+
+    // One that is killed leaves the AVDs as they are, and only its own folder.
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let files = avd_files(&it);
+    let (left, files): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .partition(|name| name.starts_with(".adbuddy-new-"));
+    assert_eq!(left.len(), 1);
+    assert_eq!(files, ["New.avd", "New.ini", "Pixel.avd", "Pixel.ini"]);
+}
+
+#[test]
+fn only_one_of_two_makes_an_avd() {
+    let it = Fixture::new();
+    let sdk = add_sdk(&it);
+    let mut codes: Vec<_> = std::thread::scope(|scope| {
+        let run = || scope.spawn(|| reply(&mut create(&it, &sdk, "New")));
+        let runs = [run(), run(), run()];
+        let replies = runs.map(|run| run.join().unwrap());
+        replies
+            .map(|reply| reply["error"]["code"].to_string())
+            .into()
+    });
+    codes.sort();
+    let taken = "\"ANDROID_AVD_ALREADY_EXISTS\"";
+    assert_eq!(codes, [taken, taken, "null"]);
+    assert_eq!(
+        avd_files(&it),
+        ["New.avd", "New.ini", "Pixel.avd", "Pixel.ini"]
+    );
+}

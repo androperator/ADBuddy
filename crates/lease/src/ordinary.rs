@@ -214,7 +214,7 @@ impl Engine<'_> {
                     }
                     Ok(DeviceState::Foreign(not_ours)) => {
                         held.disown(not_ours)?;
-                        true
+                        return Err(with_log(replaced(avd, serial)).into());
                     }
                     Ok(DeviceState::Absent) => {
                         match held.wait_until_gone(GONE_WAIT, Waivers::default()) {
@@ -305,14 +305,20 @@ impl Engine<'_> {
             cancel: None,
         };
         // If this fails, the reservation runs out by itself.
-        let _ = Fleet::open_within(LAST_LOCK_WAIT, &engine).and_then(|fleet| {
-            if let Some(held) = boot.find(&fleet).filter(is_booting)
-                && let (held, Ok(DeviceState::OwnRegistered(_))) = held.classify()?
-            {
-                held.let_run()?;
+        let is_foreign = Fleet::open_within(LAST_LOCK_WAIT, &engine).and_then(|fleet| {
+            let Some(held) = boot.find(&fleet).filter(is_booting) else {
+                return Ok(false);
+            };
+            match held.classify()? {
+                (held, Ok(DeviceState::OwnRegistered(_))) => held.let_run().map(|_| false),
+                (held, Ok(DeviceState::Foreign(not_ours))) => held.disown(not_ours).map(|_| true),
+                _ => Ok(false),
             }
-            Ok(())
         });
+        if is_foreign.is_ok_and(|it| it) {
+            // Theirs is not for the caller to stop.
+            return about(replaced(avd, &boot.place.serial).into(), avd, boot);
+        }
         let message = format!("Canceled, but the emulator for {avd} is still starting.");
         about(Refusal::new(Code::Canceled, message).into(), avd, boot)
     }
@@ -573,7 +579,7 @@ fn not_ready(lease: &str, held: &Held) -> Refusal {
         .with("state", state)
 }
 
-fn no_avd(name: &str) -> Refusal {
+pub(crate) fn no_avd(name: &str) -> Refusal {
     Refusal::new(
         Code::EmulatorNotFound,
         format!("This Mac has no AVD named {name}."),

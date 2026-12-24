@@ -9,7 +9,7 @@ use adbuddy_core::process::Cancel;
 use serde::Serialize;
 
 use crate::error::Refusal;
-use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Gone, Held, MARKER, NotOurs, Waivers};
+use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Gone, Held, NotOurs, Waivers};
 use crate::records::{Kind, LeaseState, Owner, Place, Record, Session, name_key};
 use crate::store::{LOCK_WAIT, Store};
 use crate::time::Time;
@@ -129,7 +129,11 @@ impl Engine<'_> {
         }
 
         let own = |cannot: CannotTell| cannot.refusal().with("lease", lease);
-        if !fleet.view.lists(&held.path, &place.serial).map_err(own)? {
+        if !fleet
+            .view
+            .lists_this(&held.path, &place.serial)
+            .map_err(own)?
+        {
             if fleet.view.matches(session.process) {
                 return Err(Refusal::new(
                     Code::AdbQueryFailed,
@@ -144,22 +148,14 @@ impl Engine<'_> {
             }
             return Err(wrong(format!("{} does not run {}.", place.serial, held.avd)).into());
         }
-        let process = fleet.view.emulator_process(place, &names).map_err(own)?;
-        if process.identity != session.process {
+        let is_served = fleet.view.is_served_by(session.process, place, &names);
+        if !is_served.map_err(own)? {
             return Err(wrong(format!("Another emulator runs as {} now.", place.serial)).into());
         }
         // It is this lease's emulator. If Android does not answer, it hangs, and only the
         // holder can do something about that.
-        let marker = self
-            .world
-            .shell(&place.serial, &format!("cat {MARKER} 2>/dev/null"))
-            .map_err(|message| {
-                own(CannotTell::Guest {
-                    serial: place.serial.clone(),
-                    message: format!("Cannot read the lease marker: {message}"),
-                })
-            })?;
-        if String::from_utf8_lossy(&marker.stdout).trim() != lease {
+        let (mark, boot_id) = fleet.view.mark_and_boot(&place.serial).map_err(own)?;
+        if mark != lease {
             return Err(Refusal::new(
                 Code::LeaseMarkerMismatch,
                 format!("{} is marked for another lease.", place.serial),
@@ -167,8 +163,7 @@ impl Engine<'_> {
             .with("lease", lease)
             .into());
         }
-        // Read after the marker, so that a restart in between shows.
-        let boot_id = fleet.view.guest_boot(&place.serial).map_err(own)?;
+        let boot_id = boot_id.map_err(own)?;
         if session.boot_id.as_ref() != Some(&boot_id) {
             return Err(Refusal::new(
                 Code::LeaseRebooted,

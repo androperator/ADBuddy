@@ -99,7 +99,9 @@ impl Android {
         if marker.0 != pid {
             *marker = (pid, String::new());
         }
-        let output = if command.ends_with("boot_id") {
+        let output = if command.contains("; echo ==; ") {
+            format!("{}\n==\n{}", marker.1, Self::boot_id(pid))
+        } else if command.ends_with("boot_id") {
             Self::boot_id(pid)
         } else if command.ends_with("getprop sys.boot_completed") {
             let is_booted = self.is_booted.load(Ordering::SeqCst);

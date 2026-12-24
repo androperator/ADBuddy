@@ -75,35 +75,65 @@ pub fn list(host: &Host) -> Result<AvdList> {
         },
         avds: Vec::new(),
     };
+    match names_in(&path)? {
+        Some(names) => result.avds = names.iter().map(|name| read(&path, name)).collect(),
+        None => result.avd_home.exists = false,
+    }
+    Ok(result)
+}
+
+/// The AVDs of one AVD home, by name.
+pub fn list_in(home: &Path) -> Result<Vec<Avd>> {
+    let names = names_in(home)?.unwrap_or_default();
+    Ok(names.iter().map(|name| read(home, name)).collect())
+}
+
+/// How `name` is spelled in the AVD home, if anything there has it. Most Macs take small
+/// and capital letters for the same.
+pub fn spelled(home: &Path, name: &str) -> Result<Option<String>> {
+    let names = names_in(home)?.unwrap_or_default();
+    let exact = names.iter().find(|it| *it == name);
+    Ok(exact.cloned().or_else(|| {
+        let file = home.join(format!("{name}.ini"));
+        file.symlink_metadata().ok()?;
+        let mut names = names.into_iter();
+        names.find(|it| it.to_lowercase() == name.to_lowercase())
+    }))
+}
+
+/// `None` if there is no such folder.
+fn names_in(home: &Path) -> Result<Option<Vec<String>>> {
     let unreadable = |error: std::io::Error| {
         Error::new(
             Code::AvdHomeUnreadable,
             format!("Could not read the AVD folder: {error}"),
         )
-        .with("avdHome", path.to_string_lossy())
+        .with("avdHome", home.to_string_lossy())
     };
-    let entries = match std::fs::read_dir(&path) {
+    let entries = match std::fs::read_dir(home) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            result.avd_home.exists = false;
-            return Ok(result);
-        }
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(unreadable(error)),
     };
+    let mut names = Vec::new();
     for entry in entries {
         let file = entry.map_err(unreadable)?.path();
         if file.extension().is_some_and(|extension| extension == "ini")
             && let Some(name) = file.file_stem().and_then(|name| name.to_str())
         {
-            result.avds.push(read(&path, name));
+            names.push(name.to_owned());
         }
     }
-    result.avds.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(result)
+    names.sort();
+    Ok(Some(names))
 }
 
-fn home(host: &Host) -> Result<(PathBuf, HomeSource)> {
-    let folder = |name| host.var(name).map(PathBuf::from);
+pub(crate) fn home(host: &Host) -> Result<(PathBuf, HomeSource)> {
+    // An AVD's `.ini` file has to name its folder from the root.
+    let folder = |name| {
+        let path = PathBuf::from(host.var(name)?);
+        Some(std::path::absolute(&path).unwrap_or(path))
+    };
     if let Some(path) = folder("ANDROID_AVD_HOME") {
         Ok((path, HomeSource::AndroidAvdHome))
     } else if let Some(path) = folder("ANDROID_USER_HOME") {
