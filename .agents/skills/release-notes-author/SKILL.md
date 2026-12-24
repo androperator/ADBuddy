@@ -52,7 +52,8 @@ version bumps do not show up as changelog-worthy documentation work.
 |---|---|
 | `apps/mac/Sources/ADBuddy/Views/DevicesView.swift` | keep: app |
 | `apps/mac/Sources/ADBuddyCore/Device.swift` | keep: app and mcp |
-| `apps/mac/Sources/ADBuddyMCP/Server.swift` | keep: mcp |
+| `apps/mac/Sources/ADBuddyMCP/Server.swift`, until 1.0 | keep: mcp |
+| `crates/cli/src/mcp/mod.rs` | keep: app and mcp |
 | Deleted `apps/mac/Sources/ADBuddy/Views/OldView.swift` | keep: app |
 | `apps/mac/docs/mcp.md` or `README.md` | keep: docs |
 | `apps/mac/vendor/emulator/manifest.json` | keep: app |
@@ -119,7 +120,7 @@ Apply these rules in order: if breaking changes exist, lead with them. If one su
 
 - **Added:** ...
 
-### MCP Helper
+### MCP Server
 
 - **Added:** ...
 

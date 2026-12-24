@@ -6,7 +6,7 @@ description: Prepare, publish, or resume an ADBuddy release end to end, includin
 # ADBuddy releases
 
 `VERSION` is the Mac app's release version source of truth. The packaging scripts use it
-for app bundle metadata and archive names. The MCP server and current release
+for app bundle metadata and archive names. The current release
 examples must remain synchronized. Read [release.md](../../../apps/mac/docs/release.md)
 for signing, notarization, and distribution requirements.
 
@@ -45,7 +45,7 @@ on resume.
    ```
 
    The helper validates the current synchronized version and updates only
-   `VERSION`, MCP `serverInfo`, current release-document examples, and the
+   `VERSION`, current release-document examples, and the
    packaging-script version example. If synchronization is inconsistent, inspect
    and repair the affected version fields before retrying; preserve other edits.
 3. Review changed files, run `git diff --check`, and run `scripts/test.sh` when

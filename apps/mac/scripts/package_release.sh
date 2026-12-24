@@ -98,14 +98,8 @@ X86_64_BUILD_DIRECTORY="$(swift build -c release --arch x86_64 --scratch-path "$
 
 ARM64_APP_BINARY="$ARM64_BUILD_DIRECTORY/$APP_NAME"
 X86_64_APP_BINARY="$X86_64_BUILD_DIRECTORY/$APP_NAME"
-ARM64_MCP_BINARY="$ARM64_BUILD_DIRECTORY/adbuddy-mcp"
-X86_64_MCP_BINARY="$X86_64_BUILD_DIRECTORY/adbuddy-mcp"
 
-for binary in \
-  "$ARM64_APP_BINARY" \
-  "$X86_64_APP_BINARY" \
-  "$ARM64_MCP_BINARY" \
-  "$X86_64_MCP_BINARY"; do
+for binary in "$ARM64_APP_BINARY" "$X86_64_APP_BINARY"; do
   [[ -x "$binary" ]] || fail "expected release binary is missing: $binary"
 done
 
@@ -127,7 +121,6 @@ for variant in arm64 x86_64 universal; do
   APP_CONTENTS="$APP_BUNDLE/Contents"
   APP_MACOS="$APP_CONTENTS/MacOS"
   APP_BINARY="$APP_MACOS/$APP_NAME"
-  MCP_BINARY="$APP_MACOS/adbuddy-mcp"
   INFO_PLIST="$APP_CONTENTS/Info.plist"
   ARCHIVE_PATH="$RELEASE_DIR/$APP_NAME-macos-$variant-$VERSION.zip"
   case "$variant" in
@@ -142,10 +135,8 @@ for variant in arm64 x86_64 universal; do
 
   if [[ "$variant" == universal ]]; then
     /usr/bin/lipo -create "$ARM64_APP_BINARY" "$X86_64_APP_BINARY" -output "$APP_BINARY"
-    /usr/bin/lipo -create "$ARM64_MCP_BINARY" "$X86_64_MCP_BINARY" -output "$MCP_BINARY"
   else
     cp "$BUILD_DIRECTORY/$APP_NAME" "$APP_BINARY"
-    cp "$BUILD_DIRECTORY/adbuddy-mcp" "$MCP_BINARY"
   fi
   cp -R "$ANDROID_STUDIO_ASSETS"/. "$APP_CONTENTS/Resources/"
   cp "$APP_ICON" "$APP_CONTENTS/Resources/AppIcon.icns"
@@ -244,14 +235,11 @@ SOURCES
     /usr/bin/codesign --force --options runtime "$TIMESTAMP_OPTION" --sign "$SIGNING_IDENTITY" \
       "$APP_MACOS/scrcpy-$architecture"
   done
-  /usr/bin/codesign --force --options runtime "$TIMESTAMP_OPTION" --sign "$SIGNING_IDENTITY" "$MCP_BINARY"
   /usr/bin/codesign --force --options runtime "$TIMESTAMP_OPTION" --sign "$SIGNING_IDENTITY" "$APP_BUNDLE"
 
-  for binary in "$APP_BINARY" "$MCP_BINARY"; do
-    actual_architectures="$(/usr/bin/lipo -archs "$binary" | tr ' ' '\n' | sort)"
-    expected_architectures="$(printf '%s\n' "${ARCHITECTURES[@]}" | sort)"
-    [[ "$actual_architectures" == "$expected_architectures" ]] || fail "unexpected architectures in $binary"
-  done
+  actual_architectures="$(/usr/bin/lipo -archs "$APP_BINARY" | tr ' ' '\n' | sort)"
+  expected_architectures="$(printf '%s\n' "${ARCHITECTURES[@]}" | sort)"
+  [[ "$actual_architectures" == "$expected_architectures" ]] || fail "unexpected architectures in $APP_BINARY"
   "$ROOT_DIR/scripts/check_command_line.sh" --with-recorder "$APP_BUNDLE" "${ARCHITECTURES[@]}"
   /usr/bin/codesign --verify --deep --strict --verbose "$APP_BUNDLE"
 

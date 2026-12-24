@@ -72,6 +72,7 @@ watched="$( (sleep 2) | run devices --sdk "$home/an sdk" --watch)"
 expect '"name":"Pixel 9"' "$watched"
 expect '"ended":"inputClosed"' "$watched"
 expect '"ok":false' "$(run guard path || true)"
+expect '"name":"take_screenshot"' "$(run mcp <<<'{"jsonrpc":"2.0","id":1,"method":"tools/list"}')"
 # The drawing program too, with every image it can make. The device's screen is 40 x 80 pixels.
 expect '"framing":{"available":true' "$(run capabilities)"
 expect '"mirroring":{"available":'"$has_recorder" "$(run capabilities)"

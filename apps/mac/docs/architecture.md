@@ -60,8 +60,6 @@ Sources/
     screenshot, recording, logging, and shared preferences
   ADBuddy/
     App/, Stores/, Views/, and GUI-only services
-  ADBuddyMCP/
-    standalone stdio JSON-RPC transport and MCP recording ownership
 Tests/
   ADBuddyTests/
 ```
@@ -78,7 +76,7 @@ SwiftUI scene
             -> bundled adbuddy devices --watch
                 -> adb executable
 
-ADBuddyMCP -> CommandLineTool -> bundled adbuddy devices, screenshot and record
+AppPreferences -> CommandLineTool -> bundled adbuddy settings -> settings.json, shared with adbuddy mcp
 AndroidSDKLocator -> SDK folder -> CommandLineTool
 AppPreferences -> screenshot destination and options -> CommandLineTool -> bundled adbuddy screenshot -> adbuddy-media
 AppPreferences -> clipboard preference -> MediaClipboardService
@@ -91,7 +89,7 @@ DeviceStore changes -> EmulatorStore -> AndroidEmulatorService
 EmulatorStore -> AndroidEmulatorService -> Emulator executable -> standalone Emulator window
 EmulatorStore -> AndroidEmulatorService -> adb emulator-console commands
 DroidSimStore -> DroidSimService -> android-cli apksim -> app window and ADB endpoint
-EmulatorStore, ADBuddyMCP -> EmulatorLeaseControl -> bundled helper -> shared emulator leases
+EmulatorStore -> EmulatorLeaseControl -> bundled helper -> shared emulator leases
 DeviceStore -> AndroidDeepLinkService -> adb activity manager ACTION_VIEW intent
 DeviceStore -> AndroidDeviceSettingsService -> adb system settings and properties
 DeviceStore devices -> APKInstallationStore -> APKInstallationService -> adb install
@@ -99,15 +97,12 @@ APKInstallationService -> Android SDK aapt2 -> APK package and launcher metadata
 DeviceStore devices -> AndroidDeviceDetailsService -> adb system properties
 EmulatorStore virtual devices -> AndroidVirtualDeviceDetailsService -> AVD and SDK metadata
 LogcatStore -> LogcatService -> StreamingProcessRunner -> adb logcat
-ADBuddyMCP stdio transport -> ADBuddyCore -> Android SDK services -> adb and Emulator executable
 ```
 
 `ADBuddyCore` contains the typed SDK discovery, ADB device, emulator, screenshot,
-recording, process, logging, and shared-preferences behavior used by
-both the SwiftUI app and the standalone `adbuddy-mcp` executable. The MCP
-transport is deliberately headless and owns only JSON-RPC request handling plus
-the lifetime of MCP-started recordings. It never reaches into SwiftUI stores or
-constructs shell command strings.
+recording, process, logging, and preferences behavior of the app that needs no
+user interface. Coding agents do not use it: the MCP server is `adbuddy mcp`
+in [the command](../../../docs/cli.md#mcp).
 
 `CommandLineTool` runs the `adbuddy` command in `Contents/Helpers` and turns its
 [JSON answers](../../../docs/cli.md) into typed values. `DeviceStore` keeps one
@@ -198,8 +193,8 @@ commands through `EmulatorHelperClient`. The helper checks leases and changes th
 emulator under one lock, so ADBuddy's own reading of the leases is only for display.
 When the helper refuses, fails or cannot run, the action fails with an explanation;
 nothing falls back to the SDK tools. Elsewhere `AndroidEmulatorService` acts directly.
-`EmulatorStore` and `ADBuddyMCPService` require the control as an argument so that
-tests cannot reach the real records by default.
+`EmulatorStore` requires the control as an argument so that tests cannot reach the
+real records by default.
 
 A guarded start returns after Android has booted. The app shows the emulator as
 running as soon as ADB lists it. A customized copy of the emulator is passed as
@@ -242,7 +237,7 @@ currently implemented.
 `AndroidDevice` comes from the bundled `adbuddy` command, which reads ADB's list and asks
 each emulator which AVD it runs. The AVD's name
 feeds Logcat titles and headers, menus, pickers, recording options, confirmations,
-feedback, and MCP device discovery. Serial and raw model metadata stay unchanged.
+and feedback. Serial and raw model metadata stay unchanged.
 An emulator that has not said which AVD it runs is shown by its serial rather than the
 SDK model name, and is asked again. The GUI keeps the name while the emulator is
 offline, until it disconnects. The model contains:
@@ -299,7 +294,7 @@ unit stays listed until it is stopped.
 
 `CommandLineTool.screenshot` runs the bundled `adbuddy screenshot --folder` with the SDK, the
 device's serial, the destination and the user's options. The command captures, draws, names
-and saves; the app and `ADBuddyMCP` only show the result. They decide by the error's `code`,
+and saves; the app only shows the result. It decides by the error's `code`,
 and never by its text. [The command's guide](../../../docs/cli.md#screenshot) describes the
 names, frames, labels and failures. DroidSim windows work the same way.
 
@@ -367,9 +362,20 @@ options sheet.
 
 The app uses the bundle identifier `com.androperator.adbuddy`. It retains
 `com.clawperator.adbuddy` as its preferences suite so upgrades preserve saved
-settings. The GUI and bundled MCP helper both read and write that legacy
-domain. Builds whose bundle identifier matches the preferences domain use
+settings. Builds whose bundle identifier matches the preferences domain use
 standard defaults instead of opening their own domain as a suite.
+
+### Capture settings
+
+The settings of screenshots and recordings belong to [`adbuddy settings`](../../../docs/cli.md#settings),
+because agents use them too. `AppPreferences` gets them when the app starts and when their tab
+opens, and saves each change with `adbuddy settings set`, one after the other.
+
+- What was chosen counts at once. If it cannot be saved, the tab says why, and the next change
+  takes it along.
+- An answer has all settings, so what others changed shows up then.
+- Versions up to 1.0 kept them in the preferences domain. The first save takes those over and
+  removes them there.
 
 ## Screen recording
 
@@ -377,8 +383,7 @@ standard defaults instead of opening their own domain as a suite.
 the destination and the user's options. The command records with the bundled scrcpy, turns
 Show taps on and off, names the clips and draws the frames.
 [Its guide](../../../docs/cli.md#record) describes all of that, and
-[recording-backend.md](recording-backend.md) the recorder itself. `ADBuddyMCP` uses the same
-function.
+[recording-backend.md](recording-backend.md) the recorder itself.
 
 - **Stages:** `DeviceStore` shows a recording as active once the command says that it has
   started, and as stopping once the clips are saved, because frames can take a minute more.
@@ -389,11 +394,10 @@ function.
 - **Quitting** stops the recording and waits up to 20 seconds until its clips are saved.
   If something went wrong with it, an alert says so before the app closes. The command then draws
   the frames without the app, and nothing says when they are done. If the app
-  crashes, the command's input closes too, with the same result. The MCP server does the same
-  when its own input closes.
+  crashes, the command's input closes too, with the same result.
 - **Show taps** changes a setting of the device. If somebody else has leased the device,
   `DeviceStore` asks first, as for a mirror. The other choices record without taps, or not at
-  all. The MCP server does not ask; an agent can name its own lease.
+  all.
 - **Warnings** come with a saved recording, for example if a clip has no frame. The banner and
   the notification have them, even if success banners are off. A failure has both too, because
   a recording can be stopped from the menu bar with no window open.

@@ -2,7 +2,6 @@
 import XCTest
 @testable import ADBuddy
 @testable import ADBuddyCore
-@testable import ADBuddyMCP
 
 /// Every test uses a temporary lease folder and a fake helper; none reads this Mac's real leases.
 @MainActor
@@ -159,15 +158,6 @@ final class EmulatorLeaseTests: XCTestCase {
             let detail = store.feedback?.detail ?? ""
             XCTAssertTrue(detail.hasPrefix("Pixel was already running but is not responding, so \(expected)."), detail)
         }
-        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: RecordingTools(), deviceList: TestDeviceList(), leases: control(helper))
-        do {
-            _ = try await service.startEmulator(named: "Pixel", mode: .quickBoot)
-            XCTFail("A start that did not happen was reported as done")
-        } catch {
-            let error = error as? EmulatorCreationError
-            XCTAssertEqual(error?.code, "EMULATOR_NOT_RESPONDING")
-            XCTAssertEqual(error?.agentMessage.contains("this call did not start it"), true)
-        }
     }
 
     func testDeletionIsRefusedForALeasedEmulatorAndWithoutLeaseSupport() async throws {
@@ -317,7 +307,7 @@ final class EmulatorLeaseTests: XCTestCase {
         XCTAssertEqual(tools.launches, [])
     }
 
-    func testStopDeleteAndMCPNeverFallBackToTheSDKEither() async throws {
+    func testStopAndDeleteNeverFallBackToTheSDKEither() async throws {
         let tools = RecordingTools()
         let list = TestDeviceList([.emulator(avd: "Pixel")])
         let store = makeStore(nil, tools)
@@ -333,34 +323,8 @@ final class EmulatorLeaseTests: XCTestCase {
         await deleting.confirmDelete(deleting.virtualDevices[0])
         XCTAssertEqual(deleting.deletionError, "Node missing")
 
-        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, deviceList: list, leases: control(nil))
-        for action in [
-            { try await service.startEmulator(named: "Pixel", mode: .quickBoot) }, { try await service.stopEmulator(serial: "emulator-5554") },
-        ] as [() async throws -> Data] {
-            do {
-                _ = try await action()
-                XCTFail("The SDK tools were used without the helper")
-            } catch {
-                XCTAssertEqual(error.localizedDescription, "Node missing")
-            }
-        }
         XCTAssertEqual(tools.launches, [])
         XCTAssertFalse(tools.commands.contains { $0.contains("kill") || $0.contains("delete") })
-    }
-
-    func testMCPWithoutLeaseRecordsUsesTheSDKDirectly() async throws {
-        try FileManager.default.removeItem(at: root.appendingPathComponent("devices/fleet.lock"))
-        let helper = FakeHelper { _, _ in failed("LEASE_HELD", "{}") }
-        let tools = RecordingTools()
-        // The MCP service launches through the real launcher, so only an emulator that already runs is started here.
-        let list = TestDeviceList([.emulator(avd: "Pixel")])
-        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, deviceList: list, leases: control(helper))
-        let started = try JSONSerialization.jsonObject(with: await service.startEmulator(named: "Pixel", mode: .quickBoot)) as? [String: String]
-        XCTAssertEqual(started, ["name": "Pixel", "mode": "quick_boot", "serial": "emulator-5554", "state": "running"])
-        let stopped = try JSONSerialization.jsonObject(with: await service.stopEmulator(serial: "emulator-5554")) as? [String: String]
-        XCTAssertEqual(stopped, ["serial": "emulator-5554", "state": "stopping"])
-        XCTAssertTrue(tools.commands.contains { $0.contains("kill") })
-        XCTAssertEqual(helper.commands, [])
     }
 
     func testAHelperWithoutLeasesIsRefused() async throws {
@@ -432,59 +396,6 @@ final class EmulatorLeaseTests: XCTestCase {
         XCTAssertNil(holder.owner)
     }
 
-    func testMCPStartsAndStopsThroughTheHelper() async throws {
-        let helper = FakeHelper { arguments, _ in
-            arguments.first == "start"
-                ? ok(#"{"avdName":"Pixel","serial":"emulator-5556","booted":true,"started":true}"#)
-                : failed("LEASE_HELD", #"{"avd":"Pixel","holder":{"purpose":"tests"}}"#)
-        }
-        let tools = RecordingTools()
-        let list = TestDeviceList()
-        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, deviceList: list, leases: control(helper))
-        let started = try JSONSerialization.jsonObject(with: await service.startEmulator(named: "Pixel", mode: .coldBoot)) as? [String: String]
-        XCTAssertEqual(started, ["name": "Pixel", "mode": "cold_boot", "serial": "emulator-5556", "state": "running"])
-        list.send(.success([.emulator(serial: "emulator-5556", avd: "Pixel")]))
-        do {
-            _ = try await service.stopEmulator(serial: "emulator-5556")
-            XCTFail("A leased emulator was stopped")
-        } catch {
-            XCTAssertTrue(error.localizedDescription.hasPrefix("Pixel is in use by “tests”"), error.localizedDescription)
-        }
-        XCTAssertEqual(helper.commands, [["start", "Pixel", "--mode", "cold"], ["stop", "--serial", "emulator-5556"]])
-        let refusal = await toolError(from: ADBuddyMCPServer(service: service), stopping: "emulator-5556")
-        XCTAssertEqual(refusal["code"], "LEASE_HELD")
-        XCTAssertEqual(refusal["error"], "Pixel is in use by “tests”. Use another emulator, or wait until this one is free. Do not stop it.")
-        XCTAssertFalse(tools.commands.contains { $0.contains("kill") })
-    }
-
-    func testMCPAsksTheHelperAboutAnEmulatorThatAlreadyRuns() async throws {
-        let tools = RecordingTools()
-        let list = TestDeviceList([.emulator(avd: "Pixel")])
-        let held = FakeHelper { _, _ in failed("LEASE_HELD", #"{"avd":"Pixel","holder":{"purpose":"tests"}}"#) }
-        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, deviceList: list, leases: control(held))
-        do {
-            _ = try await service.startEmulator(named: "Pixel", mode: .quickBoot)
-            XCTFail("Another task's emulator was handed over")
-        } catch {
-            XCTAssertEqual((error as? EmulatorCreationError)?.code, "LEASE_HELD")
-        }
-        let free = FakeHelper { _, _ in ok(#"{"avdName":"Pixel","serial":"emulator-5554","booted":true,"started":false}"#) }
-        let freeService = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, deviceList: list, leases: control(free))
-        let started = try JSONSerialization.jsonObject(with: await freeService.startEmulator(named: "Pixel", mode: .quickBoot)) as? [String: String]
-        XCTAssertEqual(started?["serial"], "emulator-5554")
-        // Otherwise an agent could take it for its own and stop it when it finishes.
-        XCTAssertEqual(started?["note"]?.hasPrefix("It was already running, so this call did not start it."), true)
-        do {
-            _ = try await freeService.startEmulator(named: "Pixel", mode: .coldBoot)
-            XCTFail("A cold boot that did not happen was reported as done")
-        } catch {
-            let error = error as? EmulatorCreationError
-            XCTAssertEqual(error?.code, "EMULATOR_ALREADY_RUNNING")
-            XCTAssertEqual(error?.agentMessage, "Pixel already runs as emulator-5554, so it was left as it is. Someone may be using it: use it only if you started it, and otherwise use another emulator.")
-        }
-        XCTAssertEqual(tools.launches, [])
-    }
-
     func testAgentsAreNeverToldToStopATaskOrRemoveItsRecord() {
         var details = EmulatorHelperErrorDetails(avd: "Pixel", recover: true, holder: .init(purpose: "tests", owner: nil, expiresAt: nil, isStale: true))
         details.file = "/records/x.json"
@@ -544,11 +455,6 @@ final class EmulatorLeaseTests: XCTestCase {
         for _ in 0..<300 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition(), "Timed out", file: file, line: line)
     }
-}
-
-private func toolError(from server: ADBuddyMCPServer, stopping serial: String) async -> [String: String] {
-    let response = await server.callTool(["name": "stop_emulator", "arguments": ["serial": serial]] as [String: Any])
-    return response["structuredContent"] as? [String: String] ?? [:]
 }
 
 private func ok(_ data: String) -> ProcessResult { result(#"{"protocolVersion":1,"ok":true,"data":\#(data)}"#, 0) }

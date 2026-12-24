@@ -4,7 +4,7 @@ public typealias DeviceListResult = Result<[AndroidDevice], CommandLineToolError
 public typealias ScreenshotResult = Result<ScreenshotCaptureOutput, CommandLineToolError>
 public typealias ScreenRecordingResult = Result<ScreenRecordingCaptureOutput, CommandLineToolError>
 
-/// Where the app and the MCP server learn which devices are connected.
+/// Where the app learns which devices are connected.
 public protocol DeviceListing: Sendable {
     func devices(sdk: AndroidSDK) async -> DeviceListResult
     /// The complete list now and after every change. A failure means that there is no list for now.
@@ -12,7 +12,7 @@ public protocol DeviceListing: Sendable {
     func deviceUpdates(sdk: AndroidSDK) -> AsyncStream<DeviceListResult>
 }
 
-/// Where the app and the MCP server get screenshots.
+/// Where the app gets screenshots.
 public protocol ScreenshotTaking: Sendable {
     /// Saves every image that the options ask for, or none, under new names in the folder.
     func screenshot(
@@ -55,8 +55,6 @@ public struct ScreenRecordingRequest: Sendable {
     public let framing: ScreenRecordingFramingOptions
     /// Matters only for Show taps, which changes a setting of the device.
     public var access: DeviceAccess
-    /// The caller's own lease on the device.
-    public let lease: String?
 
     public init(
         serial: String,
@@ -64,8 +62,7 @@ public struct ScreenRecordingRequest: Sendable {
         folder: URL,
         options: ScreenRecordingOptions,
         framing: ScreenRecordingFramingOptions,
-        access: DeviceAccess = .control,
-        lease: String? = nil
+        access: DeviceAccess = .control
     ) {
         self.serial = serial
         self.sdk = sdk
@@ -73,7 +70,6 @@ public struct ScreenRecordingRequest: Sendable {
         self.options = options
         self.framing = framing
         self.access = access
-        self.lease = lease
     }
 }
 
@@ -118,11 +114,12 @@ public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
     static let stopped = Self(message: "ADBuddy's device list stopped unexpectedly.")
     static let mirrorStopped = Self(message: "The mirror stopped unexpectedly.")
     static let recordingStopped = Self(message: "The recording stopped unexpectedly.")
+    static let noSettings = Self(message: "ADBuddy could not read or save its capture settings.")
     static let noScreenshot = Self(message: "The screenshot stopped unexpectedly.")
 }
 
 /// The `adbuddy` command inside the app. See `docs/cli.md` in the repository for what it answers.
-public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording, DeviceMirroring {
+public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording, DeviceMirroring, CaptureSettingsKeeping {
     private let executablePath: String
     private let runner = ProcessRunner()
 
@@ -164,6 +161,22 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         if output.alsoSavesFiftyPercentCopy { arguments.append("--half-size") }
         let result = await runner.run(executablePath: executablePath, arguments: arguments)
         return CommandLineReply(line: result.standardOutput)?.screenshot ?? .failure(.noScreenshot)
+    }
+
+    public func captureSettings() async -> CaptureSettingsResult {
+        await settings([])
+    }
+
+    public func changeCaptureSettings(_ options: [String]) async -> CaptureSettingsResult {
+        await settings(["set"] + options)
+    }
+
+    private func settings(_ arguments: [String]) async -> CaptureSettingsResult {
+        guard FileManager.default.isExecutableFile(atPath: executablePath) else {
+            return .failure(.missing)
+        }
+        let result = await runner.run(executablePath: executablePath, arguments: ["settings"] + arguments)
+        return CommandLineReply(line: result.standardOutput)?.settings ?? .failure(.noSettings)
     }
 
     public func deviceUpdates(sdk: AndroidSDK) -> AsyncStream<DeviceListResult> {
@@ -214,8 +227,6 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
             arguments.append("--show-taps")
             if request.access == .controlDespiteLease {
                 arguments.append("--ignore-lease")
-            } else if let lease = request.lease {
-                arguments.append("--lease=\(lease)")
             }
         }
         let last = await lastReply(to: arguments, orElse: .recordingStopped) { reply in
@@ -395,6 +406,12 @@ struct CommandLineReply: Sendable {
             originalFileURL: saved.original.map { URL(fileURLWithPath: $0) },
             fiftyPercentFileURL: saved.halfSize.map { URL(fileURLWithPath: $0) }
         ))
+    }
+
+    /// Nil if the line is not about the capture settings.
+    var settings: CaptureSettingsResult? {
+        if let failure { return .failure(failure) }
+        return decoded(CaptureSettings.self).map { .success($0) }
     }
 
     /// Nil if the line is about something else.

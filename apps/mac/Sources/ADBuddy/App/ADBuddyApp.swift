@@ -15,6 +15,7 @@ struct ADBuddyApp: App {
     init() {
         UserDefaults.standard.set(false, forKey: "NSFullScreenMenuItemEverywhere")
         let preferences = AppPreferences()
+        preferences.syncCaptureSettings()
         _preferences = State(initialValue: preferences)
         let deviceStore = DeviceStore(preferences: preferences)
         let emulatorStore = EmulatorStore(leases: .system)
@@ -30,6 +31,7 @@ struct ADBuddyApp: App {
             async let mirrors: Void = deviceStore.mirrors.stopAll()
             await desktopHeadUnit.stopAll()
             await mirrors
+            await preferences.captureSettingsAreSaved()
             if let problem = await recording {
                 Self.tell("There Was a Problem With Your Recording", problem)
             }

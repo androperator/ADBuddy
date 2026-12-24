@@ -265,11 +265,7 @@ final class DeviceStore {
     }
 
     var screenRecordingOptions: ScreenRecordingOptions {
-        ScreenRecordingOptions(
-            bitRateMegabitsPerSecond: preferences.screenRecordingBitRateMegabitsPerSecond,
-            resolution: ScreenRecordingResolution(rawValue: preferences.screenRecordingResolutionPercentage) ?? .native,
-            showsTaps: preferences.screenRecordingShowsTaps
-        )
+        preferences.screenRecordingOptions
     }
 
     func presentScreenRecordingOptions(for device: AndroidDevice) {
@@ -310,9 +306,7 @@ final class DeviceStore {
             return
         }
 
-        preferences.screenRecordingBitRateMegabitsPerSecond = options.bitRateMegabitsPerSecond
-        preferences.screenRecordingResolutionPercentage = options.resolution.rawValue
-        preferences.screenRecordingShowsTaps = options.showsTaps
+        preferences.screenRecordingOptions = options
 
         screenRecordingActivity = .preparing(device)
         screenRecordingFeedback = nil

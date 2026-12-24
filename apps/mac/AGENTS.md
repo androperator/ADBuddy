@@ -13,7 +13,7 @@ to be open.
 
 The app implements device discovery, screenshots, screen recording, emulator
 lifecycle controls, app actions, APK installation, deep links, device settings,
-and per-device Logcat windows. A bundled stdio MCP server exposes discovery,
+and per-device Logcat windows. The bundled `adbuddy mcp` exposes discovery,
 emulator controls, and media capture to agents. Preserve these working flows
 and consult the scope document before adding new features.
 
@@ -68,8 +68,8 @@ Read `docs/logcat.md` before planning or changing Logcat behavior.
 - Screenshots and recordings share a destination, defaulting to `~/Screenshots`.
   Create the directory on demand if possible.
 - Persist simple user preferences through a small `AppPreferences` store backed
-  by `UserDefaults`. Shared media and recording settings also serve the MCP
-  helper through `ADBuddySharedPreferences`.
+  by `UserDefaults`. It leaves the settings of screenshots and recordings to
+  `adbuddy settings`, because agents use them too.
 - Pass preferences through `AppPreferences`; views must not read `UserDefaults`
   directly. Services receive explicit option values. Settings owns global
   controls, and Logcat table preferences persist across windows and launches.
@@ -90,7 +90,6 @@ Sources/ADBuddy/
   Stores/            application and window state
   Services/          GUI integrations and Logcat streaming
   Support/           parsers, formatters, layout, and platform helpers
-Sources/ADBuddyMCP/   stdio transport, tool contracts, and recording ownership
 Tests/ADBuddyTests/  parser, resolver, preference, store, and service tests
 ```
 
