@@ -1776,8 +1776,9 @@ fn mirror_closes_its_window_if_nobody_reads() {
     let output = fixture.mirror(&[]).stdout(writer).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     // It may have been too early to say its ID.
-    let root = fixture.root.to_str().unwrap();
-    let left = Command::new("pgrep").args(["-f", root]).output().unwrap();
+    // Not those of another test, whose folder only starts the same.
+    let root = format!("{}/", fixture.root.display());
+    let left = Command::new("pgrep").args(["-f", &root]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&left.stdout), "");
 }
 
