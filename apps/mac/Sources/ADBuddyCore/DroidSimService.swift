@@ -194,10 +194,6 @@ public struct DroidSimService: Sendable {
         return AndroidDeviceScreen(physicalPixelSize: size, logicalDensityDPI: display.densityDpi)
     }
 
-    func captureScreenshot(of instance: String) async -> ProcessResult {
-        await run(["screenshot", "--instance", instance, "-"])
-    }
-
     private func run(_ arguments: [String]) async -> ProcessResult {
         await processRunner.run(executablePath: commandLinePath, arguments: ["apksim", "--"] + arguments)
     }

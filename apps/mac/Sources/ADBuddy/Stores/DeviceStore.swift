@@ -17,6 +17,7 @@ final class DeviceStore {
     private let sdkLocator: AndroidSDKLocator
     private let processRunner: any ProcessRunning
     private let deviceList: any DeviceListing
+    private let screenshots: any ScreenshotTaking
     private let deviceListRetryDelay: Duration
     private let recordingCapture: (any ScreenRecordingCapturing)?
     private let droidSimLocator: DroidSimLocator
@@ -57,6 +58,7 @@ final class DeviceStore {
         sdkLocator: AndroidSDKLocator = AndroidSDKLocator(),
         processRunner: any ProcessRunning = ProcessRunner(),
         deviceList: any DeviceListing = CommandLineTool(),
+        screenshots: any ScreenshotTaking = CommandLineTool(),
         deviceListRetryDelay: Duration = .seconds(5),
         mediaClipboard: any MediaClipboardCopying = MediaClipboardService(),
         mediaFinderRevealer: any MediaFinderRevealing = MediaFinderRevealService(),
@@ -68,6 +70,7 @@ final class DeviceStore {
         self.sdkLocator = sdkLocator
         self.processRunner = processRunner
         self.deviceList = deviceList
+        self.screenshots = screenshots
         self.deviceListRetryDelay = deviceListRetryDelay
         self.mediaClipboard = mediaClipboard
         self.mediaFinderRevealer = mediaFinderRevealer
@@ -193,12 +196,7 @@ final class DeviceStore {
         screenshotFeedback = nil
         AppLogger.screenshot.info("Starting screenshot capture")
 
-        let screenshotService = ScreenshotService(
-            adbPath: resolvedSDK.adbPath,
-            sdkRootPath: resolvedSDK.rootPath,
-            processRunner: processRunner,
-            droidSim: droidSimService(for: device)
-        )
+        let screenshots = screenshots
         let destination = preferences.screenshotDirectory
         let framing = ScreenshotFramingOptions(
             addsFrame: preferences.screenshotAddsFrame,
@@ -210,9 +208,10 @@ final class DeviceStore {
         )
 
         Task { [weak self] in
-            let result = await screenshotService.capture(
-                device: device,
-                destination: destination,
+            let result = await screenshots.screenshot(
+                ofDevice: device.serial,
+                sdk: resolvedSDK,
+                in: destination,
                 framing: framing,
                 output: output
             )
@@ -237,7 +236,7 @@ final class DeviceStore {
                     )
                 }
             case .failure(let error):
-                AppLogger.screenshot.error("Screenshot capture failed: \(error.message, privacy: .public)")
+                AppLogger.screenshot.error("Screenshot capture failed: \(error.code ?? "no answer", privacy: .public)")
                 showScreenshotFeedback(.failure(error.message))
             }
         }

@@ -8,8 +8,8 @@ newline-delimited JSON-RPC messages. Diagnostics use the macOS unified log.
 ## Available tools
 
 - `list_devices` lists all ADB-visible devices, their connection state, and
-  their `kind`: `physical`, `emulator`, or `droidsim`. The other tools do not
-  support `droidsim` units yet.
+  their `kind`: `physical`, `emulator`, or `droidsim`. Of the other tools, only
+  `take_screenshot` supports `droidsim` units.
 - `list_emulators` lists installed Android Virtual Devices and whether each is
   running.
 - `start_emulator` opens an installed AVD with `quick_boot` or `cold_boot`.

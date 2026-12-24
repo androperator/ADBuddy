@@ -1934,6 +1934,19 @@ fn devices_match_the_contract() {
 }
 
 #[test]
+fn a_screenshot_matches_the_contract() {
+    let fixture = studio(PHONE, DRAW);
+    let output = fixture.studio_command(&EVERYTHING).output().unwrap();
+    let names = fixture.outputs();
+    let time = time_in(&names[0], "Pixel-9_", ".png");
+    let answer = String::from_utf8(output.stdout)
+        .unwrap()
+        .replace(fixture.path("out").to_str().unwrap(), "/shots")
+        .replace(time, "2026-12-25_093005_042");
+    matches_contract(&fixture, "screenshot.json", &answer);
+}
+
+#[test]
 fn watched_devices_match_the_contract() {
     let mut watch = Watch::new(CONTRACT_IDENTITIES);
     let mut adb = watch.server();
