@@ -332,6 +332,25 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertTrue(settings.screenshot.frame)
     }
 
+    /// Quitting waits for a save, but not for a command that hangs.
+    func testWaitsForASaveButNotForever() async throws {
+        let file = SettingsFile()
+        let preferences = AppPreferences(userDefaults: try makeDefaults(), captureSettings: file)
+        await file.hold()
+        preferences.screenshotAddsFrame = true
+        await file.waitUntilAsked()
+        await preferences.captureSettingsAreSaved(atMost: .milliseconds(50))
+        XCTAssertTrue(preferences.screenshotAddsFrame)
+        let releasing = Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            await file.release()
+        }
+        await preferences.captureSettingsAreSaved()
+        await releasing.value
+        let saved = await file.settings
+        XCTAssertTrue(saved.screenshot.frame)
+    }
+
     /// The first answer comes while there is something newer.
     func testAnAnswerDoesNotUndoWhatWasChangedMeanwhile() async throws {
         let file = SettingsFile()
@@ -398,7 +417,7 @@ final class AppPreferencesTests: XCTestCase {
 }
 
 /// What the command does with its file.
-private actor SettingsFile: CaptureSettingsKeeping {
+actor SettingsFile: CaptureSettingsKeeping {
     private(set) var settings = CaptureSettings()
     private(set) var changes: [[String]] = []
     private var fails = false

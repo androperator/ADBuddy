@@ -24,6 +24,8 @@ wraps the command in a shell script, the script must not print anything itself.
 
 Versions up to 1.0.3 had a program of its own, `Contents/MacOS/adbuddy-mcp serve`. It is gone:
 change the configuration as above. The tools and their arguments are the same.
+Two answers differ: `start_emulator` answers when Android is up, not `starting`, and
+`stop_emulator` when the emulator is gone, not `stopping`.
 
 ## What agents can do
 

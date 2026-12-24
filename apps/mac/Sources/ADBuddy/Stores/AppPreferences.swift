@@ -194,9 +194,17 @@ final class AppPreferences {
         }
     }
 
-    /// Returns once everything that was changed is saved, or could not be.
-    func captureSettingsAreSaved() async {
-        await lastSave?.value
+    /// Returns once everything that was changed is saved, could not be, or takes too long.
+    func captureSettingsAreSaved(atMost limit: Duration = .seconds(5)) async {
+        guard let lastSave else { return }
+        let isDone = Milestone()
+        Task {
+            await lastSave.value
+            isDone.reach()
+        }
+        if await !isDone.wait(atMost: limit) {
+            AppLogger.settings.error("Saving the capture settings took too long")
+        }
     }
 
     private func change(_ change: @escaping (inout CaptureSettings) -> Void) {

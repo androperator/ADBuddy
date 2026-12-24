@@ -303,6 +303,7 @@ final class DeviceStoreTests: XCTestCase {
         }
         let preferences = AppPreferences(
             userDefaults: userDefaults,
+            captureSettings: SettingsFile(),
             defaultScreenshotDirectory: mediaDirectory
         )
         let mediaClipboard = RecordingMediaClipboard()
@@ -350,6 +351,7 @@ final class DeviceStoreTests: XCTestCase {
         }
         let preferences = AppPreferences(
             userDefaults: userDefaults,
+            captureSettings: SettingsFile(),
             defaultScreenshotDirectory: mediaDirectory
         )
         let mediaClipboard = RecordingMediaClipboard()
@@ -400,6 +402,7 @@ final class DeviceStoreTests: XCTestCase {
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
         let preferences = AppPreferences(
             userDefaults: userDefaults,
+            captureSettings: SettingsFile(),
             defaultScreenshotDirectory: URL(fileURLWithPath: "/shots", isDirectory: true)
         )
         preferences.screenRecordingAddsFrame = true
@@ -577,7 +580,7 @@ final class DeviceStoreTests: XCTestCase {
             userDefaults.removePersistentDomain(forName: suiteName)
         }
         let folder = URL(fileURLWithPath: "/shots", isDirectory: true)
-        let preferences = AppPreferences(userDefaults: userDefaults, defaultScreenshotDirectory: folder)
+        let preferences = AppPreferences(userDefaults: userDefaults, captureSettings: SettingsFile(), defaultScreenshotDirectory: folder)
         preferences.automaticallyCopyMedia = true
         preferences.screenshotAddsFrame = true
         preferences.screenshotAlsoSavesOriginal = true
@@ -645,6 +648,7 @@ final class DeviceStoreTests: XCTestCase {
         }
         let preferences = AppPreferences(
             userDefaults: userDefaults,
+            captureSettings: SettingsFile(),
             defaultScreenshotDirectory: mediaDirectory
         )
         preferences.revealMediaInFinder = true

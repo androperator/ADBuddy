@@ -24,6 +24,7 @@ public enum ADBuddySharedPreferences {
         }
         return userDefaults
     }
+
     public static func emulatorHelperConfiguration(
         userDefaults: UserDefaults = ADBuddySharedPreferences.userDefaults()
     ) -> EmulatorHelperConfiguration {

@@ -61,8 +61,7 @@ source ZIP on the same release and keep them available. See [recording-backend.m
 ## Packaging command
 
 `VERSION` at the repository root is the source of truth for the Mac app's release version. Use the repository
-release helper to synchronize the document examples, and packaging
-example, then commit the version change before packaging. The current version is
+release helper to synchronize the examples in the documents, then commit the version change before packaging. The current version is
 `1.0.3`.
 
 `scripts/package_release.sh` creates all three application bundles and
