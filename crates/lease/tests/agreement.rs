@@ -431,6 +431,10 @@ fn essence(outcome: &Value) -> Value {
         });
     }
     if let Some(ok) = outcome["result"]["ok"].as_object_mut() {
+        // Only the status has it now.
+        if ok.contains_key("lease") {
+            ok.remove("endpoint");
+        }
         // Version 0.4.0 does not return it.
         ok.remove("bootId");
         ok.remove("root");

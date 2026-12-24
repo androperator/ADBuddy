@@ -184,6 +184,7 @@ New details and other wording are fine.
 - Without `--worktree`, an owner on another computer has none on record. 0.4 recorded the
   current folder on this Mac.
 - `lease list`, `maintenance status` and `--require-empty` are gone. `status` shows all of it.
+- `acquire` and `restart` do not return `endpoint`. `status` does.
 - If several processes listen on an emulator's port, their IDs are in the message, not in
   `listeners`.
 
