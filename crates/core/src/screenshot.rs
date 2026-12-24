@@ -141,9 +141,12 @@ pub fn capture(
 
 /// Android 6 and earlier can only mix messages into the image, which is then refused.
 fn is_too_old(output: &Output) -> bool {
+    let said = String::from_utf8_lossy(&output.stderr);
+    // The second is how older versions of adb say it.
+    let refusals = ["only supports allocating a pty", "doesn't support PTY args"];
     matches!(output.ending, Ending::Exited(status) if status != 0)
         && output.stdout.is_empty()
-        && String::from_utf8_lossy(&output.stderr).contains("doesn't support PTY args")
+        && refusals.iter().any(|refusal| said.contains(refusal))
 }
 
 /// Captures the window of a DroidSim unit, which adb cannot do.
@@ -189,16 +192,25 @@ pub fn capture_droidsim(
         ),
         Ending::Canceled => adb::failure(output.ending, Code::CaptureFailed),
         Ending::TimedOut => Error::new(Code::Timeout, "DroidSim did not finish in time."),
-        Ending::Exited(status) => Error::new(
-            Code::CaptureFailed,
-            "DroidSim could not capture the window.",
-        )
-        .with("exitCode", status),
-        _ => Error::new(
-            Code::CaptureFailed,
-            "DroidSim could not capture the window.",
-        ),
+        ending => {
+            let message = droidsim_message(&output.stderr)
+                .unwrap_or_else(|| "DroidSim could not capture the window.".into());
+            let error = Error::new(Code::CaptureFailed, message);
+            match ending {
+                Ending::Exited(status) => error.with("exitCode", status),
+                _ => error,
+            }
+        }
     })
+}
+
+/// What DroidSim itself said. Other lines are from the app that runs in it, and can be private.
+fn droidsim_message(stderr: &[u8]) -> Option<String> {
+    let starts = ["droidsim: ", "droidsim adbd: ", "droidsim ctl: "];
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .find_map(|line| starts.iter().find_map(|start| line.strip_prefix(start)))
+        .map(str::to_owned)
 }
 
 /// Without a pack that is there already, `android-cli` could start to download one.
@@ -246,7 +258,11 @@ fn check(
 fn capture_failure(output: &Output, device: &Device) -> Error {
     let said = String::from_utf8_lossy(&output.stderr);
     if matches!(output.ending, Ending::Exited(_)) && output.stdout.is_empty() {
-        let gone = ["error: no device with transport id", "error: device "];
+        let gone = [
+            "error: no device with transport id",
+            "error: device '",
+            "error: device offline",
+        ];
         if gone
             .iter()
             .any(|start| said.trim_start().starts_with(start))

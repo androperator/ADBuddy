@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks the adbuddy command inside a signed app, and runs it where nothing is installed.
 set -euo pipefail
+export LC_ALL=C # For the order of files.
 
 if [[ $# -lt 2 || ! -d "$1/Contents" ]]; then
   echo "usage: $0 path/to/ADBuddy.app arm64|x86_64..." >&2

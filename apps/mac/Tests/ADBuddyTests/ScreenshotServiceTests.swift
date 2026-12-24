@@ -683,7 +683,7 @@ private struct PixelImage {
     }
 }
 
-private struct ScreenshotFrameFixture {
+struct ScreenshotFrameFixture {
     let temporaryDirectory: URL
     let sdkRootURL: URL
     let avdDirectoryURL: URL

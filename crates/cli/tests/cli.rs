@@ -1007,7 +1007,16 @@ fn leaves_nothing_behind_when_nothing_was_received() {
 
 #[test]
 fn asks_old_android_in_another_way() {
-    let refusal = "echo \"error: target doesn't support PTY args -Tt\" >&2; exit 1";
+    // In the words of adb 37, and of older ones.
+    for refusal in [
+        "device only supports allocating a pty",
+        "target doesn't support PTY args -Tt",
+    ] {
+        asks_again_after(&format!("echo \"error: {refusal}\" >&2; exit 1"));
+    }
+}
+
+fn asks_again_after(refusal: &str) {
     let fixture = phone(&format!(
         "case \"$*\" in *exec-out*) {SEND_IMAGE};; *) {refusal};; esac"
     ));
@@ -1547,6 +1556,9 @@ fn captures_a_droidsim_window() {
     sim("exit 3").run(&SAVE).error("DEVICE_NOT_READY");
     let reply = sim("echo SECRET1 >&2; exit 1").run(&SAVE);
     assert_eq!(reply.error("CAPTURE_FAILED")["details"]["exitCode"], 1);
+    assert!(!reply.json.to_string().contains("SECRET1"));
+    let reply = sim("echo SECRET1 >&2; echo 'droidsim ctl: no window' >&2; exit 1").run(&SAVE);
+    assert_eq!(reply.error("CAPTURE_FAILED")["message"], "no window");
     assert!(!reply.json.to_string().contains("SECRET1"));
     sim("echo text").run(&SAVE).error("INVALID_IMAGE");
 

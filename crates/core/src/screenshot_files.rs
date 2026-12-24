@@ -82,7 +82,7 @@ fn name_part(device: &str) -> String {
 /// In this computer's time zone, such as `2026-12-25_093005_042`.
 fn timestamp(time: SystemTime) -> String {
     let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let seconds = since.as_secs() as libc::time_t;
+    let seconds = since.as_secs() as _;
     // SAFETY: an all-zero `tm` is valid, and both pointers are to local values.
     let local = unsafe {
         let mut local: libc::tm = std::mem::zeroed();
