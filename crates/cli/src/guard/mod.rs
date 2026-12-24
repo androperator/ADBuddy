@@ -122,12 +122,19 @@ fn guard(host: &Host, arguments: &[OsString]) -> Result<ExitCode, Refused> {
     };
     let device = call.device.as_ref().or_else(|| host.var("ANDROID_SERIAL"));
     let device = device.map(|device| device.to_string_lossy());
+    let mut asked = Vec::new();
+    let mut tries = 0;
     loop {
         let before = checked_server(&adb, port)?;
+        if call.rule == Rule::Wait && engine.is_away(&lease, device.as_deref(), &mut asked)? {
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        }
+        tries += 1;
         let permit = match engine.permit(&lease, device.as_deref()) {
             Ok(permit) => permit,
-            // This is what the caller waits for. It ends with the lease at the latest.
-            Err(error) if call.rule == Rule::Wait && is_away(error.code()) => {
+            // It may have gone just then, but one that hangs has to be reported.
+            Err(error) if call.rule == Rule::Wait && tries < 3 && may_pass(error.code()) => {
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
             }
@@ -135,6 +142,9 @@ fn guard(host: &Host, arguments: &[OsString]) -> Result<ExitCode, Refused> {
         };
         // A new server gives out the same numbers again.
         if known_server(port)?.identity != before.identity {
+            if call.rule == Rule::Wait {
+                continue;
+            }
             return Err(Refused::new(
                 "The adb server was restarted meanwhile.",
                 "Nothing was done. Run the command again.",
@@ -150,9 +160,8 @@ fn guard(host: &Host, arguments: &[OsString]) -> Result<ExitCode, Refused> {
     }
 }
 
-/// Whether the device may only be restarting, or its adb: a phone is not connected then, and
-/// an emulator is not listed or does not answer.
-fn is_away(code: Code) -> bool {
+/// Whether this is what a device that is just restarting its adb causes.
+fn may_pass(code: Code) -> bool {
     matches!(
         code,
         Code::PhoneNotConnected | Code::AdbQueryFailed | Code::LeaseBootUnconfirmed
@@ -372,26 +381,6 @@ fn folder(host: &Host) -> adbuddy_core::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn waits_only_for_what_can_come_back() {
-        for code in [
-            Code::PhoneNotConnected,
-            Code::AdbQueryFailed,
-            Code::LeaseBootUnconfirmed,
-        ] {
-            assert!(is_away(code));
-        }
-        for code in [
-            Code::LeaseNotFound,
-            Code::LeaseExpired,
-            Code::LeaseWrongDevice,
-            Code::LeaseRebooted,
-            Code::EmulatorNotRunning,
-        ] {
-            assert!(!is_away(code));
-        }
-    }
 
     #[test]
     fn only_a_phone_may_be_restarted_from_within() {

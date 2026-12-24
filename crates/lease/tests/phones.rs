@@ -258,6 +258,40 @@ fn a_check_does_not_outlive_its_lease() {
 }
 
 #[test]
+fn waits_for_the_leased_phone_as_long_as_the_lease() {
+    let it = situation();
+    let lease = lease(&it);
+    let mut asked = Vec::new();
+    let mut is_away = |device| {
+        let engine = it.engine();
+        let away = engine.is_away(&lease, device, &mut asked);
+        away.map_err(|error| error.code())
+    };
+    assert_eq!(is_away(None), Ok(false));
+    // The check then says that this is not the leased one.
+    assert_eq!(is_away(Some("PHONE2")), Ok(false));
+
+    let other = json!({ "serial": "PHONE2", "hardware": "PHONE2", "bootId": "boot" });
+    it.world.replace("phones", json!([other]));
+    assert_eq!(is_away(None), Ok(true));
+    let reads = it.world.events().len();
+    assert_eq!(is_away(None), Ok(true));
+    assert_eq!(is_away(None), Ok(true));
+    // Someone else uses that phone, and it stays what it is.
+    assert_eq!(it.world.events().len(), reads);
+
+    let mut both = connected_as(WIFI);
+    both.as_array_mut().unwrap().push(other);
+    it.world.replace("phones", both);
+    assert_eq!(is_away(None), Ok(false));
+
+    it.world.replace("phones", json!([]));
+    assert_eq!(is_away(None), Ok(true));
+    it.world.sleep(Duration::from_secs(100_000));
+    assert_eq!(is_away(None), Err(Code::LeaseExpired));
+}
+
+#[test]
 fn a_lease_that_may_be_on_record_is_named() {
     let mut it = situation();
     let root = it.store.root().to_owned();

@@ -629,6 +629,26 @@ impl Engine<'_> {
         })
     }
 
+    pub(crate) fn phone_is_away(
+        &self,
+        lease: &str,
+        device: Option<&str>,
+        asked: &mut Vec<String>,
+    ) -> Result<bool> {
+        let (phone, _) = self.phone_lease_in_force(&self.lock()?, lease)?;
+        let connected = self.connected_serials()?;
+        if connected.iter().any(|it| it == device.unwrap_or(&phone)) {
+            return Ok(false);
+        }
+        // Over Wi-Fi it has another serial, so it has to be asked, but only once.
+        if connected == *asked {
+            return Ok(true);
+        }
+        let permit = self.permit_phone(lease, device);
+        *asked = connected;
+        Ok(permit.is_err_and(|error| error.code() == Code::PhoneNotConnected))
+    }
+
     /// Other phones are asked only if this one cannot be told otherwise: one that hangs
     /// should not hold up everyone's commands.
     pub(crate) fn permit_phone(&self, lease: &str, device: Option<&str>) -> Result<Permit> {

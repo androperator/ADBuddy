@@ -836,7 +836,17 @@ fn waits_for_a_phone_that_restarts() {
     assert!(waiting.try_wait().unwrap().is_none());
     let back = ["PHONE1", "PHONE1", "another boot"];
     guard.fixture.phones.lock().unwrap().push(back);
-    assert!(waiting.wait().unwrap().success());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let ended = loop {
+        if let Some(ended) = waiting.try_wait().unwrap() {
+            break ended;
+        }
+        if Instant::now() > deadline {
+            waiting.kill().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(ended.success());
     assert_eq!(guard.calls(), [""; 0]);
 }
 

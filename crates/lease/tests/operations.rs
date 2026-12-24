@@ -245,6 +245,35 @@ fn a_permit_is_a_check() {
     assert_eq!(other.code(), Code::LeaseWrongDevice);
 }
 
+/// The wait asks no device, because one that hangs would hold up everyone with a lease, and it
+/// ends with the lease.
+#[test]
+fn waits_only_for_a_leased_emulator_that_adb_does_not_have() {
+    let is_away = |record: &str, device: &str, serial| {
+        let it = situation(record, device, json!({ "faults": ["marker"] }));
+        let before = it.records();
+        let away = it.engine().is_away(LEASE, serial, &mut Vec::new());
+        assert_eq!(it.records(), before);
+        away.map_err(|error| error.code())
+    };
+    let ready = "ready lease, adopted";
+    let expired = "expired ready lease, adopted";
+    for (device, away) in [
+        ("offline other emulator", true),
+        ("unlisted other emulator", true),
+        ("hung other emulator", false),
+        ("other emulator", false),
+    ] {
+        assert_eq!(is_away(ready, device, None), Ok(away), "{device}");
+        assert_eq!(is_away(expired, device, None), Err(Code::LeaseExpired));
+    }
+    // The check says what is wrong with these.
+    assert_eq!(
+        is_away(ready, "offline other emulator", Some("emulator-5556")),
+        Ok(false)
+    );
+}
+
 /// What each does otherwise than version 0.4.1, which got stuck in these places.
 #[test]
 fn differs_from_the_older_tool_on_purpose() {

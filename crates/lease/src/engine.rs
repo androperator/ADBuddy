@@ -215,6 +215,44 @@ impl Engine<'_> {
         })
     }
 
+    /// Whether a lease in force has to wait for its device, which may be restarting. Never keeps
+    /// others from their leases, however long the device takes. If anything else is wrong,
+    /// [`Engine::permit`] tells what.
+    ///
+    /// `asked` remembers between calls which devices were asked in vain.
+    pub fn is_away(
+        &self,
+        lease: &str,
+        device: Option<&str>,
+        asked: &mut Vec<String>,
+    ) -> Result<bool> {
+        if self.phone_of(lease)?.is_some() {
+            return self.phone_is_away(lease, device, asked);
+        }
+        let records = {
+            let _lock = self.store.lock(LOCK_WAIT, self.cancel)?;
+            self.store.read()?
+        };
+        let held = records.valid.iter().find(|it| it.record.id == lease);
+        let Some(Kind::Lease { place, terms, .. }) = held.map(|it| &it.record.kind) else {
+            return Ok(false);
+        };
+        if terms.expires_at <= self.world.now() {
+            return Err(expired(lease, place).into());
+        }
+        if device.is_some_and(|device| device != place.serial) {
+            return Ok(false);
+        }
+        Ok(!self.connected_serials()?.contains(&place.serial))
+    }
+
+    /// Every device that adb can use now.
+    pub(crate) fn connected_serials(&self) -> Result<Vec<String>> {
+        let devices = self.world.devices().map_err(Error::CannotTell)?;
+        let ready = devices.into_iter().filter(|it| it.state == "device");
+        Ok(ready.map(|it| it.serial).collect())
+    }
+
     /// Also brings back an expired lease that nobody has taken over.
     pub fn renew(&self, lease: &str, time: Duration) -> Result<Renewed> {
         // A holder whose adb is broken should not lose the lease over that.
