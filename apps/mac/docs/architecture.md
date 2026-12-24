@@ -85,17 +85,15 @@ DeviceStore -> MediaNotificationService -> macOS notification center
 AppPreferences -> recording destination and options -> CommandLineTool -> bundled adbuddy record -> scrcpy and adbuddy-media
 DeviceStore -> DeviceMirrorStore -> CommandLineTool -> bundled adbuddy mirror -> standalone scrcpy window
 DeviceStore discovery by serial -> LogcatWindowView -> LogcatStore
-DeviceStore changes -> EmulatorStore -> AndroidEmulatorService
-EmulatorStore -> AndroidEmulatorService -> Emulator executable -> standalone Emulator window
-EmulatorStore -> AndroidEmulatorService -> adb emulator-console commands
+DeviceStore changes -> EmulatorStore -> which emulators run
+EmulatorStore -> CommandLineTool -> bundled adbuddy avds -> AVDs, their leases and disk use
+EmulatorStore -> CommandLineTool -> bundled adbuddy emulator and lease recover -> standalone Emulator window
 DroidSimStore -> DroidSimService -> android-cli apksim -> app window and ADB endpoint
-EmulatorStore -> EmulatorLeaseControl -> bundled helper -> shared emulator leases
 DeviceStore -> AndroidDeepLinkService -> adb activity manager ACTION_VIEW intent
 DeviceStore -> AndroidDeviceSettingsService -> adb system settings and properties
 DeviceStore devices -> APKInstallationStore -> APKInstallationService -> adb install
 APKInstallationService -> Android SDK aapt2 -> APK package and launcher metadata
 DeviceStore devices -> AndroidDeviceDetailsService -> adb system properties
-EmulatorStore virtual devices -> AndroidVirtualDeviceDetailsService -> AVD and SDK metadata
 LogcatStore -> LogcatService -> StreamingProcessRunner -> adb logcat
 ```
 
@@ -172,36 +170,25 @@ presentation state without inspecting processes itself.
 
 The device-row contextual menus use narrow GUI-side services to copy a
 connected device serial as plain text or reveal a matched or installed
-emulator's local AVD directory in Finder. The directory resolver follows the
-Android Emulator's AVD search order: `ANDROID_AVD_HOME`, `ANDROID_USER_HOME/avd`,
-then `~/.android/avd`.
+emulator's local AVD directory in Finder.
 
-`AndroidEmulatorService` asks the SDK's `emulator` executable for
-`-list-avds`, then starts a selected AVD through a short-lived foreground
-process launch with a fixed argument array. Quick Boot uses `-avd <name>`, Cold
-Boot adds `-no-snapshot-load`, and an explicitly confirmed reset adds
-`-wipe-data`. It resolves a running AVD through the ADB emulator-console
-`avd name` command and stops it with `adb -s <serial> emu kill`. It must not
-use Android Studio flags that hide or embed the Emulator window. Once launched,
-the Android Emulator owns its window and Dock presence independently of
-ADBuddy.
+The app starts, stops, wipes and deletes emulators only through
+[`adbuddy emulator`](../../../docs/cli.md#emulator), and lists them with
+[`adbuddy avds`](../../../docs/cli.md#avds). The command decides about
+[leases](../../../docs/leases.md) under their lock, so what the app shows about them is
+only for display. `EmulatorStore` keeps to these rules:
 
-`EmulatorLeaseControl` decides, for each action, who starts and stops emulators.
-On Apple silicon with `~/.androperator/devices/fleet.lock` present, it returns a
-`GuardedEmulatorService` that runs the bundled helper's `start`, `stop` and `lease`
-commands through `EmulatorHelperClient`. The helper checks leases and changes the
-emulator under one lock, so ADBuddy's own reading of the leases is only for display.
-When the helper refuses, fails or cannot run, the action fails with an explanation;
-nothing falls back to the SDK tools. Elsewhere `AndroidEmulatorService` acts directly.
-`EmulatorStore` requires the control as an argument so that tests cannot reach the
-real records by default.
-
-A guarded start returns after Android has booted. The app shows the emulator as
-running as soon as ADB lists it. A customized copy of the emulator is passed as
-`EMULATOR_PATH`; the stock emulator is tried once only if the helper reports that
-the customized one exited, left nothing behind, and was not simply closed. The store rereads leases when the
-records' names or modification times change, checked on the five-second poll, and after
-any refusal. A failed reading keeps the last labels and is tried again after 30 seconds.
+- AVDs, their settings and leases are read every five seconds and after every refusal. Disk
+  use takes longer to read, so it is measured every 30 seconds and when there is a new AVD.
+- An emulator is running if the device list has it. A start only lasts until the command
+  answers, and an emulator that is slow to start goes on without it.
+- **Clear Leftover Lease** appears only where the list calls a lease `recoverable`. The command
+  still refuses if the emulator turns out to be in use.
+- A customized copy of the emulator is another SDK for the command. The stock emulator is tried
+  once, and only if the command says that the customized one ended by itself and left nothing
+  behind. Wiping always uses the stock one.
+- Decisions depend on codes and fields of the answer, never on its text.
+- Stopping an emulator ends the interest in its start, which fails then.
 
 Screenshots and recordings are named after the device's name in the list, which is the AVD
 name for an emulator that gave one. The serial remains the ADB target.
@@ -450,8 +437,7 @@ presents the form. Closing is disabled while creation is in progress.
 with fixed argument arrays and explicit SDK/Java environment. It checks Node 24+,
 protocol version 1, package identity and catalog capabilities, decodes typed JSON,
 and verifies creation returns the requested AVD name and existence. On Apple silicon
-it also requires the `lease` capability, so deletion always respects leases.
-Emulator discovery remains native.
+it also requires the `lease` capability. Everything else about emulators is up to `adbuddy`.
 
 `EmulatorHelperInvocation` resolves explicit Settings overrides first and otherwise
 uses `Contents/Resources/Emulator/package/dist/cli.js`. It never searches for

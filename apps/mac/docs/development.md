@@ -12,7 +12,7 @@
   `rustup target add aarch64-apple-darwin x86_64-apple-darwin`,
   and Rosetta on Apple silicon, to run the Intel command once;
 - an Android SDK containing `platform-tools/adb` for live-device checks;
-- externally installed Node.js 24+ for emulator creation and deletion.
+- externally installed Node.js 24+ for emulator creation.
 
 The local scripts use the selected Xcode installation. If Xcode setup is
 incomplete, they can use separately installed Command Line Tools with the
@@ -52,7 +52,7 @@ Run the suite or select relevant test classes:
 
 ```sh
 scripts/test.sh
-scripts/test.sh ADBuddyTests.AndroidVirtualDeviceDetailsServiceTests,ADBuddyTests.AndroidEmulatorServiceTests
+scripts/test.sh ADBuddyTests.CommandLineToolTests,ADBuddyTests.EmulatorStoreTests
 ```
 
 The script builds the tests and invokes XCTest directly. With fully configured
@@ -103,7 +103,7 @@ Normal packaged launches use the pinned catalog-capable helper inside ADBuddy.
 The helper version, URL and checksum are defined in
 [the dependency manifest](../bundled-dependencies.json), which is copied
 into the app. No global helper installation is required. Node.js 24+ must be
-installed separately for creation and deletion. See
+installed separately for creation. See
 [the bundle pin and rebuild instructions](../vendor/emulator/README.md).
 
 For local helper development, build the checkout explicitly (`npm ci` and
@@ -121,13 +121,13 @@ external. Existing SDK, Android user home, AVD home and Java discovery apply.
 Packaging does not download or include Node, build or read the sibling helper
 checkout. SDK tools, images and Java remain external. The rest of ADBuddy does
 not require Node, except starting and stopping emulators while shared leases are in
-use; those, creation and deletion show actionable errors when it is absent
+use; those and creation show actionable errors when it is absent
 or incompatible. A dedicated Node setup UI is deferred.
 
 Run focused checks with:
 
 ```sh
-scripts/test.sh ADBuddyTests.EmulatorCreationTests,ADBuddyTests.AppPreferencesTests,ADBuddyTests.AndroidEmulatorServiceTests
+scripts/test.sh ADBuddyTests.EmulatorCreationTests,ADBuddyTests.AppPreferencesTests,ADBuddyTests.EmulatorStoreTests
 ```
 
 In the packaged app, open **Create Emulator**, choose an installed phone or TV
@@ -143,7 +143,7 @@ capability errors with explicit path overrides, then restore the previous values
 Use the helper to clean up only the disposable AVD created for validation after
 stopping it. Record actual boot/storage results separately from configured size.
 Native helper cancellation and snapshot-free allocation remain outside this
-prototype. Stopped AVD menus support confirmed deletion through the helper.
+prototype. Stopped AVD menus support confirmed deletion.
 
 Draft validation on Apple Silicon (2026-10-04, before integration onto current main):
 
@@ -163,7 +163,7 @@ Draft validation on Apple Silicon (2026-10-04, before integration onto current m
 Stopped-emulator deletion checks: inspect the action/context menus and cancel the
 named confirmation on existing AVDs. Use only a disposable AVD for a confirmed
 deletion; verify disappearance, shared-image retention, and a visible error when
-the helper refuses deletion. State changes before confirmation must prevent it.
+the command refuses deletion. State changes before confirmation must prevent it.
 
 Integration validation (2026-10-10):
 

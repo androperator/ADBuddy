@@ -52,7 +52,7 @@ Pick a phone, tablet, foldable, watch, TV, or another available device type. Cho
 
 Manage existing emulators alongside your connected devices. Start, stop, cold boot, or find their files without opening Android Studio.
 
-*Emulator creation and deletion require Node.js 24+. [Setup details →](apps/mac/docs/usage.md#create-and-manage-emulators)*
+*Emulator creation requires Node.js 24+. [Setup details →](apps/mac/docs/usage.md#create-and-manage-emulators)*
 
 ## Pretty Android emulator icons and names
 
@@ -86,7 +86,7 @@ brew install --cask androperator/tap/adbuddy
 
 Update Homebrew installations with `brew upgrade --cask androperator/tap/adbuddy`.
 
-Requires **macOS 14 or newer**. Emulator creation and deletion also need **Node.js 24+** and the SDK's emulator tools. Emulator appearance tweaks need **Node.js 22+**. [Setup, preferences, and workflow details →](apps/mac/docs/usage.md)
+Requires **macOS 14 or newer**. Emulator creation also needs **Node.js 24+** and the SDK's emulator tools. Emulator appearance tweaks need **Node.js 22+**. [Setup, preferences, and workflow details →](apps/mac/docs/usage.md)
 
 ## Build and contribute
 

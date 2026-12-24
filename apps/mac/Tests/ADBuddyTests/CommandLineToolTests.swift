@@ -391,6 +391,90 @@ final class CommandLineToolTests: XCTestCase {
         }
     }
 
+    // MARK: Emulators
+
+    func testListsAVDsWithTheirLeases() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/avds.json""#)
+        let listed = try await tool.virtualDevices(measuresDisk: false).get()
+        XCTAssertEqual(try text("arguments"), "avds\n")
+        let until = Date(timeIntervalSince1970: 32_472_144_000)
+        XCTAssertEqual(listed, [AndroidVirtualDevice(
+            name: "Pixel", path: "/home/avd/Pixel.avd",
+            lease: .init(state: .leased, holder: .init(purpose: "tests", owner: nil, expiresAt: until), recordFiles: ["/home/devices/leases/Pixel.json"]),
+            diskBytes: 4096
+        )])
+        _ = await tool.virtualDevices(measuresDisk: true)
+        XCTAssertEqual(try text("arguments"), "avds\n--storage\n")
+    }
+
+    func testShowsTheAndroidVersionAndScreenOfAnAVD() async throws {
+        for (level, version) in [("36", "16"), ("36.1", "16"), ("Baklava", nil), ("99", nil), (nil, nil)] as [(String?, String?)] {
+            try write(#"""
+            echo '{"protocolVersion":1,"ok":true,"data":{"leaseError":{"code":"LEASE_STORE_ERROR","message":"m"},"avds":[{"name":"A","path":"/a","apiLevel":\#(
+                level.map { "\"\($0)\"" } ?? "null"),"screen":{"width":1080,"height":2400,"densityDpi":420},"lease":null}]}}'
+            """#)
+            let avd = try await tool.virtualDevices(measuresDisk: false).get()[0]
+            XCTAssertEqual(avd.deviceDetails?.androidVersion, version)
+            XCTAssertEqual(avd.deviceDetails?.apiLevel, version == nil ? nil : level)
+            XCTAssertEqual(avd.deviceDetails?.screen?.displayText, version == nil ? nil : "1080 × 2400 px · 411 × 914 dp")
+            XCTAssertNil(avd.lease)
+        }
+    }
+
+    func testStartsAnEmulatorAsAsked() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; echo '{"protocolVersion":1,"ok":true,"data":{"avd":"-A","serial":"emulator-5556","started":true,"log":"/log"}}'"#)
+        let sdk = AndroidSDK(rootPath: "/my sdk", adbPath: "/my sdk/platform-tools/adb", source: .androidHome)
+        let customized = AndroidSDK(rootPath: "/copy", adbPath: "/copy/platform-tools/adb", source: .androidHome)
+        for (mode, copy, expected) in [
+            (AndroidEmulatorStartMode.quickBoot, nil, "--sdk=/my sdk\n--mode=quick\n--reuse"),
+            (.coldBoot, customized, "--sdk=/copy\n--adb=/my sdk/platform-tools/adb\n--mode=cold"),
+            (.wipeData, nil, "--sdk=/my sdk\n--mode=wipe"),
+        ] {
+            let serial = try await tool.startEmulator("-A", mode: mode, sdk: sdk, customized: copy).get()
+            XCTAssertEqual(serial, "emulator-5556")
+            XCTAssertEqual(try text("arguments"), "emulator\nstart\n\(expected)\n--\n-A\n")
+        }
+    }
+
+    func testAnEmulatorThatEndedEarlySaysHow() async throws {
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
+        try write(#"cat "$contract/emulator-start-failed.json"; exit 1"#)
+        let ended = await tool.startEmulator("Pixel", mode: .quickBoot, sdk: sdk, customized: nil)
+        XCTAssertEqual(ended, .failure(.init(
+            code: "EMULATOR_START_FAILED",
+            message: "The emulator for Pixel ended before Android was up.\n\nERROR | it cannot run",
+            earlyEnd: .init(wasUp: false, needsClearing: true)
+        )))
+        // It may still run, so this is no end.
+        for (code, details) in [("EMULATOR_START_FAILED", #"{"recover":true}"#), ("EMULATOR_BOOT_TIMEOUT", #"{"exited":true}"#)] {
+            try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"\#(code)","message":"No.","details":\#(details)}}'; exit 1"#)
+            let result = await tool.startEmulator("Pixel", mode: .quickBoot, sdk: sdk, customized: nil)
+            XCTAssertEqual(result, .failure(.init(code: code, message: "No.")))
+        }
+        try write("exit 3")
+        let result = await tool.startEmulator("Pixel", mode: .quickBoot, sdk: sdk, customized: nil)
+        XCTAssertEqual(result, .failure(.emulatorCommandStopped))
+    }
+
+    func testStopsDeletesAndClears() async throws {
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
+        let answer = #"printf '%s\n' "$@" >"$folder/arguments"; echo '{"protocolVersion":1,"#
+        try write(answer + #""ok":true,"data":{}}'"#)
+        try await tool.stopEmulator(serial: "-S", sdk: sdk).get()
+        XCTAssertEqual(try text("arguments"), "emulator\nstop\n--sdk=/sdk\n--device=-S\n")
+        try await tool.deleteEmulator("-A", sdk: sdk).get()
+        XCTAssertEqual(try text("arguments"), "emulator\ndelete\n--sdk=/sdk\n--\n-A\n")
+        try await tool.clearLease(of: "-A", sdk: sdk).get()
+        XCTAssertEqual(try text("arguments"), "lease\nrecover\n--sdk=/sdk\n--avd=-A\n")
+
+        // Nothing is left, which is what was wanted.
+        try write(answer + #""ok":false,"error":{"code":"LEASE_NOT_FOUND","message":"None."}}'; exit 1"#)
+        try await tool.clearLease(of: "A", sdk: sdk).get()
+        try write(answer + #""ok":false,"error":{"code":"LEASE_CORRUPT_RECORD","message":"Damaged.","details":{"file":"/r.json"}}}'; exit 1"#)
+        guard case .failure(let error) = await tool.clearLease(of: "A", sdk: sdk) else { return XCTFail("It was cleared") }
+        XCTAssertEqual(error.message, "Damaged.\n\n/r.json")
+    }
+
     // MARK: Capture settings
 
     func testReadsAndChangesTheCaptureSettings() async throws {

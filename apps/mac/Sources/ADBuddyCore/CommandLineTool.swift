@@ -93,10 +93,25 @@ public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
     /// The command's own code, if it gave one.
     public let code: String?
     public let message: String
+    /// Only if an emulator ended while it was being started.
+    public let earlyEnd: EarlyEnd?
 
-    public init(code: String? = nil, message: String) {
+    public struct EarlyEnd: Equatable, Sendable {
+        /// Android had started, so somebody may have closed the window.
+        public let wasUp: Bool
+        /// It cannot be started again before its lease is cleared.
+        public let needsClearing: Bool
+
+        public init(wasUp: Bool, needsClearing: Bool) {
+            self.wasUp = wasUp
+            self.needsClearing = needsClearing
+        }
+    }
+
+    public init(code: String? = nil, message: String, earlyEnd: EarlyEnd? = nil) {
         self.code = code
         self.message = message
+        self.earlyEnd = earlyEnd
     }
 
     public var errorDescription: String? { message }
@@ -115,11 +130,14 @@ public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
     static let mirrorStopped = Self(message: "The mirror stopped unexpectedly.")
     static let recordingStopped = Self(message: "The recording stopped unexpectedly.")
     static let noSettings = Self(message: "ADBuddy could not read or save its capture settings.")
+    static let noVirtualDevices = Self(message: "ADBuddy could not read its emulator list.")
+    static let emulatorCommandStopped = Self(message: "ADBuddy stopped unexpectedly while it changed the emulator.")
     static let noScreenshot = Self(message: "The screenshot stopped unexpectedly.")
 }
 
 /// The `adbuddy` command inside the app. See `docs/cli.md` in the repository for what it answers.
-public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording, DeviceMirroring, CaptureSettingsKeeping {
+public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording, DeviceMirroring, CaptureSettingsKeeping,
+    EmulatorControlling {
     private let executablePath: String
     private let runner = ProcessRunner()
 
@@ -177,6 +195,56 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         }
         let result = await runner.run(executablePath: executablePath, arguments: ["settings"] + arguments)
         return CommandLineReply(line: result.standardOutput)?.settings ?? .failure(.noSettings)
+    }
+
+    public func virtualDevices(measuresDisk: Bool) async -> VirtualDeviceListResult {
+        await reply(to: ["avds"] + (measuresDisk ? ["--storage"] : []), orElse: .noVirtualDevices)
+            .flatMap { $0.virtualDevices ?? .failure(.noVirtualDevices) }
+    }
+
+    public func startEmulator(
+        _ name: String, mode: AndroidEmulatorStartMode, sdk: AndroidSDK, customized: AndroidSDK?
+    ) async -> Result<String, CommandLineToolError> {
+        var arguments = ["emulator", "start", "--sdk=\((customized ?? sdk).rootPath)"]
+        if customized != nil { arguments.append("--adb=\(sdk.adbPath)") }
+        let options: [String] = switch mode {
+        // If it runs by now, that is as good.
+        case .quickBoot: ["--mode=quick", "--reuse"]
+        case .coldBoot: ["--mode=cold"]
+        case .wipeData: ["--mode=wipe"]
+        }
+        return await reply(to: arguments + options + ["--", name], orElse: .emulatorCommandStopped)
+            .flatMap { $0.startedEmulator ?? .failure(.emulatorCommandStopped) }
+    }
+
+    public func stopEmulator(serial: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError> {
+        await changeEmulator(["emulator", "stop", "--sdk=\(sdk.rootPath)", "--device=\(serial)"])
+    }
+
+    public func deleteEmulator(_ name: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError> {
+        await changeEmulator(["emulator", "delete", "--sdk=\(sdk.rootPath)", "--", name])
+    }
+
+    public func clearLease(of name: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError> {
+        let result = await changeEmulator(["lease", "recover", "--sdk=\(sdk.rootPath)", "--avd=\(name)"])
+        // Somebody else was faster.
+        if case .failure(let error) = result, error.code == "LEASE_NOT_FOUND" { return .success(()) }
+        return result
+    }
+
+    private func changeEmulator(_ arguments: [String]) async -> Result<Void, CommandLineToolError> {
+        await reply(to: arguments, orElse: .emulatorCommandStopped).flatMap(\.success)
+    }
+
+    /// The only answer of a command that has just one.
+    private func reply(
+        to arguments: [String], orElse stopped: CommandLineToolError
+    ) async -> Result<CommandLineReply, CommandLineToolError> {
+        guard FileManager.default.isExecutableFile(atPath: executablePath) else {
+            return .failure(.missing)
+        }
+        let result = await runner.run(executablePath: executablePath, arguments: arguments)
+        return CommandLineReply(line: result.standardOutput).map { .success($0) } ?? .failure(stopped)
     }
 
     public func deviceUpdates(sdk: AndroidSDK) -> AsyncStream<DeviceListResult> {
@@ -377,14 +445,22 @@ struct CommandLineReply: Sendable {
             if ["MEDIA_HELPER_MISSING", "RECORDER_MISSING"].contains(error.code) {
                 return .init(code: error.code, message: CommandLineToolError.missing.message)
             }
-            let output = error.details?.adbOutput ?? error.details?.recorderOutput
+            let details = error.details
+            let output = details?.adbOutput ?? details?.recorderOutput ?? details?.emulatorOutput
+            // The person can only remove the file that is in the way.
+            let file = error.code == "LEASE_CORRUPT_RECORD" ? details?.file : nil
             let owner = error.details?.holder?.owner
             // An alert has no room for more.
             let more = output.map { String($0.suffix(4_000)) }
-                ?? (owner?.label ?? owner?.worktree).map { "In use by: \($0)" } ?? ""
+                ?? (owner?.label ?? owner?.worktree).map { "In use by: \($0)" } ?? file ?? ""
             let parts = [error.message, error.details?.showTaps ?? "", more]
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            return .init(code: error.code, message: parts.filter { !$0.isEmpty }.joined(separator: "\n\n"))
+            let earlyEnd = error.code == "EMULATOR_START_FAILED" && details?.exited == true
+                ? CommandLineToolError.EarlyEnd(wasUp: details?.wasUp == true, needsClearing: details?.recover == true)
+                : nil
+            return .init(
+                code: error.code, message: parts.filter { !$0.isEmpty }.joined(separator: "\n\n"), earlyEnd: earlyEnd
+            )
         }
     }
 
@@ -395,6 +471,22 @@ struct CommandLineReply: Sendable {
             return .success(body.data.devices.map(\.androidDevice))
         }
         return event == "devices" ? .failure(.unreadable) : nil
+    }
+
+    /// Nil if the line is not about AVDs.
+    var virtualDevices: VirtualDeviceListResult? {
+        if let failure { return .failure(failure) }
+        guard let list = decoded(VirtualDeviceList.self) else { return nil }
+        if let error = list.leaseError {
+            AppLogger.emulator.debug("Could not read emulator leases: \(error.code, privacy: .public)")
+        }
+        return .success(list.avds.map(\.virtualDevice))
+    }
+
+    /// Nil if the line does not say which emulator was started.
+    var startedEmulator: Result<String, CommandLineToolError>? {
+        if let failure { return .failure(failure) }
+        return decoded(StartedEmulator.self).map { .success($0.serial) }
     }
 
     /// Nil if the line is not about a screenshot.
@@ -483,6 +575,11 @@ struct CommandLineReply: Sendable {
                 }
                 let adbOutput: String?
                 let recorderOutput: String?
+                let emulatorOutput: String?
+                let file: String?
+                let exited: Bool?
+                let recover: Bool?
+                let wasUp: Bool?
                 /// The setting may still be on.
                 let showTaps: String?
                 let holder: Holder?
@@ -499,6 +596,14 @@ struct CommandLineReply: Sendable {
     private struct Body<Content: Decodable>: Decodable { let data: Content }
 
     private struct DeviceList: Decodable { let devices: [ListedDevice] }
+
+    private struct VirtualDeviceList: Decodable {
+        struct Problem: Decodable { let code: String }
+        let avds: [ListedVirtualDevice]
+        let leaseError: Problem?
+    }
+
+    private struct StartedEmulator: Decodable { let serial: String }
 
     private struct Window: Decodable { let pid: Int32 }
 
@@ -563,5 +668,52 @@ private struct ListedDevice: Decodable {
             avd: avd.map { RunningAVD(name: $0.name, path: $0.path) },
             droidSimInstance: droidsim?.instance
         )
+    }
+}
+
+private struct ListedVirtualDevice: Decodable {
+    struct Screen: Decodable {
+        let width: Int
+        let height: Int
+        let densityDpi: Int
+    }
+
+    let name: String
+    let path: String
+    let apiLevel: String?
+    let screen: Screen?
+    let lease: EmulatorLease?
+    let diskBytes: UInt64?
+
+    var virtualDevice: AndroidVirtualDevice {
+        let version = apiLevel.flatMap { AndroidPlatformVersion.version(forAPILevel: $0) }
+        let pixels = screen.flatMap { AndroidDisplaySize(width: $0.width, height: $0.height) }
+        return AndroidVirtualDevice(
+            name: name,
+            deviceDetails: version.map { version in
+                AndroidDeviceDetails(
+                    androidVersion: version,
+                    apiLevel: apiLevel ?? "",
+                    screen: pixels.flatMap { .init(physicalPixelSize: $0, logicalDensityDPI: screen?.densityDpi ?? 0) }
+                )
+            },
+            path: path, lease: lease, diskBytes: diskBytes
+        )
+    }
+}
+
+private enum AndroidPlatformVersion {
+    private static let versionsByAPILevel: [Int: String] = [
+        1: "1.0", 2: "1.1", 3: "1.5", 4: "1.6", 5: "2.0", 6: "2.0.1",
+        7: "2.1", 8: "2.2", 9: "2.3", 10: "2.3.3", 11: "3.0", 12: "3.1",
+        13: "3.2", 14: "4.0", 15: "4.0.3", 16: "4.1", 17: "4.2", 18: "4.3",
+        19: "4.4", 20: "4.4W", 21: "5.0", 22: "5.1", 23: "6.0", 24: "7.0",
+        25: "7.1", 26: "8.0", 27: "8.1", 28: "9", 29: "10", 30: "11",
+        31: "12", 32: "12", 33: "13", 34: "14", 35: "15", 36: "16", 37: "17",
+    ]
+
+    /// Nil for a preview, which has a name instead of a number, such as `Baklava`.
+    static func version(forAPILevel text: String) -> String? {
+        text.split(separator: ".").first.flatMap { Int($0) }.flatMap { versionsByAPILevel[$0] }
     }
 }

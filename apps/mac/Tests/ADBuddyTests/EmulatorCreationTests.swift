@@ -177,22 +177,6 @@ final class EmulatorCreationTests: XCTestCase {
         XCTAssertThrowsError(try EmulatorHelperClient.decode(result(String(decoding: good.standardOutput, as: UTF8.self), status: 1)) as EmulatorHelperVersion)
     }
 
-    func testDeletionUsesExactNameAndRequiresConfirmedResult() async throws {
-        let recorder = CreationInvocationRecorder()
-        let service = EmulatorCreationService(invocation: .init(node: "/node", script: "/cli.js", environment: [:])) { executable, arguments, environment in
-            await recorder.record(executable, arguments, environment)
-            let output = #"{"protocolVersion":1,"ok":true,"data":{"avdName":"TV_Test","deleted":true}}"#
-            return ProcessResult(standardOutput: Data(output.utf8), standardError: Data(), exitStatus: 0, durationMilliseconds: 0, failureDescription: nil, wasCancelled: false)
-        }
-        try await service.delete(name: "TV_Test")
-        let calls = await recorder.arguments
-        XCTAssertEqual(calls, [["/cli.js", "delete", "TV_Test"]])
-        do {
-            try await service.delete(name: "Different_AVD")
-            XCTFail("Deletion must confirm the selected name")
-        } catch { XCTAssertTrue(error.localizedDescription.contains("did not confirm deletion")) }
-    }
-
     func testChecksCapabilitiesAndVerifiesCreatedIdentity() async throws {
         let recorder = CreationInvocationRecorder()
         let invocation = EmulatorHelperInvocation(node: "/node", script: "/cli.js", environment: ["ANDROID_HOME": "/SDK"])

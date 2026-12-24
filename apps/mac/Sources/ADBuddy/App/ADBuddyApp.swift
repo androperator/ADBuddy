@@ -18,7 +18,7 @@ struct ADBuddyApp: App {
         preferences.syncCaptureSettings()
         _preferences = State(initialValue: preferences)
         let deviceStore = DeviceStore(preferences: preferences)
-        let emulatorStore = EmulatorStore(leases: .system)
+        let emulatorStore = EmulatorStore()
         emulatorStore.follow(deviceStore)
         let desktopHeadUnit = DesktopHeadUnitStore()
         _desktopHeadUnit = State(initialValue: desktopHeadUnit)

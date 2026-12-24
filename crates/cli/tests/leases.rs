@@ -550,6 +550,30 @@ fn emulators_start_and_stop_beside_leases() {
     fails("stop Pixel", "LEASE_MAINTENANCE");
 }
 
+/// The Mac app decides by this whether to start another copy of the emulator.
+#[test]
+fn an_early_end_matches_the_contract() {
+    let it = Fixture::new();
+    let emulator = it.folder.path().join("sdk/emulator/emulator");
+    let real = it.folder.path().join("sdk/emulator/qemu/darwin-aarch64");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("qemu-system-aarch64"), "").unwrap();
+    std::fs::write(&emulator, "#!/bin/sh\necho 'ERROR | it cannot run'; exit 1\n").unwrap();
+    std::fs::set_permissions(&emulator, PermissionsExt::from_mode(0o755)).unwrap();
+    let mut reply = reply(&mut it.command_of("emulator", "start --sdk=sdk --mode=quick -- Pixel"));
+    let log = reply["error"]["details"]["log"].take();
+    assert!(log.is_string(), "{reply}");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/contract/emulator-start-failed.json");
+    let saved = std::fs::read_to_string(&file).unwrap_or_default();
+    let answer = reply.to_string();
+    assert!(
+        saved.trim() == answer,
+        "{} should be:\n{answer}",
+        file.display()
+    );
+}
+
 /// An SDK with a stand-in for its `avdmanager`.
 fn add_sdk(it: &Fixture) -> PathBuf {
     let sdk = it.folder.path().join("sdk");

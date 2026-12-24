@@ -20,7 +20,7 @@ struct EmulatorCreationService: Sendable {
 
     @discardableResult
     func check(requiresCatalogs: Bool = true) async throws -> EmulatorHelperVersion {
-        let leases = EmulatorLeaseControl.isAppleSilicon ? ["lease"] : []
+        let leases = isAppleSilicon ? ["lease"] : []
         return try await client.check(capabilities: (requiresCatalogs ? ["catalog.profiles", "catalog.images"] : []) + leases)
     }
 
@@ -83,14 +83,6 @@ struct EmulatorCreationService: Sendable {
         }
     }
 
-    func delete(name: String) async throws {
-        struct Result: Decodable, Sendable { let avdName: String; let deleted: Bool }
-        let result: Result = try await call(["delete", name])
-        guard result.deleted, result.avdName == name else {
-            throw EmulatorCreationError("The helper did not confirm deletion. Refresh the emulator list before retrying.")
-        }
-    }
-
     func call<Value: Decodable & Sendable>(_ arguments: [String]) async throws -> Value {
         let result: ProcessResult
         if arguments.first == "dhu-start" {
@@ -112,3 +104,10 @@ struct EmulatorCreationService: Sendable {
         return try EmulatorHelperClient.decode(result)
     }
 }
+
+/// True for an Intel build of ADBuddy under Rosetta too.
+private let isAppleSilicon: Bool = {
+    var value: Int32 = 0
+    var size = MemoryLayout<Int32>.size
+    return sysctlbyname("hw.optional.arm64", &value, &size, nil, 0) == 0 && value == 1
+}()
