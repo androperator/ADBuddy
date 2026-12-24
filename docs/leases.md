@@ -237,6 +237,7 @@ New details and other wording are fine.
   It never leaves half an AVD behind for `recover`.
 - An AVD whose folder another one uses is never deleted or replaced. A new AVD whose folder
   would be another's is `AVD_FOLDER_SHARED`, not `INVALID_ARGUMENT`.
+- `delete` is refused while a record of another AVD is about the usual folder of this one.
 - If the AVD was moved out of the usual folder, `create` with replace first says who uses the
   AVD, then what is in the way of its new folder.
 - A stop by serial that only had to finish an earlier one is `EMULATOR_NOT_RUNNING`, not

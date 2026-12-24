@@ -91,12 +91,19 @@ pub fn images(tools: &Tools, only_installed: bool, session: Session) -> Result<V
         "--list"
     };
     let mut command = Command::new(tools.sdkmanager.clone()?);
-    let mut images = parse_images(&list(command.arg(what), session)?)?;
+    let output = list(command.arg(what), session)?;
+    // Older ones leave out the heading too if nothing is installed.
+    if only_installed && !output.contains("system-images") {
+        return Ok(Vec::new());
+    }
+    let mut images = parse_images(&output)?;
     images.retain(|image| image.installed || !only_installed);
     Ok(images)
 }
 
-/// Downloads a system image unless it is there. `accept_licenses` is the user's word.
+/// Downloads a system image unless it is there. `accept_licenses` is the user's word. Without
+/// it nothing is downloaded: newer versions of `sdkmanager` accept the licenses of whatever
+/// they install and do not ask, and older ones cannot say beforehand whether they would.
 pub fn install(
     tools: &Tools,
     image: &str,
@@ -114,28 +121,28 @@ pub fn install(
     if is_installed()? {
         return Ok(done(false));
     }
-    let failed = |what: String, output: &Output| {
-        // Its prompt for a license got no answer.
-        let is_license = text(output).to_lowercase().contains("license");
+    let failed = |what: String| {
         Error::new(Code::AndroidSystemImageInstallFailed, what)
             .with("image", image)
-            .with("license", is_license && !accept_licenses)
-            .with("output", tail(output))
+            .with("license", !accept_licenses)
     };
+    if !accept_licenses {
+        let message = "Installing a system image accepts the licenses of the Android SDK.";
+        return Err(failed(message.into()));
+    }
+    let failed = |what: String, output: &Output| failed(what).with("output", tail(output));
     let sdkmanager = tools.sdkmanager.clone()?;
-    if accept_licenses {
-        let session = Session {
-            deadline: session.deadline.min(Instant::now() + LICENSES),
-            ..session
-        };
-        let mut command = Command::new(&sdkmanager);
-        // Far more than there are licenses.
-        let yes = "y\n".repeat(100);
-        let output = run(command.arg("--licenses"), Some(&yes), session)?;
-        if let Some(complaint) = complaint(&output) {
-            let message = format!("Could not accept the SDK licenses: {complaint}");
-            return Err(failed(message, &output));
-        }
+    let mut command = Command::new(&sdkmanager);
+    // Far more than there are licenses.
+    let yes = "y\n".repeat(100);
+    let limit = Session {
+        deadline: session.deadline.min(Instant::now() + LICENSES),
+        ..session
+    };
+    let output = run(command.arg("--licenses"), Some(&yes), limit)?;
+    if let Some(complaint) = complaint(&output) {
+        let message = format!("Could not accept the SDK licenses: {complaint}");
+        return Err(failed(message, &output));
     }
     let output = run(Command::new(&sdkmanager).arg(image), None, session)?;
     if let Some(complaint) = complaint(&output) {

@@ -252,11 +252,21 @@ fn lists_and_installs_images() {
     assert!(!install(IMAGE, false).unwrap().installed);
     assert_eq!(it.calls("sdkmanager"), calls + 1);
 
+    // Nobody else says yes for the user, whether `sdkmanager` would ask or not.
     let code = Code::AndroidSystemImageInstallFailed;
-    let error = fails(install(&new, false), code);
-    assert_eq!(error.details["license"], true);
-    // Nobody else said yes for the user.
-    assert!(!it.sdk.join("accepted").exists());
+    for is_new in [true, false] {
+        if is_new {
+            it.set("new-tools", "");
+        }
+        let calls = it.calls("sdkmanager");
+        let error = fails(install(&new, false), code);
+        assert_eq!(error.details["license"], true);
+        assert!(!it.sdk.join("accepted").exists());
+        assert_eq!(it.calls("sdkmanager"), calls + 1);
+        if is_new {
+            fs::remove_file(it.sdk.join("new-tools")).unwrap();
+        }
+    }
     it.set("offline", "");
     let error = fails(install(&new, true), code);
     assert_eq!(error.details["license"], false);
@@ -266,6 +276,13 @@ fn lists_and_installs_images() {
         image: new.clone(),
         installed: true,
     };
-    assert_eq!(install(&new, false).unwrap(), done);
+    assert_eq!(install(&new, true).unwrap(), done);
     assert_eq!(images(true).len(), 2);
+
+    // An SDK without any image, and tools that never ask.
+    fs::remove_dir_all(it.sdk.join("system-images")).unwrap();
+    fs::remove_file(it.sdk.join("accepted")).unwrap();
+    it.set("new-tools", "");
+    assert_eq!(images(true), []);
+    assert_eq!(install(&new, true).unwrap(), done);
 }

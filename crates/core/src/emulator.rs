@@ -354,6 +354,7 @@ fn check_unused(adb: &Adb, home: &Path, name: &str, session: Session) -> Result<
             let message = format!("Cannot tell which AVD {} runs: {problem}", device.serial);
             return Err(Error::new(Code::EmulatorUnknownAvd, message)
                 .with("avd", name)
+                .with("retryable", true)
                 .with("serial", device.serial));
         };
         if Some(&running.path) == path || running.name == name {

@@ -212,6 +212,13 @@ fn next_step(error: &Error) -> Option<String> {
                 names.acquire(&options)
             ));
         }
+        Code::LeaseReserved if has("path") => {
+            return Some(format!(
+                "A lease or another command still needs the folder. Use another name. If that \
+                 will not do, {} clears the record if nobody needs it any more.",
+                names.recover()
+            ));
+        }
         Code::LeaseReserved => {
             return Some(format!(
                 "Another command is starting, stopping or changing this AVD. Retry once in a \
@@ -414,6 +421,10 @@ fn next_step(error: &Error) -> Option<String> {
             "Run adbuddy devices to see whether it is still there. If it is, repeat the command \
              once. If that fails too, report it to the user."
         }
+        Code::EmulatorUnknownAvd if on("retryable") => {
+            "It may still be starting, and could be this AVD. Retry once in a minute. If it still \
+             does not answer, leave it alone and tell the user."
+        }
         Code::EmulatorUnknownAvd => {
             "Something else runs this emulator, such as Gradle or another account. Leave it alone, \
              or ask the user."
@@ -535,8 +546,8 @@ fn next_step(error: &Error) -> Option<String> {
              to the user: the SDK's command-line tools may need Java or an update."
         }
         Code::AndroidSystemImageInstallFailed if on("license") => {
-            "The user has to accept the Android SDK licenses. Ask them, and only if they agree, \
-             add --accept-licenses."
+            "Nothing was downloaded. Ask the user whether they accept the Android SDK licenses, \
+             and only if they do, add --accept-licenses."
         }
         Code::AndroidSystemImageInstallFailed => {
             "Check the network connection and the free disk space, and retry once. If it fails \
@@ -958,6 +969,11 @@ mod tests {
                 "deleted",
                 EmulatorAlreadyRunning,
                 json!({ "avd": "Pixel", "deleted": true }),
+            ),
+            (
+                "folder",
+                LeaseReserved,
+                json!({ "avd": "Pixel", "path": "/avds/P.avd" }),
             ),
             ("tools", Timeout, json!({ "tool": "avdmanager" })),
             ("", SystemImageNotInstalled, json!({})),

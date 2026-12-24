@@ -362,12 +362,16 @@ impl World for Simulation {
         let folder = format!("/avds/{name}.avd");
         let mut avds = self.list("avdList");
         let path = avds.iter().find(|avd| avd["name"] == name);
-        let path = path.map_or(folder.clone(), |avd| text(&avd["path"]));
-        // The real one looks into more ways of sharing a folder.
-        if avds
-            .iter()
-            .any(|avd| avd["name"] != name && avd["path"] == *path)
-        {
+        // The real one looks into more ways of sharing a folder. Without an AVD of its own, a
+        // name can be deleted, which leaves the folder to the AVD that has it.
+        let path = match path {
+            Some(avd) => Some(text(&avd["path"])),
+            None => built.is_some().then(|| folder.clone()),
+        };
+        if path.is_some_and(|path| {
+            avds.iter()
+                .any(|avd| avd["name"] != name && avd["path"] == *path)
+        }) {
             let error = adbuddy_core::Error::new(Code::AvdFolderShared, "shared");
             return Err(error.into());
         }

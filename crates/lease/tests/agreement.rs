@@ -35,8 +35,10 @@ fn everything() -> bool {
 }
 
 /// Whether to run every situation that has this in its name, to look into some of them.
+/// Several parts are separated by semicolons.
 fn is_asked_for(name: &str) -> bool {
-    std::env::var("ADBUDDY_EVERY_SITUATION").is_ok_and(|part| name.contains(&part))
+    std::env::var("ADBUDDY_EVERY_SITUATION")
+        .is_ok_and(|parts| parts.split(';').any(|part| name.contains(part)))
 }
 
 fn hash(text: &str) -> u64 {
@@ -488,7 +490,7 @@ fn changes_of_avds() -> Vec<Value> {
 
 #[test]
 fn changes_avds_as_the_published_versions_do() {
-    compare(&changes_of_avds(), [6, 4]);
+    compare(&changes_of_avds(), [7, 5]);
 }
 
 fn run_old(version: &str, scenarios: &[Value]) -> Vec<Value> {
@@ -1043,6 +1045,19 @@ fn explain_change(scenario: &Value, old: &Value, new: &Value) -> Option<&'static
             return Some("an AVD is not deleted if another one uses its folder");
         }
     }
+    let recorded = scenario["records"].as_object().unwrap();
+    if done.as_str().unwrap().starts_with("delete")
+        && scenario["name"].as_str().unwrap().contains(MOVED)
+        && old_code.is_null()
+        && new_code == "LEASE_RESERVED"
+        && events(old) == with_done(new)
+        && new["records"] == old["records"]
+        && recorded
+            .values()
+            .any(|it| it["avd"] != operation["avd"] && it["path"] == "/avds/P.avd")
+    {
+        return Some("a folder that a record of another AVD is about is not deleted");
+    }
     let refusals = [
         "ADB_QUERY_FAILED",
         "EMULATOR_ALREADY_RUNNING",
@@ -1055,7 +1070,7 @@ fn explain_change(scenario: &Value, old: &Value, new: &Value) -> Option<&'static
         && is_refusal(old_code)
         && is_refusal(new_code)
         && old["events"] == new["events"]
-        && keeps_leases(scenario, new)
+        && (keeps_leases(scenario, new) || old["records"] == new["records"])
     {
         return Some("what uses the AVD is named before what is in the way of its new folder");
     }

@@ -224,12 +224,14 @@ These use `avdmanager` and `sdkmanager` from the Android SDK Command-line Tools.
 | `profiles` | `data.profiles` lists the device profiles |
 | `install-image ID` | Downloads a system image, which can be more than a gigabyte. `data` has `image` and `installed`, which is `false` if it was there already |
 
-- `install-image` accepts the Android SDK licenses only if you add `--accept-licenses`. Do so
-  only if whoever owns the SDK agrees to them.
+- `install-image` downloads nothing unless you add `--accept-licenses`, because installing an
+  image accepts the Android SDK licenses. Add it only if whoever owns the SDK agrees to them.
 - `images`, `profiles` and `install-image` change no AVD, so they also work where `emulator`
   is not offered yet.
 - `create` and `delete` leave alone an AVD that is running or, where there are leases, leased.
   An AVD whose folder another AVD uses too is never deleted or replaced.
+- Where there are no leases, an emulator that began to start a moment ago may not count as
+  running yet.
 - An AVD appears complete or not at all. If `create` fails or you cancel it, everything is as
   before. If it is killed, a hidden `.adbuddy-new-` folder can stay in the AVD folder, which a
   later `create` erases after a day.
@@ -313,7 +315,7 @@ adbuddy lease release --lease 1a2b3c4d
 | `ANDROID_AVD_CREATE_FAILED` | The AVD could not be made. Nothing was changed, unless `details.notPutBack` lists files that could not be put back, or `details.made` says that the AVD was made but could not be read |
 | `ANDROID_CATALOG_QUERY_FAILED` | The SDK's tools could not list system images or profiles |
 | `ANDROID_SDK_TOOL_MISSING` | The SDK's emulator, or its tool in `details.tool`, is in none of the places in `details.searched` |
-| `ANDROID_SYSTEM_IMAGE_INSTALL_FAILED` | The image could not be downloaded. `details.license` says whether a license was not accepted |
+| `ANDROID_SYSTEM_IMAGE_INSTALL_FAILED` | The image could not be downloaded. `details.license` is `true` if that is because `--accept-licenses` was not given |
 | `AVD_FOLDER_SHARED` | The AVD's folder is not its own, so it is not deleted. `details.sharedWith` names the other AVD, if there is one |
 | `EMULATOR_ALREADY_RUNNING` | The AVD runs, or is starting or stopping. `details.serial` names it if it is up |
 | `EMULATOR_BOOT_TIMEOUT` | Android was not up after `--boot-timeout`. For a lease, `details.leaseKept` says whether it is still there |

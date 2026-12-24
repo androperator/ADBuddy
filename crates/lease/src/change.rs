@@ -107,7 +107,13 @@ fn check(fleet: &Fleet, name: &str, change: Change) -> Result<String> {
         let records = fleet.records();
         let mut records = records.valid.iter().map(|stored| &stored.record);
         match records.find(|record| is_target(&record.path)) {
-            Some(record) => Err(has_record(&record.avd).with("path", files.folder.clone())),
+            Some(record) => {
+                let avd = &record.avd;
+                let message = format!("A record of {avd} is about {}.", files.folder);
+                Err(Refusal::new(Code::LeaseReserved, message)
+                    .with("avd", avd.clone())
+                    .with("path", files.folder.clone()))
+            }
             None => Ok(()),
         }
     };
