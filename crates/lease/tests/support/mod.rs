@@ -1,9 +1,12 @@
 #![allow(dead_code, reason = "each test file uses part of this")]
 
+#[cfg(target_os = "macos")]
+pub mod stand_ins;
+
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use adbuddy_lease::Error;
@@ -53,6 +56,13 @@ impl Running {
         self.lines
             .recv_timeout(LONG)
             .expect("the program ended early or is stuck")
+    }
+
+    /// Gives it time to answer, and is sure that it does not. On a slow Mac it may not have
+    /// come that far yet, which proves less but fails nothing.
+    pub fn waits(&mut self) {
+        let answer = self.lines.recv_timeout(Duration::from_secs(2));
+        assert_eq!(answer, Err(RecvTimeoutError::Timeout));
     }
 
     pub fn expect(&mut self, line: &str) {

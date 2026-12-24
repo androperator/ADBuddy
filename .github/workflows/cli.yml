@@ -51,7 +51,10 @@ jobs:
           node-version: 24
       - name: Get the published tools that share the lease files
         if: matrix.target == 'aarch64-apple-darwin'
-        run: npm ci --ignore-scripts --prefix crates/lease/tests/old-engines
+        run: |
+          npm ci --ignore-scripts --prefix crates/lease/tests/old-engines
+          # They read this wherever the tests run, and an emulator would have written it.
+          [ -e ~/.emulator_console_auth_token ] || echo test > ~/.emulator_console_auth_token
       - name: Test
         run: cargo test --locked
       - name: Test the lease commands, which no release has yet

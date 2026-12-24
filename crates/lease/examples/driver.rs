@@ -16,11 +16,20 @@ mod mac {
     use std::path::PathBuf;
     use std::time::Duration;
 
+    use adbuddy_core::adb::{Adb, AdbSource};
+    use adbuddy_core::emulator::Mode;
+    use adbuddy_core::host::Host;
+    use adbuddy_lease::acquire::{self, Wanted};
+    use adbuddy_lease::boot::Start;
+    use adbuddy_lease::engine::Engine;
     use adbuddy_lease::launch::{Journal, Outcome, Program};
-    use adbuddy_lease::records::LaunchProcess;
+    use adbuddy_lease::ordinary;
+    use adbuddy_lease::phones;
+    use adbuddy_lease::records::{LaunchProcess, Owner};
     use adbuddy_lease::store::{LOCK_WAIT, Store};
-    use adbuddy_lease::{Error, Result};
-    use serde_json::json;
+    use adbuddy_lease::{Error, Mac, Result};
+    use serde::Serialize;
+    use serde_json::{Value, json};
 
     pub fn main() {
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,6 +53,7 @@ mod mac {
                 },
             ),
             ["inspect", file] => inspect(file),
+            ["operate", root, emulator, name, request] => operate(root, emulator, name, request),
             // As an emulator is started, because tools look for these words.
             ["-avd", name, "-port", port, ..] => emulator(name, port.parse().unwrap()),
             _ => panic!("unknown command: {args:?}"),
@@ -53,6 +63,11 @@ mod mac {
     /// Has only what the lease code needs of an emulator: a console that gives the AVD's
     /// name and ends the process. A file beside the AVDs tells the tests' adb server of it.
     fn emulator(name: &str, port: u16) {
+        // A test that is killed cannot end this, and there are few ports.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(300));
+            std::process::exit(1);
+        });
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
         if let Some(avds) = std::env::var_os("ANDROID_AVD_HOME") {
             let adb = std::env::var("ANDROID_ADB_SERVER_PORT").unwrap();
@@ -77,6 +92,79 @@ mod mac {
                     break;
                 }
             }
+        }
+    }
+
+    /// Does one operation, as `operate` in `tests/old-engines/engine.mjs` does.
+    fn operate(root: &str, emulator: &str, name: &str, request: &str) {
+        let request: Value = serde_json::from_str(request).unwrap();
+        let adb = Adb {
+            path: "/none".into(),
+            source: AdbSource::AdbOption,
+        };
+        let world = Mac::new(Ok(adb), Ok(emulator.into()), &Host::from_process())
+            .unwrap()
+            .with_console_token(PathBuf::from(root).with_file_name("console-token"));
+        let engine = Engine {
+            world: &world,
+            store: Store::new(root),
+            cancel: None,
+        };
+        println!("{}", result_of(&engine, name, &request));
+    }
+
+    fn result_of(engine: &Engine, name: &str, request: &Value) -> Value {
+        fn json(result: Result<impl Serialize>) -> Value {
+            match result {
+                Ok(done) => json!({ "ok": done }),
+                Err(error) => json!({ "code": error.code(), "message": error.to_string() }),
+            }
+        }
+        let text = |name: &str| request[name].as_str().unwrap_or_default();
+        let lease = text("lease");
+        let time = Duration::from_secs(request["ttlSeconds"].as_u64().unwrap_or(600));
+        match name {
+            "acquire" => json(engine.acquire(&acquire::Request {
+                wanted: Wanted::Avd {
+                    name: text("avd").into(),
+                    take_running: false,
+                    reclaim: false,
+                },
+                port: request["port"].as_u64().map(|port| port as u16),
+                purpose: text("purpose").into(),
+                owner: Owner::default(),
+                time,
+                wait: Duration::ZERO,
+                start: Start::default(),
+            })),
+            "check" => json(engine.check(lease, None, &[])),
+            "renew" => json(engine.renew(lease, time)),
+            "maintenance" => json(engine.set_maintenance(request == "on")),
+            "release" => json(engine.release(lease, request["stop"] == true)),
+            "restart" => json(engine.restart(lease, &Start::default())),
+            "recover" => json(engine.recover(text("avd"))),
+            "status" => json(engine.status(LOCK_WAIT)),
+            "startOrdinary" => json(engine.start_emulator(&ordinary::Request {
+                avd: text("name").into(),
+                mode: Mode::Cold,
+                headless: true,
+                reuse: false,
+                lease: None,
+                developer_options: false,
+                boot_limit: Duration::from_secs(180),
+            })),
+            "acquirePhone" => json(engine.acquire_phone(&phones::Request {
+                phone: text("phone").into(),
+                purpose: text("purpose").into(),
+                owner: Owner::default(),
+                time,
+                wait: Duration::ZERO,
+                reclaim: false,
+            })),
+            "checkPhone" => json(engine.check_phone(lease, None)),
+            "holdPhone" => json(engine.hold_phone(text("phone"), None)),
+            "unholdPhone" => json(engine.unhold_phone(text("phone"))),
+            _ => panic!("unknown operation: {name}"),
         }
     }
 
