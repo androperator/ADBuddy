@@ -10,11 +10,13 @@ mod simulation;
 mod situations;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Duration;
 
 use adbuddy_lease::Code;
 use adbuddy_lease::acquire::Request;
 use adbuddy_lease::boot::Start;
 use adbuddy_lease::engine::Engine;
+use adbuddy_lease::store::Store;
 use adbuddy_lease::world::World;
 use serde_json::{Value, json};
 use simulation::{Died, Situation};
@@ -245,33 +247,68 @@ fn a_permit_is_a_check() {
     assert_eq!(other.code(), Code::LeaseWrongDevice);
 }
 
-/// The wait asks no device, because one that hangs would hold up everyone with a lease, and it
-/// ends with the lease.
+/// Restarting adb inside takes a moment. Waiting for anything else would be in vain, and
+/// others need the lock meanwhile.
 #[test]
-fn waits_only_for_a_leased_emulator_that_adb_does_not_have() {
-    let is_away = |record: &str, device: &str, serial| {
-        let it = situation(record, device, json!({ "faults": ["marker"] }));
-        let before = it.records();
-        let away = it.engine().is_away(LEASE, serial, &mut Vec::new());
-        assert_eq!(it.records(), before);
-        away.map_err(|error| error.code())
-    };
-    let ready = "ready lease, adopted";
-    let expired = "expired ready lease, adopted";
-    for (device, away) in [
-        ("offline other emulator", true),
-        ("unlisted other emulator", true),
-        ("hung other emulator", false),
-        ("other emulator", false),
+fn gives_an_emulator_a_short_time_to_come_back() {
+    const READY: &str = "ready lease, adopted";
+    let good = device("other emulator")["emulators"].clone();
+    for (name, code) in [
+        ("offline other emulator", Code::LeaseBootUnconfirmed),
+        ("hung other emulator", Code::LeaseBootUnconfirmed),
+        ("unlisted other emulator", Code::AdbQueryFailed),
     ] {
-        assert_eq!(is_away(ready, device, None), Ok(away), "{device}");
-        assert_eq!(is_away(expired, device, None), Err(Code::LeaseExpired));
+        let it = situation(READY, name, json!({}));
+        let root = it.store.root().to_owned();
+        it.world.on_sleep.replace(Some(Box::new(move |_| {
+            let store = Store::new(&root);
+            let free = store.lock(Duration::ZERO, None).is_ok();
+            assert!(free, "others can use their leases during a pause");
+        })));
+        let before = it.records();
+        let refused = it.engine().permit_when_back(LEASE, None).unwrap_err();
+        assert_eq!(refused.code(), code, "{name}");
+        assert_eq!(it.world.elapsed().as_secs(), 30, "{name}");
+        assert_eq!(it.records(), before);
+
+        let it = situation(READY, name, json!({}));
+        let good = good.clone();
+        it.world.on_sleep.replace(Some(Box::new(move |world| {
+            if world.elapsed().as_secs() >= 5 {
+                world.replace("emulators", good.clone());
+            }
+        })));
+        let permit = it.engine().permit_when_back(LEASE, None).unwrap();
+        assert_eq!(permit.serial, "emulator-5554");
+        assert!(it.world.elapsed().as_secs() < 15, "{name}");
     }
-    // The check says what is wrong with these.
-    assert_eq!(
-        is_away(ready, "offline other emulator", Some("emulator-5556")),
-        Ok(false)
-    );
+    for (record, device, serial, code) in [
+        (READY, "nothing", None, Code::LeaseWrongDevice),
+        (READY, "rebooted other emulator", None, Code::LeaseRebooted),
+        (
+            READY,
+            "offline other emulator",
+            Some("emulator-5556"),
+            Code::LeaseWrongDevice,
+        ),
+        (
+            "failed lease, adopted",
+            "nothing",
+            None,
+            Code::LeaseNotReady,
+        ),
+        (
+            "expired ready lease, adopted",
+            "other emulator",
+            None,
+            Code::LeaseExpired,
+        ),
+    ] {
+        let it = situation(record, device, json!({}));
+        let refused = it.engine().permit_when_back(LEASE, serial).unwrap_err();
+        assert_eq!(refused.code(), code, "{record} | {device}");
+        assert_eq!(it.world.elapsed(), Duration::ZERO, "{record} | {device}");
+    }
 }
 
 /// What each does otherwise than version 0.4.1, which got stuck in these places.

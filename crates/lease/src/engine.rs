@@ -8,6 +8,7 @@ use std::time::Duration;
 use adbuddy_core::process::Cancel;
 use serde::Serialize;
 
+use crate::acquire::RETRY;
 use crate::error::Refusal;
 use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Gone, Held, NotOurs, Waivers};
 use crate::records::{Kind, LeaseState, Owner, Place, Record, Session, name_key};
@@ -16,6 +17,11 @@ use crate::time::Time;
 use crate::view::{CannotTell, Seen};
 use crate::world::World;
 use crate::{Code, Error, Result};
+
+/// How long a phone may take to restart.
+const PHONE_BACK: Duration = Duration::from_secs(120);
+/// How long an emulator may take to restart its adb. Restarting itself ends its lease.
+const EMULATOR_BACK: Duration = Duration::from_secs(30);
 
 pub struct Engine<'a> {
     pub world: &'a dyn World,
@@ -215,42 +221,27 @@ impl Engine<'_> {
         })
     }
 
-    /// Whether a lease in force has to wait for its device, which may be restarting. Never keeps
-    /// others from their leases, however long the device takes. If anything else is wrong,
-    /// [`Engine::permit`] tells what.
-    ///
-    /// `asked` remembers between calls which devices were asked in vain.
-    pub fn is_away(
-        &self,
-        lease: &str,
-        device: Option<&str>,
-        asked: &mut Vec<String>,
-    ) -> Result<bool> {
-        if self.phone_of(lease)?.is_some() {
-            return self.phone_is_away(lease, device, asked);
-        }
-        let records = {
-            let _lock = self.store.lock(LOCK_WAIT, self.cancel)?;
-            self.store.read()?
+    /// As [`Engine::permit`], but gives a device that may only be restarting some time to come
+    /// back. The time is short, because nobody can tell whether it will.
+    pub fn permit_when_back(&self, lease: &str, device: Option<&str>) -> Result<Permit> {
+        let limit = match self.phone_of(lease)? {
+            Some(_) => PHONE_BACK,
+            None => EMULATOR_BACK,
         };
-        let held = records.valid.iter().find(|it| it.record.id == lease);
-        let Some(Kind::Lease { place, terms, .. }) = held.map(|it| &it.record.kind) else {
-            return Ok(false);
-        };
-        if terms.expires_at <= self.world.now() {
-            return Err(expired(lease, place).into());
+        let end = self.world.elapsed() + limit;
+        let mut pause = Duration::from_secs(1);
+        loop {
+            let error = match self.permit(lease, device) {
+                Err(error) if may_pass(error.code()) => error,
+                done => return done,
+            };
+            let left = end.saturating_sub(self.world.elapsed());
+            if left.is_zero() {
+                return Err(error);
+            }
+            self.pause(left.min(pause))?;
+            pause = (pause * 2).min(RETRY);
         }
-        if device.is_some_and(|device| device != place.serial) {
-            return Ok(false);
-        }
-        Ok(!self.connected_serials()?.contains(&place.serial))
-    }
-
-    /// Every device that adb can use now.
-    pub(crate) fn connected_serials(&self) -> Result<Vec<String>> {
-        let devices = self.world.devices().map_err(Error::CannotTell)?;
-        let ready = devices.into_iter().filter(|it| it.state == "device");
-        Ok(ready.map(|it| it.serial).collect())
     }
 
     /// Also brings back an expired lease that nobody has taken over.
@@ -381,6 +372,14 @@ fn ready_session(record: &Record) -> Option<&Session> {
         } => Some(session),
         _ => None,
     }
+}
+
+/// Whether this is what a device causes that is just restarting, or its adb.
+fn may_pass(code: Code) -> bool {
+    matches!(
+        code,
+        Code::PhoneNotConnected | Code::AdbQueryFailed | Code::LeaseBootUnconfirmed
+    )
 }
 
 pub(crate) fn expired(lease: &str, place: &Place) -> Refusal {

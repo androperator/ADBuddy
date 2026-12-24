@@ -355,8 +355,9 @@ adb shell getprop ro.build.version.sdk
   lists, and naming another is refused.
 - Before each command the guard makes sure of the lease, as `lease check` does. The command then
   goes to the connection that was checked, even if another device gets the same serial.
-- `adb wait-for-device` waits for the leased device, at most until the lease ends. Use it after
-  `adb root` and `adb unroot`, which do not wait for the device themselves here.
+- `adb wait-for-device` waits up to two minutes for a phone and 30 seconds for an emulator, then
+  says what is wrong. Use it after `adb root` and `adb unroot`, which do not wait for the device
+  themselves here. Like that of `adb`, it can end too early if the device has not gone yet.
 - After installing another version of `adbuddy`, run `guard path` again and look at `guard
   status`: without the folder, `adb` is the real one again.
 - Input, output and exit status are those of the real `adb`. A refusal is on stderr, begins with

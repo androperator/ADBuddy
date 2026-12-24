@@ -122,50 +122,26 @@ fn guard(host: &Host, arguments: &[OsString]) -> Result<ExitCode, Refused> {
     };
     let device = call.device.as_ref().or_else(|| host.var("ANDROID_SERIAL"));
     let device = device.map(|device| device.to_string_lossy());
-    let mut asked = Vec::new();
-    let mut tries = 0;
-    loop {
-        let before = checked_server(&adb, port)?;
-        if call.rule == Rule::Wait && engine.is_away(&lease, device.as_deref(), &mut asked)? {
-            std::thread::sleep(Duration::from_secs(1));
-            continue;
-        }
-        tries += 1;
-        let permit = match engine.permit(&lease, device.as_deref()) {
-            Ok(permit) => permit,
-            // It may have gone just then, but one that hangs has to be reported.
-            Err(error) if call.rule == Rule::Wait && tries < 3 && may_pass(error.code()) => {
-                std::thread::sleep(Duration::from_secs(1));
-                continue;
-            }
-            Err(error) => return Err(Error::from(error).into()),
-        };
-        // A new server gives out the same numbers again.
-        if known_server(port)?.identity != before.identity {
-            if call.rule == Rule::Wait {
-                continue;
-            }
-            return Err(Refused::new(
-                "The adb server was restarted meanwhile.",
-                "Nothing was done. Run the command again.",
-            ));
-        }
-        if call.rule == Rule::Wait {
-            return Ok(ExitCode::SUCCESS);
-        }
-        check_kind(call.rule, &permit)?;
-        let mut command = adb.command_for(port);
-        command.args(["-t", &permit.transport.to_string()]);
-        return Err(become_adb(&adb, command, &call));
+    let device = device.as_deref();
+    let before = checked_server(&adb, port)?;
+    if call.rule == Rule::Wait {
+        engine
+            .permit_when_back(&lease, device)
+            .map_err(Error::from)?;
+        return Ok(ExitCode::SUCCESS);
     }
-}
-
-/// Whether this is what a device that is just restarting its adb causes.
-fn may_pass(code: Code) -> bool {
-    matches!(
-        code,
-        Code::PhoneNotConnected | Code::AdbQueryFailed | Code::LeaseBootUnconfirmed
-    )
+    let permit = engine.permit(&lease, device).map_err(Error::from)?;
+    // A new server gives out the same numbers again.
+    if known_server(port)?.identity != before.identity {
+        return Err(Refused::new(
+            "The adb server was restarted meanwhile.",
+            "Nothing was done. Run the command again.",
+        ));
+    }
+    check_kind(call.rule, &permit)?;
+    let mut command = adb.command_for(port);
+    command.args(["-t", &permit.transport.to_string()]);
+    Err(become_adb(&adb, command, &call))
 }
 
 fn no_emulator() -> Error {
