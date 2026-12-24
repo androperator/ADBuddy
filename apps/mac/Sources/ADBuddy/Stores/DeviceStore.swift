@@ -10,7 +10,7 @@ final class DeviceStore {
     let mirrors = DeviceMirrorStore()
 
     func mirrorDevice(_ device: AndroidDevice) {
-        mirrors.open(device: device, adbPath: resolvedSDK?.adbPath)
+        mirrors.open(device: device, sdk: resolvedSDK)
     }
 
     private let preferences: AppPreferences

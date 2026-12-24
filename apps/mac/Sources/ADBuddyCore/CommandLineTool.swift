@@ -23,6 +23,29 @@ public protocol ScreenshotTaking: Sendable {
     ) async -> ScreenshotResult
 }
 
+/// What a mirror may do with a device that somebody else may be using.
+public enum MirrorAccess: Sendable {
+    /// Refused if somebody else has the device.
+    case control
+    /// Shows the screen and sends nothing.
+    case viewOnly
+    /// Only after the person at this Mac was asked.
+    case controlDespiteLease
+}
+
+public typealias MirrorResult = Result<Void, CommandLineToolError>
+
+public protocol DeviceMirroring: Sendable {
+    /// Returns once the window is closed. Cancel the task to close it. `onStarted` gets the
+    /// process that has the window.
+    func mirror(
+        device serial: String,
+        sdk: AndroidSDK,
+        access: MirrorAccess,
+        onStarted: @escaping @MainActor @Sendable (Int32) -> Void
+    ) async -> MirrorResult
+}
+
 public struct CommandLineToolError: Error, Equatable, Sendable {
     /// The command's own code, if it gave one.
     public let code: String?
@@ -33,16 +56,23 @@ public struct CommandLineToolError: Error, Equatable, Sendable {
         self.message = message
     }
 
+    /// Somebody else has the device, or may have it.
+    public var isAboutLease: Bool {
+        guard let code else { return false }
+        return code.hasPrefix("LEASE") || code.hasPrefix("PHONE_") || code == "ADB_QUERY_FAILED"
+    }
+
     static let missing = Self(message: "Part of ADBuddy is missing. Rebuild or reinstall ADBuddy.")
     /// The app was replaced by another version while it ran.
     static let otherVersion = Self(message: "ADBuddy was updated. Quit and reopen it.")
     static let unreadable = Self(message: "ADBuddy could not read its device list.")
     static let stopped = Self(message: "ADBuddy's device list stopped unexpectedly.")
+    static let mirrorStopped = Self(message: "The mirror stopped unexpectedly.")
     static let noScreenshot = Self(message: "The screenshot stopped unexpectedly.")
 }
 
 /// The `adbuddy` command inside the app. See `docs/cli.md` in the repository for what it answers.
-public struct CommandLineTool: DeviceListing, ScreenshotTaking {
+public struct CommandLineTool: DeviceListing, ScreenshotTaking, DeviceMirroring {
     private let executablePath: String
     private let runner = ProcessRunner()
 
@@ -88,53 +118,106 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking {
 
     public func deviceUpdates(sdk: AndroidSDK) -> AsyncStream<DeviceListResult> {
         AsyncStream { continuation in
-            guard FileManager.default.isExecutableFile(atPath: executablePath) else {
-                continuation.yield(.failure(.missing))
-                continuation.finish()
-                return
-            }
-            let process = Process()
-            let input = Pipe()
-            let output = Pipe()
-            process.executableURL = URL(fileURLWithPath: executablePath)
-            process.arguments = Self.arguments(sdk) + ["--watch"]
-            process.standardInput = input
-            process.standardOutput = output
-            process.standardError = FileHandle.nullDevice
-            // It ends by itself when its input closes, also if this app quits or crashes.
-            continuation.onTermination = { _ in try? input.fileHandleForWriting.close() }
-            do {
-                try process.run()
-            } catch {
-                continuation.yield(.failure(.init(message: error.localizedDescription)))
-                continuation.finish()
-                return
-            }
-            // It waits for as long as the app runs, so it must not take a shared thread.
-            Thread.detachNewThread {
-                var hasEnded = false
-                Self.forEachLine(from: output.fileHandleForReading.fileDescriptor) { line in
-                    guard !hasEnded else { return }
-                    guard let reply = CommandLineReply(line: line) else {
-                        AppLogger.devices.error("The device list had a line that is not a reply")
-                        return
-                    }
-                    if let devices = reply.devices {
-                        continuation.yield(devices)
-                    }
-                    if reply.isLast {
-                        hasEnded = true
-                        try? input.fileHandleForWriting.close()
-                    }
-                }
-                try? output.fileHandleForReading.close()
-                process.waitUntilExit()
-                if !hasEnded {
-                    continuation.yield(.failure(.stopped))
-                }
+            let end = follow(Self.arguments(sdk) + ["--watch"]) { reply in
+                if let devices = reply.devices { continuation.yield(devices) }
+            } onEnd: { failure in
+                if let failure { continuation.yield(.failure(failure)) }
                 continuation.finish()
             }
+            continuation.onTermination = { _ in end() }
         }
+    }
+
+    public func mirror(
+        device serial: String,
+        sdk: AndroidSDK,
+        access: MirrorAccess,
+        onStarted: @escaping @MainActor @Sendable (Int32) -> Void
+    ) async -> MirrorResult {
+        guard !Task.isCancelled else { return .success(()) }
+        var arguments = ["mirror", "--sdk=\(sdk.rootPath)", "--device=\(serial)"]
+        switch access {
+        case .control: break
+        case .viewOnly: arguments.append("--view-only")
+        case .controlDespiteLease: arguments.append("--ignore-lease")
+        }
+        enum News {
+            case started(Int32)
+            case ended(MirrorResult)
+        }
+        let (news, continuation) = AsyncStream.makeStream(of: News.self)
+        let end = follow(arguments) { reply in
+            if let pid = reply.windowProcess { continuation.yield(.started(pid)) }
+            if reply.isLast { continuation.yield(.ended(reply.success)) }
+        } onEnd: { failure in
+            if let failure {
+                continuation.yield(.ended(.failure(failure == .stopped ? .mirrorStopped : failure)))
+            }
+            continuation.finish()
+        }
+        return await withTaskCancellationHandler {
+            // Not canceled itself, so that this returns only once the window is closed.
+            await Task {
+                var result = MirrorResult.failure(.mirrorStopped)
+                for await item in news {
+                    switch item {
+                    case let .started(pid): await onStarted(pid)
+                    case let .ended(how): result = how
+                    }
+                }
+                return result
+            }.value
+        } onCancel: {
+            end()
+        }
+    }
+
+    /// Runs a command that prints a line for whatever happens. The returned function asks it to
+    /// end, which it also does by itself when this app quits or crashes, because its input closes.
+    /// `onEnd` comes last, with a failure if the command gave no last answer.
+    private func follow(
+        _ arguments: [String],
+        onReply: @escaping @Sendable (CommandLineReply) -> Void,
+        onEnd: @escaping @Sendable (CommandLineToolError?) -> Void
+    ) -> @Sendable () -> Void {
+        guard FileManager.default.isExecutableFile(atPath: executablePath) else {
+            onEnd(.missing)
+            return {}
+        }
+        let process = Process()
+        let input = Pipe()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: executablePath)
+        process.arguments = arguments
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            onEnd(.init(message: error.localizedDescription))
+            return {}
+        }
+        // It waits for as long as the command runs, so it must not take a shared thread.
+        Thread.detachNewThread {
+            var hasEnded = false
+            Self.forEachLine(from: output.fileHandleForReading.fileDescriptor) { line in
+                guard !hasEnded else { return }
+                guard let reply = CommandLineReply(line: line) else {
+                    AppLogger.devices.error("The adbuddy command printed a line that is not a reply")
+                    return
+                }
+                onReply(reply)
+                if reply.isLast {
+                    hasEnded = true
+                    try? input.fileHandleForWriting.close()
+                }
+            }
+            try? output.fileHandleForReading.close()
+            process.waitUntilExit()
+            onEnd(hasEnded ? nil : .stopped)
+        }
+        return { try? input.fileHandleForWriting.close() }
     }
 
     private static func arguments(_ sdk: AndroidSDK) -> [String] {
@@ -181,11 +264,16 @@ struct CommandLineReply {
         event = head.event
         failure = head.error.map { error in
             // It belongs to the app just as the command does.
-            if error.code == "MEDIA_HELPER_MISSING" {
+            if ["MEDIA_HELPER_MISSING", "RECORDER_MISSING"].contains(error.code) {
                 return .init(code: error.code, message: CommandLineToolError.missing.message)
             }
-            let adbOutput = error.details?.adbOutput?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let message = adbOutput.isEmpty ? error.message : "\(error.message)\n\n\(adbOutput)"
+            let output = error.details?.adbOutput ?? error.details?.recorderOutput
+            let owner = error.details?.holder?.owner
+            // An alert has no room for more.
+            let more = output.map { String($0.suffix(4_000)) }
+                ?? (owner?.label ?? owner?.worktree).map { "In use by: \($0)" } ?? ""
+            let trimmed = more.trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = trimmed.isEmpty ? error.message : "\(error.message)\n\n\(trimmed)"
             return .init(code: error.code, message: message)
         }
     }
@@ -210,11 +298,32 @@ struct CommandLineReply {
         ))
     }
 
+    /// The process that has a mirror's window. Nil if the line is about something else.
+    var windowProcess: Int32? {
+        guard event == "started" else { return nil }
+        return try? JSONDecoder().decode(Body<Window>.self, from: line).data.pid
+    }
+
+    var success: Result<Void, CommandLineToolError> {
+        failure.map { .failure($0) } ?? .success(())
+    }
+
     private struct Version: Decodable { let protocolVersion: Int }
 
     private struct Head: Decodable {
         struct Failure: Decodable {
-            struct Details: Decodable { let adbOutput: String? }
+            struct Details: Decodable {
+                struct Holder: Decodable {
+                    struct Owner: Decodable {
+                        let label: String?
+                        let worktree: String?
+                    }
+                    let owner: Owner?
+                }
+                let adbOutput: String?
+                let recorderOutput: String?
+                let holder: Holder?
+            }
             let code: String
             let message: String
             let details: Details?
@@ -227,6 +336,8 @@ struct CommandLineReply {
     private struct Body<Content: Decodable>: Decodable { let data: Content }
 
     private struct DeviceList: Decodable { let devices: [ListedDevice] }
+
+    private struct Window: Decodable { let pid: Int32 }
 
     private struct SavedScreenshot: Decodable {
         let output: String

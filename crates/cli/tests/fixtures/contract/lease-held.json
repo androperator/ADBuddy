@@ -1,0 +1,1 @@
+{"protocolVersion":1,"ok":false,"error":{"code":"LEASE_HELD","message":"PHONE1 is leased for tests.","hint":"This phone is leased.","details":{"holder":{"lease":"00aa00aa","owner":{"host":"test-mac","label":null,"worktree":"/work"},"purpose":"tests","expiresAt":"2026-12-25T10:00:00.000Z","expiresInSeconds":3600,"staleReason":null},"phone":"PHONE1","retryable":true}}}

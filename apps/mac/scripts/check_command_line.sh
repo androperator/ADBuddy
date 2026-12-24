@@ -69,6 +69,7 @@ expect '"ended":"inputClosed"' "$watched"
 expect '"ok":false' "$(run guard path || true)"
 # The drawing program too, with every image it can make. The device's screen is 40 x 80 pixels.
 expect '"framing":{"available":true' "$(run capabilities)"
+expect '"mirroring":{"available":true' "$(run capabilities)"
 expect '"frame":"generic"' "$(run screenshot --sdk "$home/an sdk" --folder "$home/shots" \
   --frame --original --label --half-size)"
 sizes="$(cd "$home/shots" && /usr/bin/sips -g pixelWidth -g pixelHeight ./*.png | awk '/pixel/ { print $2 }' | xargs)"

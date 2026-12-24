@@ -528,6 +528,30 @@ fn only_one_of_two_makes_an_avd() {
 
 // The guard
 
+/// Compares with the saved refusal that the Mac app's tests read. What differs from run to
+/// run is taken from there. After an intended change, copy the new text into the file.
+#[track_caller]
+fn is_as_the_app_reads_it(error: &Value) {
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/contract/lease-held.json");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let mut error = error.clone();
+    let holder = &mut error["details"]["holder"];
+    let saved_holder = &saved["error"]["details"]["holder"];
+    for name in ["lease", "expiresAt", "expiresInSeconds", "owner"] {
+        assert_eq!(
+            holder[name].is_string(),
+            saved_holder[name].is_string(),
+            "{name}"
+        );
+        holder[name] = saved_holder[name].clone();
+    }
+    // Only for people.
+    error["hint"] = saved["error"]["hint"].clone();
+    let answer = json!({ "protocolVersion": 1, "ok": false, "error": error });
+    assert_eq!(answer, saved, "{} should be:\n{answer}", file.display());
+}
+
 /// Changing a device, for which `mirror` stands here.
 #[test]
 fn only_the_holder_may_change_a_leased_device() {
@@ -591,6 +615,7 @@ fn only_the_holder_may_change_a_leased_device() {
     let refused = mirror(&[], None);
     assert_eq!(refused["code"], "LEASE_HELD");
     assert_eq!(refused["details"]["holder"]["purpose"], "tests");
+    is_as_the_app_reads_it(&refused);
     let hint = refused["hint"].as_str().unwrap();
     assert!(!hint.contains("ignore") && !hint.contains(lease), "{hint}");
 

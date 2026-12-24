@@ -114,3 +114,23 @@ public struct ScrcpyScreenRecordingCapture: ScreenRecordingCapturing {
         return .stopped
     }
 }
+
+/// The recorder inside the app.
+struct ScrcpyBackend: Sendable {
+    let executableURL: URL
+    let serverURL: URL
+
+    init(backendDirectory: URL? = nil) {
+        #if arch(arm64)
+        let architecture = "arm64"
+        #else
+        let architecture = "x86_64"
+        #endif
+        let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
+        let contents = executable.deletingLastPathComponent().deletingLastPathComponent()
+        executableURL = backendDirectory?.appendingPathComponent("scrcpy")
+            ?? contents.appendingPathComponent("MacOS/scrcpy-\(architecture)")
+        serverURL = backendDirectory?.appendingPathComponent("scrcpy-server")
+            ?? contents.appendingPathComponent("Resources/Recording/\(architecture)/scrcpy-server")
+    }
+}
