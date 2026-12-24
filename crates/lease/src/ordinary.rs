@@ -130,7 +130,7 @@ impl Engine<'_> {
     /// Waits for an emulator that something else started.
     fn join(&self, found: &Found, request: &Request) -> Result<Running> {
         let serial = &found.place.serial;
-        let end = self.world.elapsed() + request.boot_limit;
+        let end = self.world.elapsed().saturating_add(request.boot_limit);
         while !self.is_android_up(serial) {
             let has_ended = match self.world.look_up(found.process.pid) {
                 Lookup::Running(process) => process.identity != found.process,
@@ -335,12 +335,16 @@ impl Engine<'_> {
             // Not the names on record: an AVD that is gone cannot start.
             let names = fleet.view.aliases(&held.path);
             if !names.contains(&name_key(&request.avd)) {
-                return Err(Refusal::new(
-                    Code::LeaseWrongDevice,
-                    format!("Lease {lease} is for {}.", held.avd),
-                )
-                .with("lease", lease)
-                .with("avd", held.avd.clone())
+                let refuse = |message: String| {
+                    Refusal::new(Code::LeaseWrongDevice, message).with("lease", lease)
+                };
+                let is_name = name_key(&held.avd) == name_key(&request.avd);
+                return Err(if is_name {
+                    refuse(format!("{} is gone, moved or renamed.", held.avd))
+                } else {
+                    refuse(format!("Lease {lease} is for {}.", held.avd))
+                        .with("avd", held.avd.clone())
+                }
                 .into());
             }
             let (held, state) = held.classify()?;

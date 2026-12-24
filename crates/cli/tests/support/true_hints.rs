@@ -134,8 +134,17 @@ fn heal(it: &mut Situation) {
 
 /// Runs a command as a hint has it, which may say to wait before it is run again.
 fn follow(it: &Situation, hint: &str, command: &Value) -> Value {
-    let done = it.run(command);
-    if done["code"].is_null() || command["name"] != "recover" || !hint.contains("five minutes") {
+    let mut done = it.run(command);
+    if !done["code"].is_null() && hint.contains("try again in a minute") {
+        it.world.sleep(Duration::from_secs(60));
+        done = it.run(command);
+    }
+    let next = error_of(&done).and_then(|error| for_error(&error));
+    let is_later = [Some(hint), next.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|hint| hint.contains("five minutes"));
+    if done["code"].is_null() || command["name"] != "recover" || !is_later {
         return done;
     }
     it.world.wall.set(it.world.wall.get() + FIVE_MINUTES);
@@ -155,6 +164,7 @@ impl Findings {
     fn check(&mut self, name: &str, make: &dyn Fn() -> Situation, operation: &Value) {
         let mut it = make();
         let before = leases(&it);
+        let had_emulator = it.world.has_emulator();
         let result = it.run(operation);
         let Some(error) = error_of(&result) else {
             return;
@@ -188,12 +198,47 @@ impl Findings {
             assert!(named.is_some() && !is_kept, "it has not: {at}");
         }
         if hint.contains("the device this lease holds") {
-            assert!(!operation["serial"].is_null(), "it holds none: {at}");
+            let other = &error.details["avd"];
+            let is_other = operation["name"] == "start" && *other != operation["avd"];
+            assert!(
+                is_other || !operation["serial"].is_null(),
+                "it holds none: {at}"
+            );
         }
         assert!(!hint.contains("--avd NAME"), "which AVD? {at}");
         // Whoever is refused by someone else's lease may have one of their own.
         if hint.contains("--lease ID") {
             assert_eq!(error.code, Code::LeaseHeld, "which lease? {at}");
+        }
+
+        let is_ordinary = operation["name"] == "start" && own.is_none();
+        if is_ordinary && it.world.has_emulator() && !had_emulator {
+            let ways = [
+                ("emulator stop P", json!({ "name": "stop", "avd": "P" })),
+                ("recover --avd P", json!({ "name": "recover", "avd": "P" })),
+                ("start P --reuse", operations()[13].clone()),
+            ];
+            heal(&mut it);
+            let mut refused = Vec::new();
+            let mut hints = vec![hint.clone()];
+            let mut helps = false;
+            // One of its commands helps, or one that the next error names.
+            while let Some(hint) = hints.pop()
+                && !helps
+            {
+                for (_, way) in ways.iter().filter(|(way, _)| hint.contains(way)) {
+                    let done = follow(&it, &hint, way);
+                    helps |= done["code"].is_null();
+                    if let Some(next) = error_of(&done).filter(|_| refused.len() < 3) {
+                        hints.push(for_error(&next).unwrap_or_default());
+                    }
+                    refused.push(done.to_string());
+                }
+            }
+            // One that was told to stop may take its time.
+            it.world.sleep(Duration::from_secs(60));
+            helps |= !it.world.has_emulator();
+            assert!(helps, "what about the one it started? {refused:#?}\n{at}");
         }
 
         let Some(lease) = named else {
@@ -313,6 +358,12 @@ fn code_of(name: &str) -> Code {
         Canceled,
         EmulatorBootTimeout,
         EmulatorStartFailed,
+        EmulatorAlreadyRunning,
+        EmulatorNotFound,
+        EmulatorNotRunning,
+        EmulatorSetupFailed,
+        EmulatorStopFailed,
+        EmulatorUnknownAvd,
         LeaseBootUnconfirmed,
         LeaseConflictingRecords,
         LeaseCorruptRecord,
@@ -357,6 +408,10 @@ fn operations() -> Vec<Value> {
         json!({ "name": "release", "lease": LEASE, "stop": false }),
         json!({ "name": "release", "lease": LEASE, "stop": true }),
         json!({ "name": "recover", "avd": "P" }),
+        json!({ "name": "start", "avd": "P" }),
+        json!({ "name": "start", "avd": "P", "reuse": true, "developerOptions": true }),
+        json!({ "name": "start", "avd": "P", "lease": LEASE }),
+        json!({ "name": "stop", "avd": "P" }),
     ]
 }
 
@@ -437,6 +492,8 @@ fn any_launch(findings: &mut Findings) {
         ("nothing", json!({}), &operations()[0]),
         ("other emulator", json!({ "P": idle }), &operations()[0]),
         ("nothing", json!({ "P": ready }), &operations()[6]),
+        ("nothing", json!({}), &operations()[13]),
+        ("nothing", json!({ "P": ready }), &operations()[14]),
     ];
     for plan in &plans {
         for (from, records, operation) in &starts {

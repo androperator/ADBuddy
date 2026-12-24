@@ -90,18 +90,25 @@ pub fn for_error(error: &Error) -> Option<String> {
     let details = &error.details;
     let hint = next_step(error);
     let names = Names::of(&|name| text_of(details.get(name)));
-    // Any error may come after a lease was made, and nothing else would say so.
+    let says = |text: &str| hint.as_ref().is_some_and(|hint| hint.contains(text));
+    let has_lease = details.contains_key("lease");
+    // A start without a lease names the emulator's log.
+    let has_started = details.contains_key("avd") && details.contains_key("log");
+    // Any error may come after a lease was made, or an emulator started, and nothing else
+    // would say so.
     let is_told = details.contains_key("leaseKept")
         || details.contains_key("records")
-        || hint
-            .as_ref()
-            .is_some_and(|hint| hint.contains(&names.lease))
         || matches!(
             error.code,
             // It has ended, or is as it was.
             Code::LeaseNotFound | Code::LeaseWrongDevice | Code::PhoneOnHold
-        );
-    if is_told || !details.contains_key("lease") {
+        )
+        || if has_lease {
+            says(&names.lease)
+        } else {
+            says(&names.recover()) || says(&format!("`adbuddy emulator stop {}`", names.avd))
+        };
+    if is_told || !(has_lease || has_started) {
         return hint;
     }
     let end = if details.contains_key("phone") {
@@ -109,11 +116,22 @@ pub fn for_error(error: &Error) -> Option<String> {
     } else {
         names.stop()
     };
-    let left = format!(
-        "You may still hold lease {}. If you do not go on with it, run {end} before you acquire \
-         another.",
-        names.lease
-    );
+    let left = if has_lease {
+        format!(
+            "You may still hold lease {}. If you do not go on with it, run {end} before you \
+             acquire another.",
+            names.lease
+        )
+    } else if error.code == Code::EmulatorStartFailed {
+        // It has ended.
+        return hint;
+    } else {
+        format!(
+            "The emulator may be running. If you do not go on with it, run `adbuddy emulator stop \
+             {}`. If that is refused, try again in a minute.",
+            names.avd
+        )
+    };
     Some(hint.map_or(left.clone(), |hint| format!("{hint} {left}")))
 }
 
@@ -299,6 +317,13 @@ fn next_step(error: &Error) -> Option<String> {
              once. If it fails again, name another AVD with --avd."
         }
 
+        Code::EmulatorBootTimeout | Code::EmulatorStartFailed if on("recover") && !has("lease") => {
+            return Some(format!(
+                "This start left a record. Read details.log, the emulator's output, for the cause. \
+                 Run {}, then start it once more. If it fails again, report the cause to the user.",
+                names.recover()
+            ));
+        }
         Code::EmulatorBootTimeout | Code::EmulatorStartFailed if on("recover") => {
             return Some(format!(
                 "You still hold lease {}, but restart and release may refuse it. Read details.log, \
@@ -463,8 +488,9 @@ fn next_step(error: &Error) -> Option<String> {
         }
         Code::Canceled if has("avd") && !has("lease") => {
             return Some(format!(
-                "If you do not need the emulator, run `adbuddy emulator stop {avd}`. To go on, run \
-                 `adbuddy emulator start {avd} --reuse`."
+                "The emulator may be running. If you do not need it, run `adbuddy emulator stop \
+                 {avd}`. To go on, run `adbuddy emulator start {avd} --reuse`. If that is refused, \
+                 try again in a minute."
             ));
         }
         Code::AdbFailed
@@ -761,7 +787,11 @@ mod tests {
             ),
             ("taken over", LeaseWrongDevice, lease.clone()),
             ("", LeaseMarkerMismatch, lease.clone()),
-            ("", LeaseRebooted, mine(json!({}))),
+            (
+                "",
+                LeaseRebooted,
+                json!({ "lease": "0123abcd", "avd": "Pixel" }),
+            ),
             ("own", LeaseBootUnconfirmed, lease.clone()),
             ("own boot", LeaseBootUnconfirmed, booting.clone()),
             (
@@ -809,19 +839,19 @@ mod tests {
             (
                 "in between",
                 EmulatorAlreadyRunning,
-                json!({ "retryable": true }),
+                json!({ "avd": "Pixel", "retryable": true }),
             ),
             ("", EmulatorNotFound, avd.clone()),
             ("", EmulatorNotRunning, avd.clone()),
             (
                 "in between",
                 EmulatorNotRunning,
-                json!({ "retryable": true }),
+                json!({ "avd": "Pixel", "retryable": true }),
             ),
             ("", EmulatorSetupFailed, avd.clone()),
             ("", EmulatorStopFailed, avd.clone()),
             ("", EmulatorUnknownAvd, json!({ "serial": "emulator-5554" })),
-            ("no lease", Canceled, avd.clone()),
+            ("no lease", Canceled, json!({ "avd": "Pixel", "log": "/l" })),
             ("own", LeaseNotGone, mine(json!({ "recover": true }))),
             (
                 "reclaiming",
