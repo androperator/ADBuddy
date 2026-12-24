@@ -10,7 +10,6 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -138,7 +137,7 @@ pub fn build(tools: &Tools, home: &Path, new: &NewAvd, session: Session) -> Resu
     let could_not = |error: io::Error| failed(format!("Could not write the AVD's files: {error}"));
     sweep(home);
     let built = Built::begin(home, &new.name).map_err(could_not)?;
-    let mut command = Command::new(tools.avdmanager.clone()?);
+    let mut command = tools.avdmanager()?;
     command
         .args(["create", "avd", "--name", &new.name])
         .args(["--package", &new.image, "--device", &new.profile])

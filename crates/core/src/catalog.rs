@@ -19,8 +19,10 @@ const LICENSES: Duration = Duration::from_secs(120);
 /// The programs, or why there is none.
 #[derive(Clone, Debug)]
 pub struct Tools {
-    pub avdmanager: Result<PathBuf>,
-    pub sdkmanager: Result<PathBuf>,
+    avdmanager: Result<PathBuf>,
+    sdkmanager: Result<PathBuf>,
+    /// The Java they run with. Without one they look for it themselves.
+    java_home: Option<PathBuf>,
 }
 
 impl Tools {
@@ -29,8 +31,38 @@ impl Tools {
         Self {
             avdmanager: find("avdmanager"),
             sdkmanager: find("sdkmanager"),
+            java_home: java_home(host, Path::new("/Applications")),
         }
     }
+
+    pub(crate) fn avdmanager(&self) -> Result<Command> {
+        self.command(&self.avdmanager)
+    }
+
+    fn sdkmanager(&self) -> Result<Command> {
+        self.command(&self.sdkmanager)
+    }
+
+    fn command(&self, program: &Result<PathBuf>) -> Result<Command> {
+        let mut command = Command::new(program.clone()?);
+        if let Some(java) = &self.java_home {
+            command.env("JAVA_HOME", java);
+        }
+        Ok(command)
+    }
+}
+
+/// `JAVA_HOME`, or else the Java inside Android Studio, which many Macs have no other than.
+fn java_home(host: &Host, applications: &Path) -> Option<PathBuf> {
+    if let Some(named) = host.var("JAVA_HOME") {
+        return Some(named.into());
+    }
+    let own = host.home.as_ref().map(|home| home.join("Applications"));
+    [Some(applications.to_owned()), own]
+        .into_iter()
+        .flatten()
+        .map(|folder| folder.join("Android Studio.app/Contents/jbr/Contents/Home"))
+        .find(|java| java.join("bin/java").is_file())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -79,7 +111,7 @@ pub fn is_image_id(id: &str) -> bool {
 }
 
 pub fn profiles(tools: &Tools, session: Session) -> Result<Vec<Profile>> {
-    let mut command = Command::new(tools.avdmanager.clone()?);
+    let mut command = tools.avdmanager()?;
     parse_profiles(&list(command.args(["list", "device"]), session)?)
 }
 
@@ -90,7 +122,7 @@ pub fn images(tools: &Tools, only_installed: bool, session: Session) -> Result<V
     } else {
         "--list"
     };
-    let mut command = Command::new(tools.sdkmanager.clone()?);
+    let mut command = tools.sdkmanager()?;
     let output = list(command.arg(what), session)?;
     // Older ones leave out the heading too if nothing is installed.
     if only_installed && !output.contains("system-images") {
@@ -131,8 +163,7 @@ pub fn install(
         return Err(failed(message.into()));
     }
     let failed = |what: String, output: &Output| failed(what).with("output", tail(output));
-    let sdkmanager = tools.sdkmanager.clone()?;
-    let mut command = Command::new(&sdkmanager);
+    let mut command = tools.sdkmanager()?;
     // Far more than there are licenses.
     let yes = "y\n".repeat(100);
     let limit = Session {
@@ -144,7 +175,7 @@ pub fn install(
         let message = format!("Could not accept the SDK licenses: {complaint}");
         return Err(failed(message, &output));
     }
-    let output = run(Command::new(&sdkmanager).arg(image), None, session)?;
+    let output = run(tools.sdkmanager()?.arg(image), None, session)?;
     if let Some(complaint) = complaint(&output) {
         let message = format!("Could not install {image}: {complaint}");
         return Err(failed(message, &output));
@@ -365,6 +396,46 @@ fn parse_images(output: &str) -> Result<Vec<Image>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_a_java() {
+        let folder = tempfile::tempdir().unwrap();
+        let applications = folder.path().join("Applications");
+        let home = folder.path().join("home");
+        let mut host = Host {
+            home: Some(home.clone()),
+            ..Host::default()
+        };
+        assert_eq!(java_home(&host, &applications), None);
+        let add = |applications: &Path| {
+            let java = applications.join("Android Studio.app/Contents/jbr/Contents/Home");
+            std::fs::create_dir_all(java.join("bin")).unwrap();
+            assert_ne!(
+                java_home(&host, &applications.join("none")).as_ref(),
+                Some(&java)
+            );
+            std::fs::write(java.join("bin/java"), "").unwrap();
+            java
+        };
+        let own = add(&home.join("Applications"));
+        assert_eq!(java_home(&host, &applications), Some(own));
+        let shared = add(&applications);
+        assert_eq!(java_home(&host, &applications), Some(shared.clone()));
+        host.vars.insert("JAVA_HOME".into(), " ".into());
+        assert_eq!(java_home(&host, &applications), Some(shared));
+        host.vars.insert("JAVA_HOME".into(), "/mine".into());
+        assert_eq!(java_home(&host, &applications), Some("/mine".into()));
+
+        let tools = Tools {
+            avdmanager: Ok("a".into()),
+            sdkmanager: Ok("s".into()),
+            java_home: Some("/mine".into()),
+        };
+        for command in [tools.avdmanager().unwrap(), tools.sdkmanager().unwrap()] {
+            let java = ("JAVA_HOME".as_ref(), Some("/mine".as_ref()));
+            assert!(command.get_envs().any(|it| it == java));
+        }
+    }
 
     #[test]
     fn reads_both_forms_of_the_image_list() {
