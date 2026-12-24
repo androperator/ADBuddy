@@ -807,6 +807,11 @@ impl Situation {
             "recover" => engine.recover(operation["avd"].as_str().unwrap()).map(
                 |entries| json!({ "avd": operation["avd"], "recovered": true, "records": entries }),
             ),
+            "marks" => {
+                let avds = self.world.list("avdList");
+                let avds: Vec<_> = avds.iter().map(listed).collect();
+                engine.marks(&avds).map(|it| json!(it))
+            }
             "status" => engine.status(Duration::from_secs(5)).map(|it| json!(it)),
             "acquirePhone" => engine
                 .acquire_phone(&phone_request(operation))
@@ -830,6 +835,20 @@ impl Situation {
                 json!({ "code": error.code(), "details": details })
             }
         }
+    }
+}
+
+fn listed(avd: &Value) -> adbuddy_core::avds::Avd {
+    adbuddy_core::avds::Avd {
+        name: text(&avd["name"]),
+        path: text(&avd["path"]).into(),
+        api_level: None,
+        abi: None,
+        play_store: None,
+        device_profile: None,
+        system_image: None,
+        screen: None,
+        problem: None,
     }
 }
 

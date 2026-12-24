@@ -1,4 +1,5 @@
 mod args;
+mod avds;
 mod emulator;
 #[cfg(target_os = "macos")]
 mod guard;
@@ -21,7 +22,7 @@ use adbuddy_core::host::Host;
 use adbuddy_core::media::Helper;
 use adbuddy_core::mirror::Scrcpy;
 use adbuddy_core::process::Cancel;
-use adbuddy_core::{Code, Error, Result, avds, devices};
+use adbuddy_core::{Code, Error, Result, devices};
 use clap::Parser;
 use serde_json::{Value, json};
 
@@ -53,7 +54,7 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Devices { watch: true, adb } => watch::run(&adb.sdk),
         Command::Devices { watch: false, adb } => answer(list_devices(&adb)),
-        Command::Avds => answer(avds::list(&Host::from_process()).map(|list| json!(list))),
+        Command::Avds { storage } => answer(avds::run(storage)),
         Command::Screenshot(args) => {
             let stream = Stream::for_results(args.stdout);
             match screenshot::run(&args) {

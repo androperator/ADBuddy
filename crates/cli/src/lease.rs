@@ -31,7 +31,7 @@ pub fn unsupported() -> adbuddy_core::Error {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{store, with_engine};
+pub use mac::{marks, store, with_engine};
 
 /// Makes sure that the caller may change this device: with a lease of theirs, or because
 /// nobody has it. Where there are no leases, everyone may.
@@ -92,12 +92,14 @@ mod mac {
     use std::time::{Duration, Instant};
 
     use adbuddy_core::adb::Adb;
+    use adbuddy_core::avds::Avd;
     use adbuddy_core::host::Host;
     use adbuddy_core::process::{self, Cancel, Limits};
     use adbuddy_core::{Code, Error, Result, sdk};
     use adbuddy_lease::acquire::{Request, Wanted};
     use adbuddy_lease::boot::Start;
     use adbuddy_lease::engine::Engine;
+    use adbuddy_lease::marks::Mark;
     use adbuddy_lease::records::Owner;
     use adbuddy_lease::store::{LOCK_WAIT, Store};
     use adbuddy_lease::{Mac, phones};
@@ -156,6 +158,18 @@ mod mac {
             None => engine.refuse_if_taken(serial)?,
         }
         Ok(())
+    }
+
+    pub fn marks(host: &Host, avds: &[Avd]) -> Result<Vec<Option<Mark>>> {
+        let store = store(host)?;
+        let not_needed = || Error::new(Code::AndroidSdkToolMissing, "This only reads records.");
+        let world = Mac::new(Err(not_needed()), Err(not_needed()), host)?;
+        let engine = Engine {
+            world: &world,
+            store,
+            cancel: None,
+        };
+        Ok(engine.marks(avds)?)
     }
 
     pub fn store(host: &Host) -> Result<Store> {

@@ -160,7 +160,25 @@ Reads the AVD files directly, so it needs neither `adb` nor the emulator.
 | `abi`, `deviceProfile` | From its settings |
 | `systemImage` | The SDK package of its system image, or `null` if it is not in an SDK's `system-images` folder |
 | `playStore` | Whether its system image includes the Play Store or its settings turn it on. `null` if its settings are missing |
+| `screen` | `width`, `height` and `densityDpi` from its settings, or `null` if one is missing |
 | `problem` | `missingFolder`, `missingConfig` or `unreadable`, else `null` |
+| `lease` | Who has it, as the [lease records](#lease) say, or `null` if nobody has it or there are no leases here |
+| `diskBytes` | Only with `--storage`, which has to look at all its files: the room it takes on the disk, or `null` if that cannot be read |
+
+A `lease` has:
+
+- `state`: `leased`, `stale` (no longer in force, and nobody took over), `reserved` (being
+  started or changed), `stopping` or `corrupt`.
+- `holder`, with `owner`, `purpose`, `expiresAt`, `expiresInSeconds` and `staleReason`, or
+  `null` if the record is not a lease or cannot be read.
+- `recordFiles`.
+- `recoverable`: whether `lease recover --avd NAME` would try to clear a record. It can still
+  refuse, because only it looks at what is running.
+
+It comes from the records alone, so an emulator that somebody started without a lease shows
+only in `devices`, and one that a finished lease left running is nobody's. If the records
+cannot be read, the AVDs are listed all the same, every `lease` is `null`, and
+`data.leaseError` has the `code` and `message`.
 
 To find a running emulator's AVD, match `devices[].avd.path` with `avds[].path`. Two
 AVDs can name the same folder; then compare names too. A running emulator can also use
@@ -350,6 +368,9 @@ after the command, and after the terminal is closed.
 
 - If Android is not up in time, or you cancel, the emulator goes on. `details` has its `avd`,
   its `log`, and its `serial` if it has one.
+- If the emulator ends early (`EMULATOR_START_FAILED` with `details.exited`), `details` also has
+  `emulatorOutput`, the end of its log, and `wasUp`: whether Android had started by then, or
+  somebody closed the window. Then starting it once more is not likely to help.
 - `emulator stop NAME`, or `--device SERIAL`, returns once adb no longer lists the
   emulator. `data` has `avd`, `serial` and `stopped`. It stops only emulators that run one of
   this account's AVDs.
@@ -367,11 +388,13 @@ adbuddy emulator create Test_9 --image 'system-images;android-36;google_apis;arm
 adbuddy emulator delete Test_9
 ```
 
-These use `avdmanager` and `sdkmanager` from the Android SDK Command-line Tools.
+These use `avdmanager` and `sdkmanager` from the Android SDK Command-line Tools. Those need Java:
+the one that `JAVA_HOME` names, else the one inside Android Studio if it is in `/Applications` or
+`~/Applications`, else whichever they find themselves.
 
 | Command | What it does |
 | --- | --- |
-| `create NAME` | Makes an AVD. `--storage 12G` sets its internal storage, which is 10G otherwise. `data` is one entry as in [`avds`](#avds) |
+| `create NAME` | Makes an AVD. `--storage 12G` sets its internal storage, which is 10G otherwise. `data` is one entry as in [`avds`](#avds), without `lease` and `diskBytes` |
 | `create NAME --replace` | Also deletes the AVD of this name if there is one. **This erases everything on it** |
 | `delete NAME` | **Erases the AVD and everything on it.** `data` has `avd` and `deleted` |
 | `images` | `data.images` lists system images: `id`, `apiLevel`, `tag`, `abi`, `description` and `installed`. `--installed` leaves out the others and does not ask for them |

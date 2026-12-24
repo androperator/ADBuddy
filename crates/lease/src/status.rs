@@ -10,6 +10,7 @@ use crate::Result;
 use crate::avds::{Avd, Form};
 use crate::engine::{Engine, Expiry};
 use crate::fleet::{Fleet, Held};
+use crate::marks;
 use crate::phones::{self, Unidentified};
 use crate::records::{Kind, Owner, name_key};
 use crate::time::Time;
@@ -136,18 +137,14 @@ fn avd_status(fleet: &Fleet, avd: &Avd) -> Result<AvdStatus> {
     let view = &fleet.view;
     let files = fleet.files_of(&avd.path);
     let (_, corrupt) = fleet.records_of(&avd.path);
-    let held = fleet.held_of(&avd.path).into_iter().next();
-    let state = match held.as_ref() {
-        _ if files.len() > 1 || !corrupt.is_empty() => State::Corrupt,
-        Some(held) if held.is_stopping() => State::Stopping,
-        Some(held) => match held.kind {
-            Kind::Lease { .. } if fleet.stale_reason(held).is_some() => State::Stale,
-            Kind::Lease { .. } => State::Leased,
-            Kind::Ordinary { .. } | Kind::Sdk { .. } => State::Reserved,
-            Kind::Idle { .. } if is_same_process(fleet, held)? => State::Idle,
-            Kind::Idle { .. } => unrecorded(fleet, avd)?,
-        },
-        None => unrecorded(fleet, avd)?,
+    let held = fleet.held_of(&avd.path);
+    let records: Vec<_> = held.iter().map(|held| &**held).collect();
+    let recorded = marks::recorded_state(fleet.engine.world, &records, corrupt.len());
+    let held = held.into_iter().next();
+    let state = match (recorded, &held) {
+        (Some(state), _) => state,
+        (None, Some(held)) if is_same_process(fleet, held)? => State::Idle,
+        (None, _) => unrecorded(fleet, avd)?,
     };
     let mut serial = view.serials_of(&avd.path)?.into_iter().next();
     // While adb does not list the emulator, its record says where it is, unless something

@@ -11,7 +11,8 @@ use crate::engine::Engine;
 use crate::error::Refusal;
 use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Gone, Held, Waivers, texts};
 use crate::host::Lookup;
-use crate::records::{Kind, OrdinaryState, name_key};
+use crate::marks;
+use crate::records::{Kind, name_key};
 use crate::store::Corrupt;
 use crate::view::CannotTell;
 use crate::world::Signal;
@@ -201,17 +202,12 @@ fn recover_record<'s>(
     clear: impl FnOnce(&'s Fleet<'s>, Held<'s>, &mut Entry) -> Result<()>,
 ) -> Result<Entry> {
     let mut entry = Entry::new(&held, Action::Skipped);
-    let in_use = match &held.kind {
-        Kind::Lease { .. } if fleet.stale_reason(&held).is_none() => Some(Code::LeaseHeld),
-        Kind::Ordinary {
-            state: OrdinaryState::Booting { deadline, .. },
-            ..
-        } if *deadline > fleet.now() => Some(Code::LeaseReserved),
-        Kind::Sdk { .. } => None,
-        _ => {
-            (held.endpoint != fleet.engine.world.endpoint()).then_some(Code::LeaseEndpointMismatch)
-        }
-    };
+    let world = fleet.engine.world;
+    let in_use = marks::in_force(world, &held).or_else(|| {
+        let is_elsewhere =
+            !matches!(held.kind, Kind::Sdk { .. }) && held.endpoint != world.endpoint();
+        is_elsewhere.then_some(Code::LeaseEndpointMismatch)
+    });
     if in_use.is_some() {
         entry.code = in_use;
         return Ok(entry);

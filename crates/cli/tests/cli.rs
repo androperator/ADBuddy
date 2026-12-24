@@ -730,7 +730,7 @@ fn lists_avds_and_says_what_is_wrong_with_broken_ones() {
             "path = {}/Fold.avd\npath.rel=avd/Fold.avd\ntarget=android-35\n",
             home.display()
         ),
-        "# comment\nPlayStore.enabled = no\nabi.type=arm64-v8a\nhw.device.name=pixel_fold\nimage.sysdir.1 = system-images/android-37.2/google_apis_playstore/arm64-v8a/\n",
+        "# comment\nPlayStore.enabled = no\nabi.type=arm64-v8a\nhw.device.name=pixel_fold\nhw.lcd.width=2076\nhw.lcd.height = 2152\nhw.lcd.density=390\nimage.sysdir.1 = system-images/android-37.2/google_apis_playstore/arm64-v8a/\n",
     );
     avd(
         "Beta",
@@ -800,9 +800,15 @@ fn lists_avds_and_says_what_is_wrong_with_broken_ones() {
             "name": "Fold", "path": home.join("Fold.avd"), "apiLevel": "37.2",
             "abi": "arm64-v8a", "playStore": true, "deviceProfile": "pixel_fold",
             "systemImage": "system-images;android-37.2;google_apis_playstore;arm64-v8a",
-            "problem": null,
+            "screen": { "width": 2076, "height": 2152, "densityDpi": 390 },
+            "problem": null, "lease": null,
         })
     );
+    assert_eq!(find("Beta")["screen"], Value::Null);
+    // This debug build may not look, which is no reason to leave out the AVDs.
+    let has_leases = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    let code = has_leases.then_some("LEASES_NOT_READY");
+    assert_eq!(data["leaseError"]["code"], json!(code));
     assert_eq!(find("Alias")["path"], find("Fold")["path"]);
     assert_eq!(find("Beta")["apiLevel"], "Baklava");
     assert_eq!(find("Beta")["path"], json!(home.join("Beta.avd")));
@@ -828,6 +834,42 @@ fn lists_avds_and_says_what_is_wrong_with_broken_ones() {
         ["30", "system-images;android-30;default;x86_64"].map(Value::from)
     );
     assert_eq!(image("PrefixC"), [json!("34"), Value::Null]);
+}
+
+#[test]
+fn says_how_much_room_avds_take() {
+    let fixture = Fixture::new("");
+    fixture.write(".android/avd/Pixel.ini", "");
+    fixture.write(".android/avd/Pixel.avd/config.ini", "a=b");
+    fixture.write(".android/avd/Gone.ini", "path=/moved/Gone.avd\n");
+    let folder = fixture.path(".android/avd/Pixel.avd");
+    let bytes = || {
+        let reply = Reply::from(fixture.bare(&["avds", "--storage"]).output().unwrap());
+        assert_eq!(reply.data()["avds"][0]["diskBytes"], Value::Null);
+        reply.data()["avds"][1]["diskBytes"].as_u64().unwrap()
+    };
+    let before = bytes();
+    fixture.write(
+        ".android/avd/Pixel.avd/snapshots/one/ram.bin",
+        "x".repeat(1_000_000),
+    );
+    let after = bytes();
+    assert!(
+        (1_000_000..1_200_000).contains(&(after - before)),
+        "{before} {after}"
+    );
+    // Another name takes no room, nor does what a link leads to, nor a file's empty parts.
+    fs::hard_link(folder.join("snapshots/one/ram.bin"), folder.join("again")).unwrap();
+    fs::write(fixture.path("elsewhere"), "x".repeat(1_000_000)).unwrap();
+    symlink(fixture.path("elsewhere"), folder.join("link")).unwrap();
+    File::create(folder.join("sparse"))
+        .unwrap()
+        .set_len(1 << 30)
+        .unwrap();
+    assert!(bytes() - after < 100_000);
+
+    let reply = Reply::from(fixture.bare(&["avds"]).output().unwrap());
+    assert!(reply.data()["avds"][1].get("diskBytes").is_none());
 }
 
 #[test]

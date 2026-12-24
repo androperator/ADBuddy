@@ -1,7 +1,8 @@
 //! Configured AVDs, read from the AVD folder. Needs neither adb nor the emulator.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -54,7 +55,17 @@ pub struct Avd {
     pub device_profile: Option<String>,
     /// The SDK package of the system image.
     pub system_image: Option<String>,
+    /// The size of its screen, as it was set up.
+    pub screen: Option<Screen>,
     pub problem: Option<Problem>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Screen {
+    pub width: u32,
+    pub height: u32,
+    pub density_dpi: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -157,6 +168,7 @@ fn read(home: &Path, name: &str) -> Avd {
         play_store: None,
         device_profile: None,
         system_image: None,
+        screen: None,
         problem: None,
     };
     let pointer = match read_ini(&home.join(format!("{name}.ini"))) {
@@ -218,6 +230,14 @@ fn read(home: &Path, name: &str) -> Avd {
         .map(|level| level.split("-ext").next().unwrap_or(level).to_owned());
     avd.abi = value("abi.type");
     avd.device_profile = value("hw.device.name");
+    let number = |key| value(key)?.parse().ok().filter(|number| *number > 0);
+    avd.screen = (|| {
+        Some(Screen {
+            width: number("hw.lcd.width")?,
+            height: number("hw.lcd.height")?,
+            density_dpi: number("hw.lcd.density")?,
+        })
+    })();
     let enabled = value("PlayStore.enabled")
         .is_some_and(|value| ["true", "yes"].contains(&value.to_ascii_lowercase().as_str()));
     let includes_store = [value("tag.id"), value("tag.ids"), avd.system_image.clone()]
@@ -226,6 +246,32 @@ fn read(home: &Path, name: &str) -> Avd {
         .any(|text| text.contains("playstore"));
     avd.play_store = Some(enabled || includes_store);
     avd
+}
+
+/// The room that a folder takes on the disk, or `None` if some of it cannot be read.
+pub fn disk_bytes(folder: &Path) -> Option<u64> {
+    let mut bytes = 0;
+    let mut folders = vec![folder.to_owned()];
+    // A file with several names is there only once.
+    let mut counted = HashSet::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).ok()? {
+            let entry = entry.ok()?;
+            let data = match entry.metadata() {
+                Ok(data) => data,
+                // A running emulator removes files.
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(_) => return None,
+            };
+            if data.is_dir() {
+                folders.push(entry.path());
+            }
+            if data.nlink() == 1 || data.is_dir() || counted.insert((data.dev(), data.ino())) {
+                bytes += data.blocks() * 512;
+            }
+        }
+    }
+    Some(bytes)
 }
 
 fn read_ini(path: &Path) -> std::io::Result<HashMap<String, String>> {

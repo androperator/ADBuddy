@@ -27,7 +27,11 @@ pub enum Command {
         adb: AdbOptions,
     },
     /// List configured Android Virtual Devices
-    Avds,
+    Avds {
+        /// Also say how much room each takes on the disk
+        #[arg(long)]
+        storage: bool,
+    },
     /// Save one screen as a PNG
     Screenshot(ScreenshotArgs),
     /// Show a device in a window, and control it from there

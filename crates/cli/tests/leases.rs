@@ -363,6 +363,100 @@ fn says_that_it_has_leases() {
 }
 
 /// Agents often stop a command that takes long, and starting the adb server can.
+/// The file and what is in it.
+fn lease_pixel(fixture: &Fixture, until: &str) -> (PathBuf, Value) {
+    let record = json!({
+        "schema": 2, "kind": "lease", "avd": "Pixel",
+        "path": fixture.folder.path().join("avd/Pixel.avd"),
+        "createdAt": "2020-01-01T00:00:00.000Z", "updatedAt": "2020-01-01T00:00:00.000Z",
+        "note": null, "id": "0123abcd", "state": "ready", "serial": "emulator-5554",
+        "port": 5554, "pinned": false, "endpoint": "tcp:127.0.0.1:1",
+        "owner": { "label": null, "worktree": null, "host": null }, "purpose": "tests",
+        "acquiredAt": "2020-01-01T00:00:00.000Z", "expiresAt": until,
+        "replaces": null, "launch": null,
+        "session": {
+            "bootId": "boot",
+            "process": { "pid": 1, "startSec": 1, "startUsec": 1 },
+        },
+    });
+    let file = fixture.root().join("leases/Pixel.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, record.to_string()).unwrap();
+    (file, record)
+}
+
+/// Compares with the saved list, as `is_as_the_app_reads_it` does.
+#[track_caller]
+fn list_is_as_saved(fixture: &Fixture, mut data: Value) {
+    for value in ["/diskBytes", "/lease/holder/expiresInSeconds"] {
+        let value = data["avds"][0].pointer_mut(value).unwrap();
+        assert!(value.is_u64(), "{value}");
+        *value = json!(4096);
+    }
+    let folder = fixture.folder.path().canonicalize().unwrap();
+    let answer = json!({ "protocolVersion": 1, "ok": true, "data": data }).to_string();
+    let answer = answer.replace(folder.to_str().unwrap(), "/home");
+    let answer = answer.replace(fixture.folder.path().to_str().unwrap(), "/home");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/contract/avds.json");
+    let saved = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(
+        saved.trim() == answer,
+        "{} should be:\n{answer}",
+        file.display()
+    );
+}
+
+#[test]
+fn the_list_of_avds_says_who_has_them() {
+    let fixture = Fixture::new();
+    let run = || {
+        let mut command = fixture.command_of("avds", "--storage");
+        // It must not even ask which server there is.
+        let reply = reply(command.env("ANDROID_ADB_SERVER_PORT", "1"));
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["data"].clone()
+    };
+    let pixel = || {
+        let data = run();
+        assert_eq!(data["leaseError"], Value::Null, "{data}");
+        data["avds"][0]["lease"].clone()
+    };
+    assert_eq!(pixel(), Value::Null);
+    // Looking leaves nothing behind.
+    assert_eq!(std::fs::read_dir(fixture.root()).unwrap().count(), 1);
+
+    let (file, _) = lease_pixel(&fixture, "2999-01-01T00:00:00.000Z");
+    // Nor does it wait for whoever changes something.
+    let lock = std::fs::File::create(fixture.root().join("fleet.lock")).unwrap();
+    lock.lock().unwrap();
+    let mark = pixel();
+    assert_eq!(mark["state"], "leased");
+    assert_eq!(mark["recoverable"], false);
+    assert_eq!(mark["holder"]["purpose"], "tests");
+    assert_eq!(mark["holder"]["staleReason"], Value::Null);
+    assert_eq!(mark["recordFiles"], json!([file]));
+    // Whoever reads this could use the lease with its ID.
+    assert!(!mark.to_string().contains("0123abcd"), "{mark}");
+    list_is_as_saved(&fixture, run());
+
+    lease_pixel(&fixture, "2020-01-01T00:10:00.000Z");
+    let mark = pixel();
+    assert_eq!(mark["state"], "stale");
+    assert_eq!(mark["recoverable"], true);
+    assert_eq!(mark["holder"]["staleReason"], "expired");
+
+    std::fs::write(&file, "{").unwrap();
+    let mark = pixel();
+    assert_eq!(mark["state"], "corrupt");
+    assert_eq!(mark["recoverable"], false);
+    assert_eq!(mark["holder"], Value::Null);
+
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o000)).unwrap();
+    let data = run();
+    assert_eq!(data["leaseError"]["code"], "LEASE_STORE_ERROR");
+    assert_eq!(data["avds"][0]["name"], "Pixel");
+}
+
 #[test]
 fn a_cancel_while_the_adb_server_starts_changes_nothing() {
     let fixture = Fixture::new();
@@ -371,18 +465,7 @@ fn a_cancel_while_the_adb_server_starts_changes_nothing() {
     std::fs::write(&adb, "#!/bin/sh\ntouch \"$0.started\"\nexec sleep 60\n").unwrap();
     std::fs::set_permissions(&adb, PermissionsExt::from_mode(0o755)).unwrap();
     // `recover` may clear it, because its time is over.
-    let record = json!({
-        "schema": 2, "kind": "lease", "avd": "Pixel", "path": folder.join("avd/Pixel.avd"),
-        "createdAt": "2020-01-01T00:00:00.000Z", "updatedAt": "2020-01-01T00:00:00.000Z",
-        "note": null, "id": "0123abcd", "state": "ready", "serial": "emulator-5554",
-        "port": 5554, "pinned": false, "endpoint": "tcp:127.0.0.1:1",
-        "owner": { "label": null, "worktree": null, "host": null }, "purpose": "tests",
-        "acquiredAt": "2020-01-01T00:00:00.000Z", "expiresAt": "2020-01-01T00:10:00.000Z",
-        "replaces": null, "session": null, "launch": null,
-    });
-    let file = fixture.root().join("leases/Pixel.json");
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, record.to_string()).unwrap();
+    let (file, record) = lease_pixel(&fixture, "2020-01-01T00:10:00.000Z");
     for args in ["status", "acquire --purpose tests", "recover --avd Pixel"] {
         let started = folder.join("adb.started");
         let _ = std::fs::remove_file(&started);
