@@ -16,7 +16,8 @@ It is under development. Its commands can still change between development build
 | `adbuddy version` | Shows which `adbuddy` this is |
 | `adbuddy capabilities` | Shows what this `adbuddy` can do |
 
-Only `emulator` and `lease` change anything on a device or an AVD. Run a command with `--help` for its options.
+Only `emulator` and `lease` change anything on a device or an AVD, and what you do with the `adb` of
+`guard`. Run a command with `--help` for its options.
 
 ## Installing
 
@@ -355,7 +356,7 @@ adb shell getprop ro.build.version.sdk
   lists, and naming another is refused.
 - Before each command the guard makes sure of the lease, as `lease check` does. The command then
   goes to the connection that was checked, even if another device gets the same serial.
-- `adb wait-for-device` waits up to two minutes for a phone and 30 seconds for an emulator, then
+- `adb wait-for-device` waits about two minutes for a phone and 30 seconds for an emulator, then
   says what is wrong. Use it after `adb root` and `adb unroot`, which do not wait for the device
   themselves here. Like that of `adb`, it can end too early if the device has not gone yet.
 - After installing another version of `adbuddy`, run `guard path` again and look at `guard
