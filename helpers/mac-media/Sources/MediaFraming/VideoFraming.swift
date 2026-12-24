@@ -1,8 +1,8 @@
 @preconcurrency import AVFoundation
 import CoreGraphics
+import CoreImage
 import CoreText
 import Foundation
-@preconcurrency import QuartzCore
 
 public enum VideoFramingResult: Equatable, Sendable {
     case success(usesSkin: Bool)
@@ -94,62 +94,6 @@ struct ScreenRecordingFrameGeometry: Equatable {
     }
 }
 
-struct ScreenRecordingVideoCompositionConfiguration: Equatable {
-    let renderSize: CGSize
-    let videoRect: CGRect
-    let videoTransform: CGAffineTransform
-    let frameDuration: CMTime
-
-    init?(
-        naturalVideoSize: CGSize,
-        preferredTransform: CGAffineTransform,
-        frameGeometry: ScreenRecordingFrameGeometry,
-        nominalFrameRate: Float
-    ) {
-        guard naturalVideoSize.width > 0, naturalVideoSize.height > 0 else {
-            return nil
-        }
-
-        let transformedBounds = CGRect(origin: .zero, size: naturalVideoSize)
-            .applying(preferredTransform)
-            .standardized
-        guard transformedBounds.width > 0, transformedBounds.height > 0 else {
-            return nil
-        }
-
-        let scaleX = frameGeometry.videoRect.width / transformedBounds.width
-        let scaleY = frameGeometry.videoRect.height / transformedBounds.height
-        guard abs(scaleX - scaleY) < 0.002 else {
-            return nil
-        }
-
-        func mappedPoint(_ point: CGPoint) -> CGPoint {
-            let transformed = point.applying(preferredTransform)
-            return CGPoint(
-                x: (transformed.x - transformedBounds.minX) * scaleX + frameGeometry.videoRect.minX,
-                y: (transformed.y - transformedBounds.minY) * scaleY + frameGeometry.videoRect.minY
-            )
-        }
-
-        let origin = mappedPoint(.zero)
-        let xAxis = mappedPoint(CGPoint(x: 1, y: 0))
-        let yAxis = mappedPoint(CGPoint(x: 0, y: 1))
-
-        renderSize = frameGeometry.canvasSize
-        videoRect = frameGeometry.videoRect
-        videoTransform = CGAffineTransform(
-            a: xAxis.x - origin.x,
-            b: xAxis.y - origin.y,
-            c: yAxis.x - origin.x,
-            d: yAxis.y - origin.y,
-            tx: origin.x,
-            ty: origin.y
-        )
-        let frameRate = max(1, min(60, Int(nominalFrameRate.rounded())))
-        frameDuration = CMTime(value: 1, timescale: CMTimeScale(frameRate))
-    }
-}
-
 /// Draws a frame around a clip, and a label on it.
 public struct VideoFramer: Sendable {
     private let skinsURL: URL?
@@ -163,242 +107,97 @@ public struct VideoFramer: Sendable {
 
     /// Unless this succeeds, what is at `outputURL` is not a whole video.
     public func frame(clip inputURL: URL, to outputURL: URL, label: String?) async -> VideoFramingResult {
-        let asset = AVURLAsset(url: inputURL)
         do {
-            let videoTracks = try await asset.loadTracks(withMediaType: .video)
-            guard let videoTrack = videoTracks.first else {
-                return .failure("The saved recording does not contain a video track.")
+            guard let clip = try await Clip(AVURLAsset(url: inputURL)) else {
+                return .failure("The saved recording has no picture.")
             }
-
-            let naturalSize = try await videoTrack.load(.naturalSize)
-            let preferredTransform = try await videoTrack.load(.preferredTransform)
-            let duration = try await asset.load(.duration)
-            let nominalFrameRate = try await videoTrack.load(.nominalFrameRate)
-            guard duration.isValid, duration > .zero else {
-                return .failure("The saved recording has no playable duration.")
-            }
-
-            let videoSize = orientedSize(
-                naturalSize: naturalSize,
-                preferredTransform: preferredTransform
-            )
-            guard let selectedFrameDescriptor = await frameDescriptor(videoSize: videoSize) else {
+            let skin = await skinFrame(videoSize: clip.size, label: label)
+            guard let frame = skin ?? genericFrame(videoSize: clip.size, label: label) else {
                 return .failure("Could not prepare a device frame for the saved recording.")
             }
-
-            var usesSkin = selectedFrameDescriptor.usesSkin
-            var composition = compositionSetup(
-                videoTrack: videoTrack,
-                duration: duration,
-                naturalVideoSize: naturalSize,
-                preferredTransform: preferredTransform,
-                nominalFrameRate: nominalFrameRate,
-                frameDescriptor: selectedFrameDescriptor,
-                label: label
-            )
-            if composition == nil {
-                usesSkin = false
-                composition = genericCompositionSetup(
-                    videoTrack: videoTrack,
-                    duration: duration,
-                    naturalVideoSize: naturalSize,
-                    preferredTransform: preferredTransform,
-                    nominalFrameRate: nominalFrameRate,
-                    videoSize: videoSize,
-                    label: label
-                )
-            }
-            guard let composition else {
-                return .failure("Could not prepare a device frame for the saved recording.")
-            }
-
-            return await export(
-                asset: asset,
-                duration: duration,
-                videoComposition: composition,
-                outputURL: outputURL,
-                usesSkin: usesSkin
-            )
+            try await FramedClip(clip: clip, frame: frame).write(to: outputURL)
+            return .success(usesSkin: skin != nil)
+        } catch is CancellationError {
+            return .cancelled
         } catch {
-            return .failure("Could not read the saved recording: \(error.localizedDescription)")
+            return .failure("macOS could not draw the frame: \(error.localizedDescription)")
         }
     }
 
-    private func frameDescriptor(videoSize: CGSize) async -> RecordingFrameDescriptor? {
-        if let skinsURL,
-           let avdURL,
-           let layout = await AndroidSDKSkinResolver(
-               skinsURL: skinsURL,
-               avdURL: avdURL
-           ).matchingLayout(
-               displayWidth: Int(videoSize.width.rounded()),
-               displayHeight: Int(videoSize.height.rounded())
-           ),
-           let sdkGeometry = ScreenRecordingFrameGeometry.sdk(layout: layout, videoSize: videoSize) {
-            return RecordingFrameDescriptor(
-                geometry: sdkGeometry.geometry,
-                style: .sdk(layout: layout, scale: sdkGeometry.scale)
-            )
-        }
+    // MARK: The frame
 
-        guard let geometry = ScreenRecordingFrameGeometry.generic(for: videoSize) else {
-            return nil
+    private func skinFrame(videoSize: CGSize, label: String?) async -> Frame? {
+        guard let skinsURL, let avdURL,
+              let layout = await AndroidSDKSkinResolver(skinsURL: skinsURL, avdURL: avdURL).matchingLayout(
+                  displayWidth: Int(videoSize.width.rounded()),
+                  displayHeight: Int(videoSize.height.rounded())
+              ),
+              let (geometry, scale) = ScreenRecordingFrameGeometry.sdk(layout: layout, videoSize: videoSize),
+              let backdrop = AndroidSDKSkinFrameRenderer.backdropImage(using: layout, scale: scale)
+        else { return nil }
+        let mask = AndroidSDKSkinFrameRenderer.displayMaskImage(using: layout, scale: scale)
+        let overlay = AndroidSDKSkinFrameRenderer.overlayImage(using: layout, scale: scale)
+        return frame(geometry, mask: mask, overlay: overlay, label: label) { context, canvas in
+            context.draw(backdrop, in: Self.place(backdrop, in: canvas))
         }
-        return RecordingFrameDescriptor(geometry: geometry, style: .generic)
     }
 
-    private func videoComposition(
-        videoTrack: AVAssetTrack,
-        duration: CMTime,
-        configuration: ScreenRecordingVideoCompositionConfiguration,
-        frameDescriptor: RecordingFrameDescriptor,
-        label: String?
-    ) -> AVMutableVideoComposition? {
-        let instruction = AVMutableVideoCompositionInstruction()
-        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
-        let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: videoTrack)
-        layerInstruction.setTransform(configuration.videoTransform, at: .zero)
-        instruction.layerInstructions = [layerInstruction]
-
-        let composition = AVMutableVideoComposition()
-        composition.instructions = [instruction]
-        composition.renderSize = configuration.renderSize
-        composition.frameDuration = configuration.frameDuration
-        // Android sends a picture only when the screen changes, so the average rate is far too low
-        // for the parts that move. This keeps the clip's own times.
-        composition.sourceTrackIDForFrameTiming = videoTrack.trackID
-
-        let parentLayer = CALayer()
-        parentLayer.frame = CGRect(origin: .zero, size: configuration.renderSize)
-        parentLayer.backgroundColor = CGColor(gray: 0, alpha: 1)
-
-        switch frameDescriptor.style {
-        case .generic:
-            let frameLayer = CAShapeLayer()
-            frameLayer.frame = parentLayer.bounds
-            frameLayer.path = CGPath(
-                roundedRect: parentLayer.bounds,
-                cornerWidth: max(
-                    frameDescriptor.geometry.screenCornerRadius * 2,
-                    frameDescriptor.geometry.screenCornerRadius + 1
-                ),
-                cornerHeight: max(
-                    frameDescriptor.geometry.screenCornerRadius * 2,
-                    frameDescriptor.geometry.screenCornerRadius + 1
-                ),
-                transform: nil
-            )
-            frameLayer.fillColor = CGColor(gray: 0.03, alpha: 1)
-            parentLayer.addSublayer(frameLayer)
-        case .sdk(let layout, let scale):
-            guard let backdropImage = AndroidSDKSkinFrameRenderer.backdropImage(
-                using: layout,
-                scale: scale
-            ) else {
-                return nil
-            }
-            let backdropLayer = CALayer()
-            backdropLayer.frame = parentLayer.bounds
-            backdropLayer.contents = backdropImage
-            parentLayer.addSublayer(backdropLayer)
+    private func genericFrame(videoSize: CGSize, label: String?) -> Frame? {
+        guard let geometry = ScreenRecordingFrameGeometry.generic(for: videoSize) else { return nil }
+        let radius = max(geometry.screenCornerRadius * 2, geometry.screenCornerRadius + 1)
+        return frame(geometry, mask: nil, overlay: nil, label: label) { context, canvas in
+            context.setFillColor(CGColor(gray: 0.03, alpha: 1))
+            context.addPath(CGPath(roundedRect: canvas, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            context.fillPath()
         }
-
-        guard let videoMaskLayer = videoMaskLayer(
-            for: frameDescriptor,
-            canvasSize: configuration.renderSize,
-            displayRect: configuration.videoRect
-        ) else {
-            return nil
-        }
-        let videoLayer = CALayer()
-        videoLayer.frame = parentLayer.bounds
-        videoLayer.mask = videoMaskLayer
-        parentLayer.addSublayer(videoLayer)
-
-        if case .sdk(let layout, let scale) = frameDescriptor.style,
-           let overlayImage = AndroidSDKSkinFrameRenderer.overlayImage(using: layout, scale: scale) {
-            let overlayLayer = CALayer()
-            overlayLayer.frame = parentLayer.bounds
-            overlayLayer.contents = overlayImage
-            parentLayer.addSublayer(overlayLayer)
-        }
-
-        if let label {
-            guard let overlayLayer = labelLayer(
-                for: label,
-                canvasSize: configuration.renderSize
-            ) else {
-                return nil
-            }
-            parentLayer.addSublayer(overlayLayer)
-        }
-
-        composition.animationTool = AVVideoCompositionCoreAnimationTool(
-            postProcessingAsVideoLayer: videoLayer,
-            in: parentLayer
-        )
-        return composition
     }
 
-    private func compositionSetup(
-        videoTrack: AVAssetTrack,
-        duration: CMTime,
-        naturalVideoSize: CGSize,
-        preferredTransform: CGAffineTransform,
-        nominalFrameRate: Float,
-        frameDescriptor: RecordingFrameDescriptor,
-        label: String?
-    ) -> AVMutableVideoComposition? {
-        guard let configuration = ScreenRecordingVideoCompositionConfiguration(
-            naturalVideoSize: naturalVideoSize,
-            preferredTransform: preferredTransform,
-            frameGeometry: frameDescriptor.geometry,
-            nominalFrameRate: nominalFrameRate
-        ) else {
-            return nil
+    /// Everything but the video, with a hole for it.
+    private func frame(
+        _ geometry: ScreenRecordingFrameGeometry,
+        mask: CGImage?,
+        overlay: CGImage?,
+        label: String?,
+        drawDevice: (CGContext, CGRect) -> Void
+    ) -> Frame? {
+        let canvas = CGRect(origin: .zero, size: geometry.canvasSize)
+        guard let context = ImageCanvas.makeContext(
+            width: Int(canvas.width.rounded()),
+            height: Int(canvas.height.rounded())
+        ) else { return nil }
+        // A video has no transparency.
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        context.fill(canvas)
+        drawDevice(context, canvas)
+
+        context.saveGState()
+        context.setBlendMode(.destinationOut)
+        // Also with a mask, which can leave the outermost corners open.
+        context.addPath(CGPath(
+            roundedRect: geometry.videoRect,
+            cornerWidth: geometry.screenCornerRadius,
+            cornerHeight: geometry.screenCornerRadius,
+            transform: nil
+        ))
+        context.clip()
+        if let mask {
+            context.draw(mask, in: Self.place(mask, in: canvas))
+        } else {
+            context.fill(canvas)
         }
-        return videoComposition(
-            videoTrack: videoTrack,
-            duration: duration,
-            configuration: configuration,
-            frameDescriptor: frameDescriptor,
-            label: label
-        )
+        context.restoreGState()
+
+        if let overlay { context.draw(overlay, in: Self.place(overlay, in: canvas)) }
+        if let label { draw(label: label, in: context, canvasSize: canvas.size) }
+        return context.makeImage().map { Frame(image: $0, videoRect: geometry.videoRect) }
     }
 
-    private func genericCompositionSetup(
-        videoTrack: AVAssetTrack,
-        duration: CMTime,
-        naturalVideoSize: CGSize,
-        preferredTransform: CGAffineTransform,
-        nominalFrameRate: Float,
-        videoSize: CGSize,
-        label: String?
-    ) -> AVMutableVideoComposition? {
-        guard let geometry = ScreenRecordingFrameGeometry.generic(for: videoSize) else {
-            return nil
-        }
-        return compositionSetup(
-            videoTrack: videoTrack,
-            duration: duration,
-            naturalVideoSize: naturalVideoSize,
-            preferredTransform: preferredTransform,
-            nominalFrameRate: nominalFrameRate,
-            frameDescriptor: RecordingFrameDescriptor(geometry: geometry, style: .generic),
-            label: label
-        )
+    /// At the top. The canvas can be a pixel larger, as videos need an even size.
+    private static func place(_ image: CGImage, in canvas: CGRect) -> CGRect {
+        CGRect(x: 0, y: canvas.height - CGFloat(image.height), width: CGFloat(image.width), height: CGFloat(image.height))
     }
 
-    private func labelLayer(
-        for text: String,
-        canvasSize: CGSize
-    ) -> CALayer? {
-        let canvasWidth = Int(canvasSize.width.rounded())
-        let canvasHeight = Int(canvasSize.height.rounded())
-        guard let context = ImageCanvas.makeContext(width: canvasWidth, height: canvasHeight) else {
-            return nil
-        }
-
+    private func draw(label text: String, in context: CGContext, canvasSize: CGSize) {
         let shortestSide = min(canvasSize.width, canvasSize.height)
         let outerMargin: CGFloat = 4
         let labelPadding = max(10, shortestSide * 0.012)
@@ -435,120 +234,167 @@ public struct VideoFramer: Sendable {
             y: labelRect.minY + labelPadding - textBounds.origin.y
         )
         CTLineDraw(line, context)
-
-        let overlayLayer = CALayer()
-        overlayLayer.frame = CGRect(origin: .zero, size: canvasSize)
-        overlayLayer.contents = context.makeImage()
-        return overlayLayer
     }
+}
 
-    private func videoMaskLayer(
-        for frameDescriptor: RecordingFrameDescriptor,
-        canvasSize: CGSize,
-        displayRect: CGRect
-    ) -> CALayer? {
-        if case .sdk(let layout, let scale) = frameDescriptor.style,
-           let displayMaskImage = AndroidSDKSkinFrameRenderer.displayMaskImage(
-               using: layout,
-               scale: scale
-           ) {
-            let maskLayer = CALayer()
-            maskLayer.frame = CGRect(origin: .zero, size: canvasSize)
-            maskLayer.contents = displayMaskImage
-            return maskLayer
-        }
+private struct Frame {
+    let image: CGImage
+    /// From the bottom left, as Core Graphics and Core Image count.
+    let videoRect: CGRect
+}
 
-        let maskLayer = CAShapeLayer()
-        maskLayer.frame = CGRect(origin: .zero, size: canvasSize)
-        maskLayer.path = CGPath(
-            roundedRect: displayRect,
-            cornerWidth: frameDescriptor.geometry.screenCornerRadius,
-            cornerHeight: frameDescriptor.geometry.screenCornerRadius,
-            transform: nil
-        )
-        maskLayer.fillColor = CGColor(gray: 1, alpha: 1)
-        return maskLayer
+/// The recording as it is.
+private struct Clip {
+    let asset: AVAsset
+    let track: AVAssetTrack
+    /// As it is seen, which is not how it is stored if it is turned.
+    let size: CGSize
+    let transform: CGAffineTransform
+    let length: CMTime
+    let timescale: CMTimeScale
+    let bitRate: Float
+
+    /// Nil if there is nothing to see.
+    init?(_ asset: AVAsset) async throws {
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
+        self.asset = asset
+        self.track = track
+        let (stored, turn) = try await track.load(.naturalSize, .preferredTransform)
+        let seen = CGRect(origin: .zero, size: stored).applying(turn).standardized
+        size = seen.size
+        // Videos count from the top left, and Core Image from the bottom left.
+        transform = CGAffineTransform(translationX: 0, y: stored.height).scaledBy(x: 1, y: -1)
+            .concatenating(turn)
+            .concatenating(CGAffineTransform(translationX: -seen.minX, y: -seen.minY))
+            .concatenating(CGAffineTransform(scaleX: 1, y: -1))
+            .concatenating(CGAffineTransform(translationX: 0, y: seen.height))
+        length = try await asset.load(.duration)
+        (timescale, bitRate) = try await track.load(.naturalTimeScale, .estimatedDataRate)
+        guard length.isNumeric, length > .zero, size.width > 0, size.height > 0 else { return nil }
     }
+}
 
-    private func export(
-        asset: AVAsset,
-        duration: CMTime,
-        videoComposition: AVVideoComposition,
-        outputURL: URL,
-        usesSkin: Bool
-    ) async -> VideoFramingResult {
-        guard let exportSession = AVAssetExportSession(
-            asset: asset,
-            presetName: AVAssetExportPresetHighestQuality
-        ) else {
-            return .failure("macOS could not create a video export session.")
+/// Draws every picture of the clip into the frame, and shows it when the clip does.
+///
+/// `AVAssetExportSession` would be shorter, but the times, the length and the colors of what it
+/// makes are not those of the clip.
+private struct FramedClip {
+    let clip: Clip
+    let frame: Frame
+
+    func write(to url: URL) async throws {
+        let reader = try AVAssetReader(asset: clip.asset)
+        let pictures = AVAssetReaderTrackOutput(track: clip.track, outputSettings: Self.pixels)
+        pictures.alwaysCopiesSampleData = false
+        reader.add(pictures)
+
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        input.expectsMediaDataInRealTime = false
+        input.mediaTimeScale = clip.timescale
+        writer.movieTimeScale = clip.timescale
+        writer.shouldOptimizeForNetworkUse = false
+        let canvas = Self.pixels.merging([
+            kCVPixelBufferWidthKey as String: frame.image.width,
+            kCVPixelBufferHeightKey as String: frame.image.height,
+        ]) { $1 }
+        let output = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: canvas)
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? Failure() }
+        guard reader.startReading() else { throw reader.error ?? Failure() }
+        writer.startSession(atSourceTime: .zero)
+        defer {
+            reader.cancelReading()
+            if writer.status == .writing { writer.cancelWriting() }
         }
-        guard exportSession.supportedFileTypes.contains(.mp4) else {
-            return .failure("macOS cannot export this recording as an MP4.")
-        }
 
-        exportSession.outputURL = outputURL
-        exportSession.outputFileType = .mp4
-        exportSession.videoComposition = videoComposition
-        // Otherwise the last picture can stay for as long as an earlier one did.
-        exportSession.timeRange = CMTimeRange(start: .zero, duration: duration)
-        exportSession.shouldOptimizeForNetworkUse = false
-
-        let sessionBox = VideoExportSessionBox(exportSession)
-        return await withTaskCancellationHandler(operation: {
-            await withCheckedContinuation { continuation in
-                sessionBox.session.exportAsynchronously {
-                    switch sessionBox.session.status {
-                    case .completed:
-                        continuation.resume(returning: .success(usesSkin: usesSkin))
-                    case .cancelled:
-                        continuation.resume(returning: .cancelled)
-                    case .failed:
-                        continuation.resume(returning: .failure(
-                            sessionBox.session.error?.localizedDescription
-                                ?? "macOS could not export the framed recording."
-                        ))
-                    default:
-                        continuation.resume(returning: .failure(
-                            "macOS did not complete the framed recording export."
-                        ))
-                    }
-                }
+        func add(_ picture: CVPixelBuffer, at time: CMTime) async throws {
+            while !input.isReadyForMoreMediaData {
+                guard writer.status == .writing else { throw writer.error ?? Failure() }
+                try await Task.sleep(for: .milliseconds(1))
             }
-        }, onCancel: {
-            sessionBox.session.cancelExport()
-        })
+            try Task.checkCancellation()
+            guard output.append(picture, withPresentationTime: time) else { throw writer.error ?? Failure() }
+        }
+
+        let painter = Painter(clip: clip, frame: frame)
+        var last: (picture: CVPixelBuffer, time: CMTime)?
+        while let sample = pictures.copyNextSampleBuffer() {
+            guard let picture = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let time = CMSampleBufferGetPresentationTimeStamp(sample)
+            guard let framed = painter.draw(picture, from: output.pixelBufferPool) else { throw Failure() }
+            try await add(framed, at: time)
+            last = (framed, time)
+        }
+        guard reader.status == .completed, let last else { throw reader.error ?? Failure() }
+
+        // The file does not say how long the last picture is shown, and AVAssetWriter puts the
+        // length of the one before. Shown as two that take equally long, that is right.
+        let left = clip.length - last.time
+        let half = CMTimeMultiplyByRatio(left, multiplier: 1, divisor: 2)
+        if half > .zero { try await add(last.picture, at: last.time + half) }
+        input.markAsFinished()
+        writer.endSession(atSourceTime: clip.length)
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw writer.error ?? Failure() }
     }
 
-    private func orientedSize(
-        naturalSize: CGSize,
-        preferredTransform: CGAffineTransform
-    ) -> CGSize {
-        let transformedBounds = CGRect(origin: .zero, size: naturalSize)
-            .applying(preferredTransform)
-            .standardized
-        return CGSize(width: transformedBounds.width, height: transformedBounds.height)
+    private static let pixels: [String: any Sendable] = [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferMetalCompatibilityKey as String: true,
+    ]
+
+    private var videoSettings: [String: Any] {
+        let (width, height) = (frame.image.width, frame.image.height)
+        return [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: [
+                // Encoding again costs quality. Where little moves, much less is used.
+                AVVideoAverageBitRateKey: max(Int(clip.bitRate * 1.5), width * height * 5),
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                AVVideoAllowFrameReorderingKey: false,
+            ],
+        ]
+    }
+
+    private struct Failure: LocalizedError {
+        var errorDescription: String? { "The video could not be written." }
     }
 }
 
-private struct RecordingFrameDescriptor {
-    let geometry: ScreenRecordingFrameGeometry
-    let style: RecordingFrameStyle
+private struct Painter {
+    private let context: CIContext
+    private let front: CIImage
+    private let canvas: CGRect
+    private let transform: CGAffineTransform
 
-    var usesSkin: Bool {
-        if case .sdk = style { true } else { false }
+    init(clip: Clip, frame: Frame) {
+        // Without color spaces, colors go through as they are.
+        context = CIContext(options: [
+            .workingColorSpace: NSNull(), .outputColorSpace: NSNull(), .cacheIntermediates: false,
+        ])
+        front = CIImage(cgImage: frame.image, options: [.colorSpace: NSNull()])
+        canvas = front.extent
+        let place = frame.videoRect
+        transform = clip.transform
+            .concatenating(CGAffineTransform(
+                scaleX: place.width / clip.size.width,
+                y: place.height / clip.size.height
+            ))
+            .concatenating(CGAffineTransform(translationX: place.minX, y: place.minY))
     }
-}
 
-private enum RecordingFrameStyle {
-    case generic
-    case sdk(layout: AndroidSDKSkinFrameLayout, scale: CGFloat)
-}
-
-private final class VideoExportSessionBox: @unchecked Sendable {
-    let session: AVAssetExportSession
-
-    init(_ session: AVAssetExportSession) {
-        self.session = session
+    func draw(_ picture: CVPixelBuffer, from pool: CVPixelBufferPool?) -> CVPixelBuffer? {
+        var buffer: CVPixelBuffer?
+        guard let pool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
+              let buffer else { return nil }
+        // They say what its colors mean, which is still so.
+        CVBufferPropagateAttachments(picture, buffer)
+        let video = CIImage(cvPixelBuffer: picture, options: [.colorSpace: NSNull()]).transformed(by: transform)
+        let whole = front.composited(over: video).composited(over: CIImage(color: .black)).cropped(to: canvas)
+        context.render(whole, to: buffer, bounds: canvas, colorSpace: nil)
+        return buffer
     }
 }

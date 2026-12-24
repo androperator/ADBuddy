@@ -296,7 +296,8 @@ After the `stopped` event the clips are safe, and only an unfinished frame can s
   `--time-limit` ends, the result is `TIMEOUT`.
 - A video ends about a second after the last change on the screen, even if the recording went on.
 - With `--frame`, each framed copy is named after its clip, such as `…_framed.mp4`. Drawing
-  starts after `stopped`, and a clip of three minutes can take about one. In the last line
+  starts after `stopped`, and a clip of three minutes can take one to three, depending on how
+  much moves. In the last line
   `output` is the framed copy, `original` the clip and `frame` its kind, `skin` or `generic`.
   To leave out the frames that are not finished, send another signal after `stopped`. Closing
   the input does not.

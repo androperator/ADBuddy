@@ -3,7 +3,7 @@ import XCTest
 @testable import MediaFraming
 
 final class VideoFramingTests: XCTestCase {
-    func testBuildsGenericAndSDKVideoFrameCompositionGeometry() throws {
+    func testBuildsGenericAndSDKVideoFrameGeometry() throws {
         let genericGeometry = try XCTUnwrap(
             ScreenRecordingFrameGeometry.generic(for: CGSize(width: 100, height: 200))
         )
@@ -31,32 +31,6 @@ final class VideoFramingTests: XCTestCase {
         ))
         XCTAssertEqual(sdkFrame.geometry.canvasSize, CGSize(width: 1198, height: 2532))
         XCTAssertEqual(sdkFrame.geometry.videoRect, CGRect(x: 55, y: 50, width: 1080, height: 2424))
-
-        let configuration = try XCTUnwrap(ScreenRecordingVideoCompositionConfiguration(
-            naturalVideoSize: CGSize(width: 1080, height: 2424),
-            preferredTransform: .identity,
-            frameGeometry: sdkFrame.geometry,
-            nominalFrameRate: 30
-        ))
-        XCTAssertEqual(configuration.renderSize, CGSize(width: 1198, height: 2532))
-        XCTAssertEqual(configuration.videoTransform, CGAffineTransform(translationX: 55, y: 50))
-        XCTAssertEqual(configuration.frameDuration, CMTime(value: 1, timescale: 30))
-
-        let rotatedGeometry = try XCTUnwrap(
-            ScreenRecordingFrameGeometry.generic(for: CGSize(width: 1080, height: 1920))
-        )
-        let rotatedConfiguration = try XCTUnwrap(ScreenRecordingVideoCompositionConfiguration(
-            naturalVideoSize: CGSize(width: 1920, height: 1080),
-            preferredTransform: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 1080, ty: 0),
-            frameGeometry: rotatedGeometry,
-            nominalFrameRate: 30
-        ))
-        XCTAssertEqual(
-            CGRect(x: 0, y: 0, width: 1920, height: 1080)
-                .applying(rotatedConfiguration.videoTransform)
-                .standardized,
-            rotatedGeometry.videoRect
-        )
     }
 
     // The job that `adbuddy` asks for
@@ -76,6 +50,39 @@ final class VideoFramingTests: XCTestCase {
         let (generic, other) = try await frames(of: clip, ["frame": [String: String]()])
         XCTAssertEqual(generic, "generic")
         XCTAssertNotEqual(plain, other)
+    }
+
+    func testPutsTheClipWhereTheSkinHasItsScreen() async throws {
+        for hasMask in [false, true] {
+            let fixture = try ScreenshotFrameFixture.make(includesDisplayMask: hasMask)
+            let folder = fixture.temporaryDirectory
+            defer { try? FileManager.default.removeItem(at: folder) }
+            // The screen is 32 pixels from the top and 48 from the bottom.
+            let layout = fixture.sdkRootURL.appendingPathComponent("skins/pixel_test/layout")
+            let text = try String(contentsOf: layout, encoding: .utf8)
+            try text.replacingOccurrences(of: "height 12", with: "height 13").write(to: layout, atomically: true, encoding: .utf8)
+            try ScreenshotFrameFixture.pngData(width: 8, height: 13, red: 0, green: 1, blue: 0)
+                .write(to: layout.deletingLastPathComponent().appendingPathComponent("back.png"))
+            let clip = folder.appendingPathComponent("clip.mp4")
+            try await TestVideo.write(to: clip)
+            let skin = ["skins": fixture.sdkRootURL.path + "/skins", "avd": fixture.avdDirectoryURL.path]
+            let kind = try await run(clip, ["frame": skin])
+            XCTAssertEqual(kind, "skin")
+
+            let copy = try await firstPicture(of: folder.appendingPathComponent("framed.mp4"))
+            XCTAssertEqual([copy.width, copy.height], [128, 208])
+            XCTAssertGreaterThan(try color(in: copy, x: 56, y: 36)[0], 180, "the clip's own top")
+            XCTAssertGreaterThan(try color(in: copy, x: 56, y: 156)[2], 180, "the clip's own bottom")
+            // The last two are in a corner of the screen, which is round, and the skin's mask or
+            // what is under it.
+            for (x, y, isFrame) in [
+                (56, 28, true), (56, 36, false), (56, 156, false), (56, 164, true),
+                (28, 100, true), (36, 100, false), (34, 34, true), (72, 100, hasMask),
+            ] {
+                let color = try self.color(in: copy, x: x, y: y)
+                XCTAssertEqual(color[1] > 200, isFrame, "\(hasMask) \(x) \(y) \(color)")
+            }
+        }
     }
 
     func testSaysWhyAClipCannotBeFramed() async throws {
@@ -100,31 +107,82 @@ final class VideoFramingTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let clip = folder.appendingPathComponent("clip.mp4")
-        let motion = (0..<30).map { CMTime(value: 240 + $0, timescale: 60) }
-        let still = [0, 3, 10, 30].map { CMTime(value: $0, timescale: 1) }
-        for pictures in [[.zero] + motion + [CMTime(value: 10, timescale: 1)], still] {
-            // Android's recorder gives the last picture this long.
-            let end = try XCTUnwrap(pictures.last) + CMTime(value: 1, timescale: 10)
+        func at(_ microseconds: Int64...) -> [CMTime] { microseconds.map { CMTime(value: $0, timescale: 1_000_000) } }
+        let motion = (0..<40).map { CMTime(value: 240 + $0, timescale: 60) }
+        // Android's recorder gives the last picture a tenth of a second, and the last one before
+        // the screen turns as long as it takes.
+        for (pictures, rest) in [
+            ([.zero] + motion + at(10_000_000), 0.1), ([.zero] + motion, 0.1), ([.zero] + motion.dropLast(), 5),
+            (at(0, 3_000_000, 10_000_000, 30_000_000), 0.1), (at(0, 2_000_000, 4_000_000, 4_016_700), 0.1),
+            (at(0), 3), (at(0, 16_667), 0.005),
+        ] {
+            let last = try XCTUnwrap(pictures.last)
+            let end = last + CMTime(seconds: rest, preferredTimescale: 1_000_000)
             try? FileManager.default.removeItem(at: clip)
             try await TestVideo.write(to: clip, pictures: pictures, end: end)
 
             _ = try await run(clip, [:])
 
             let copy = folder.appendingPathComponent("framed.mp4")
-            let framed = try await pictureTimes(of: copy)
-            let expected = try await pictureTimes(of: clip)
-            XCTAssertEqual(expected.count, pictures.count)
-            XCTAssertEqual(framed.count, expected.count, "\(framed)")
-            for (time, wanted) in zip(framed, expected) {
+            let framed = try await self.pictures(of: copy)
+            // The last one is shown as two.
+            let expected = pictures.map(\.seconds) + [(last.seconds + end.seconds) / 2]
+            XCTAssertEqual(framed.times.count, expected.count, "\(framed)")
+            for (time, wanted) in zip(framed.times, expected) {
                 XCTAssertEqual(time, wanted, accuracy: 0.002)
             }
+            // Some players go by one of them, and some by the other.
             let length = try await AVURLAsset(url: copy).load(.duration)
             XCTAssertEqual(length.seconds, end.seconds, accuracy: 0.002)
+            XCTAssertEqual(framed.end, end.seconds, accuracy: 0.002)
         }
     }
 
+    func testTheCopyLooksLikeTheClip() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let turned = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 128, ty: 0)
+        let mirrored = CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 64, ty: 0)
+        for (at, transform) in [CGAffineTransform.identity, turned, mirrored].enumerated() {
+            let clip = folder.appendingPathComponent("\(at).mp4")
+            try await TestVideo.write(to: clip, turned: transform)
+            _ = try await run(clip, [:])
+            let original = try await firstPicture(of: clip)
+            let copy = try await firstPicture(of: folder.appendingPathComponent("framed.mp4"))
+            let bezel = 20
+            XCTAssertEqual(copy.width, original.width + bezel * 2)
+            XCTAssertEqual(copy.height, original.height + bezel * 2)
+            var seen: Set<[Int]> = []
+            for (x, y) in [(1, 1), (3, 1), (1, 3), (3, 3)] {
+                let (x, y) = (original.width * x / 4, original.height * y / 4)
+                let wanted = try color(in: original, x: x, y: y)
+                let color = try color(in: copy, x: x + bezel, y: y + bezel)
+                for (one, other) in zip(color, wanted) { XCTAssertEqual(Double(one), Double(other), accuracy: 4) }
+                seen.insert(wanted.map { $0 / 32 })
+            }
+            XCTAssertEqual(seen.count, 2, "The clip should have two colors.")
+            // The frame itself, and what is around its corners.
+            XCTAssertLessThan(try color(in: copy, x: copy.width / 2, y: bezel / 2).max() ?? 255, 20)
+        }
+    }
+
+    private func firstPicture(of clip: URL) async throws -> CGImage {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: clip))
+        generator.appliesPreferredTrackTransform = true
+        return try await generator.image(at: .zero).image
+    }
+
+    /// Counted from the top left.
+    private func color(in image: CGImage, x: Int, y: Int) throws -> [Int] {
+        let context = try XCTUnwrap(ImageCanvas.makeContext(width: 1, height: 1))
+        context.draw(image, in: CGRect(x: -x, y: y - image.height + 1, width: image.width, height: image.height))
+        let pixel = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        return (0..<3).map { Int(pixel[$0]) }
+    }
+
     /// When a player shows them. The times in the file can all be later by the same amount.
-    private func pictureTimes(of clip: URL) async throws -> [Double] {
+    private func pictures(of clip: URL) async throws -> (times: [Double], end: Double) {
         let asset = AVURLAsset(url: clip)
         let track = try await asset.loadTracks(withMediaType: .video)[0]
         let segment = try await track.load(.segments)[0]
@@ -134,12 +192,15 @@ final class VideoFramingTests: XCTestCase {
         reader.add(output)
         reader.startReading()
         var times: [Double] = []
+        var end = 0.0
         while let sample = output.copyNextSampleBuffer() {
             if CMSampleBufferGetNumSamples(sample) > 0 {
-                times.append(CMSampleBufferGetPresentationTimeStamp(sample).seconds - start)
+                let time = CMSampleBufferGetPresentationTimeStamp(sample)
+                times.append(time.seconds - start)
+                end = max(end, (time + CMSampleBufferGetDuration(sample)).seconds - start)
             }
         }
-        return times.sorted()
+        return (times.sorted(), end)
     }
 
     private func run(_ clip: URL, _ wishes: [String: Any]) async throws -> String {

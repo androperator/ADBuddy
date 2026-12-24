@@ -1,12 +1,13 @@
 import AVFoundation
 import CoreGraphics
 
-/// A blue screen of 64 x 128 pixels, for one second unless told otherwise.
+/// 64 x 128 pixels, blue but for the top left, which is orange, for one second unless told otherwise.
 enum TestVideo {
     static func write(
         to outputURL: URL,
         pictures: [CMTime] = [.zero, CMTime(value: 1, timescale: 2)],
-        end: CMTime? = nil
+        end: CMTime? = nil,
+        turned transform: CGAffineTransform = .identity
     ) async throws {
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
         let writerInput = AVAssetWriterInput(
@@ -17,6 +18,7 @@ enum TestVideo {
                 AVVideoHeightKey: 128,
             ]
         )
+        writerInput.transform = transform
         let pixelBufferAdaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: writerInput,
             sourcePixelBufferAttributes: [
@@ -79,12 +81,14 @@ enum TestVideo {
             bitsPerComponent: 8,
             bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer),
             space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue
+            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else {
             return nil
         }
         context.setFillColor(CGColor(red: 0.1, green: 0.5, blue: 0.9, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 64, height: 128))
+        context.setFillColor(CGColor(red: 0.9, green: 0.5, blue: 0.1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 64, width: 32, height: 64))
         return pixelBuffer
     }
 }
