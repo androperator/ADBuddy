@@ -31,6 +31,11 @@ final class VideoFramingTests: XCTestCase {
         ))
         XCTAssertEqual(sdkFrame.geometry.canvasSize, CGSize(width: 1198, height: 2532))
         XCTAssertEqual(sdkFrame.geometry.videoRect, CGRect(x: 55, y: 50, width: 1080, height: 2424))
+
+        let half = CGSize(width: 540, height: 1212)
+        let place = try XCTUnwrap(ScreenRecordingFrameGeometry.sdk(layout: layout, videoSize: half)).geometry.videoRect
+        XCTAssertEqual(place, place.integral, "a clip between two pixels is blurred")
+        XCTAssertEqual(place.size, half)
     }
 
     // The job that `adbuddy` asks for

@@ -60,9 +60,10 @@ struct ScreenRecordingFrameGeometry: Equatable {
             width: evenRounded(layout.canvasSize.width * scaleX),
             height: evenRounded(layout.canvasSize.height * scaleX)
         )
+        // Between two pixels, the whole clip would be blurred.
         let topLeftDisplayRect = CGRect(
-            x: layout.displayRect.origin.x * scaleX,
-            y: layout.displayRect.origin.y * scaleX,
+            x: (layout.displayRect.origin.x * scaleX).rounded(),
+            y: (layout.displayRect.origin.y * scaleX).rounded(),
             width: videoSize.width,
             height: videoSize.height
         )
@@ -301,12 +302,12 @@ private struct FramedClip {
         let output = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: canvas)
         writer.add(input)
         guard writer.startWriting() else { throw writer.error ?? Failure() }
-        guard reader.startReading() else { throw reader.error ?? Failure() }
-        writer.startSession(atSourceTime: .zero)
         defer {
             reader.cancelReading()
             if writer.status == .writing { writer.cancelWriting() }
         }
+        guard reader.startReading() else { throw reader.error ?? Failure() }
+        writer.startSession(atSourceTime: .zero)
 
         func add(_ picture: CVPixelBuffer, at time: CMTime) async throws {
             while !input.isReadyForMoreMediaData {

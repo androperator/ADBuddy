@@ -27,7 +27,7 @@ const OVERTIME: Duration = Duration::from_secs(15);
 const GIVING_UP: Duration = Duration::from_secs(2);
 /// For completing the last clip.
 const FINISHING: Duration = Duration::from_secs(10);
-/// For one clip. The longest one took 48 seconds on a Mac with an M-series processor.
+/// For one clip. Three minutes of constant motion took two and a half on a busy Mac.
 const FRAMING: Duration = Duration::from_secs(600);
 /// How long the device may take to turn Show taps off again.
 const RESTORING: Duration = Duration::from_secs(3);
