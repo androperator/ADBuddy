@@ -208,6 +208,11 @@ Without `--device`, `ANDROID_SERIAL` is used, else the only device that is ready
 several are ready, or several share the serial you named, the result is
 `DEVICE_AMBIGUOUS`.
 
+Emulators use the same serials again. If somebody chose a device a while ago, add
+`--transport-id` with its `transportId` from [`adbuddy devices`](#devices). If another device, or
+a new connection of the same one, has the serial by then, the result is `DEVICE_REPLACED` and
+nothing is done. All commands with `--device` take it, except `emulator stop` and `lease check`.
+
 - `data` has `device` (`{serial, kind}`), `output`, `display`, `width`, `height`, `bytes`,
   `diagnosticBytes`, `original`, `halfSize` and `frame`. The size is that of the image in
   `output`. `diagnosticBytes` is how much text the device wrote besides the image. That text
@@ -800,6 +805,7 @@ device.
 | `CANCELED` | It was interrupted |
 | `NO_DEVICE` | No device is ready |
 | `DEVICE_NOT_FOUND` | The device you named is not connected |
+| `DEVICE_REPLACED` | The serial you named has another connection than `--transport-id`. `details.transportIds` has the present ones |
 | `DEVICE_AMBIGUOUS` | Several devices are ready, or share the serial you named |
 | `DEVICE_NOT_READY` | The device is connected but cannot be used, or disconnected |
 | `UNSUPPORTED_DEVICE` | The device cannot do this |

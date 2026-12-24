@@ -17,7 +17,7 @@ pub fn run(args: &RecordArgs) -> Result<Value> {
         .transpose()?;
     let droidsim = "DroidSim windows cannot be recorded.";
     let scrcpy = Scrcpy::locate(&Host::from_process())?;
-    let prepared = target::prepare(&args.sdk, args.device.as_deref(), droidsim)?;
+    let prepared = target::prepare(&args.sdk, &args.device, droidsim)?;
     let (adb, device) = (&prepared.adb, &prepared.device);
     let longest_side = match args.scale {
         100 => None,

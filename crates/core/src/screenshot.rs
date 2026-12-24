@@ -34,14 +34,28 @@ pub struct CaptureError {
     pub partial: Vec<u8>,
 }
 
-/// Picks the device named by `serial`, else the only one that is ready.
-pub fn choose_device(devices: Vec<Device>, serial: Option<&str>) -> Result<Device> {
+/// Picks the device named by `serial`, else the only one that is ready. With `transport_id`, it is
+/// only the connection that somebody saw before: emulators use the same serials again.
+pub fn choose_device(
+    devices: Vec<Device>,
+    serial: Option<&str>,
+    transport_id: Option<&str>,
+) -> Result<Device> {
     let device = if let Some(serial) = serial {
         let connected = serials(&devices);
         let mut named: Vec<_> = devices
             .into_iter()
             .filter(|device| device.serial == serial)
             .collect();
+        let ids: Vec<_> = named.iter().map(|it| json!(it.transport_id)).collect();
+        if let (Some(wanted), false) = (transport_id, named.is_empty()) {
+            named.retain(|it| it.transport_id.as_deref() == Some(wanted));
+            if named.is_empty() {
+                let message = format!("{serial} was reconnected or replaced since it was chosen.");
+                let error = Error::new(Code::DeviceReplaced, message);
+                return Err(error.with("serial", serial).with("transportIds", ids));
+            }
+        }
         match named.len() {
             1 => named.remove(0),
             0 => {
@@ -53,10 +67,6 @@ pub fn choose_device(devices: Vec<Device>, serial: Option<&str>) -> Result<Devic
             }
             // Some makers give every phone the same serial.
             _ => {
-                let ids: Vec<_> = named
-                    .iter()
-                    .map(|device| json!(device.transport_id))
-                    .collect();
                 return Err(Error::new(
                     Code::DeviceAmbiguous,
                     format!("More than one connected device has the serial {serial}."),
@@ -104,8 +114,13 @@ fn serials(devices: &[Device]) -> Vec<Value> {
 }
 
 /// Lists devices and picks one. See [`choose_device`].
-pub fn find_device(adb: &Adb, serial: Option<&str>, session: Session) -> Result<Device> {
-    choose_device(devices::list(adb, session)?, serial)
+pub fn find_device(
+    adb: &Adb,
+    serial: Option<&str>,
+    transport_id: Option<&str>,
+    session: Session,
+) -> Result<Device> {
+    choose_device(devices::list(adb, session)?, serial, transport_id)
 }
 
 /// Captures one screen of a phone or an emulator. `display` is a physical display ID; without

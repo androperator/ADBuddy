@@ -20,6 +20,7 @@ pub enum Code {
     NoDevice,
     DeviceNotFound,
     DeviceAmbiguous,
+    DeviceReplaced,
     DeviceNotReady,
     UnsupportedDevice,
     AvdHomeUnreadable,

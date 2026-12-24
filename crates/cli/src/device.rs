@@ -18,7 +18,7 @@ const CHANGE: Duration = Duration::from_secs(30);
 pub fn run(command: &DeviceCommand) -> Result<Value> {
     match command {
         DeviceCommand::Show { device, adb } => {
-            let of = target::find_any(&adb.sdk, device.as_deref())?;
+            let of = target::find_any(&adb.sdk, device)?;
             let session = of.session_of(adb.timeout.unwrap_or(SHOW));
             let details = device_details::read(&of.adb, &of.device, &of.host, session)?;
             let mut answer = json!(details);
@@ -42,7 +42,7 @@ pub fn run(command: &DeviceCommand) -> Result<Value> {
 }
 
 fn prepare(options: &ChangeOptions) -> Result<target::Prepared> {
-    let to = target::find(&options.sdk, options.device.as_deref(), DROIDSIM)?;
+    let to = target::find(&options.sdk, &options.device, DROIDSIM)?;
     to.allow_change(&options.lease)?;
     Ok(to)
 }

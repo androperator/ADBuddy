@@ -36,7 +36,11 @@ mod mac {
 
     pub fn run(command: &HeadUnit) -> Result<Value> {
         match command {
-            HeadUnit::Status { device, adb } => status(device.as_deref(), adb),
+            HeadUnit::Status {
+                device,
+                transport_id,
+                adb,
+            } => status(device.as_deref(), transport_id.as_deref(), adb),
             HeadUnit::Install {
                 accept_licenses,
                 tools,
@@ -68,12 +72,16 @@ mod mac {
 
     fn prepare(target: &ChangeOptions) -> Result<Prepared> {
         let droidsim = "DroidSim has no Android Auto.";
-        let prepared = target::prepare(&target.sdk, target.device.as_deref(), droidsim)?;
+        let prepared = target::prepare(&target.sdk, &target.device, droidsim)?;
         prepared.allow_change(&target.lease)?;
         Ok(prepared)
     }
 
-    fn status(serial: Option<&str>, options: &AdbOptions) -> Result<Value> {
+    fn status(
+        serial: Option<&str>,
+        transport_id: Option<&str>,
+        options: &AdbOptions,
+    ) -> Result<Value> {
         let host = Host::from_process();
         let choice = choice(&options.sdk);
         let program = match Program::locate(&choice, &host) {
@@ -90,7 +98,7 @@ mod mac {
                     deadline: Instant::now() + options.timeout.unwrap_or(STATUS_LIMIT),
                     cancel: cancel_on_signal()?,
                 };
-                let device = screenshot::find_device(&adb, Some(serial), session)?;
+                let device = screenshot::find_device(&adb, Some(serial), transport_id, session)?;
                 Some(head_unit::app(&adb, &device, session)?)
             }
         };

@@ -139,8 +139,8 @@ fn find(args: &ScreenshotArgs, adb: &Adb, host: &Host, session: Session) -> Resu
     let inherited = host
         .var("ANDROID_SERIAL")
         .map(|serial| serial.to_string_lossy().trim().to_owned());
-    let serial = args.device.as_deref().or(inherited.as_deref());
-    screenshot::find_device(adb, serial, session)
+    let serial = args.device.device.as_deref().or(inherited.as_deref());
+    screenshot::find_device(adb, serial, args.device.transport_id.as_deref(), session)
 }
 
 fn capture(

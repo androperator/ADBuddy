@@ -251,7 +251,11 @@ fn next_step(error: &Error) -> Option<String> {
              ANDROID_SERIAL."
         }
         Code::DeviceAmbiguous => {
-            "Name one with --device. If they share a serial, disconnect all but one."
+            "Name one with --device. If they share a serial, add --transport-id."
+        }
+        Code::DeviceReplaced => {
+            "Nothing was done. Run adbuddy devices, make sure that it is the device you want, and \
+             use its new transportId."
         }
         Code::DeviceNotReady => {
             "Run adbuddy devices to see its state. If it is unauthorized, accept the prompt on the \

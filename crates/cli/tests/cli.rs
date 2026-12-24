@@ -1267,6 +1267,76 @@ fn refuses_a_serial_that_two_devices_share() {
     assert_eq!(fixture.lines("calls"), ["devices -l"]);
 }
 
+/// Emulators use the same serials again, and a person can take long to answer.
+#[test]
+fn acts_only_on_the_connection_that_was_chosen() {
+    let fixture = app(
+        &["emulator-5554 device model:x device:emu64a transport_id:9"],
+        "echo $$ >\"$folder/window\"",
+    );
+    fixture.write("a.apk", "an app");
+    let program = "sdk/extras/google/auto/desktop-head-unit";
+    fixture.write(program, "#!/bin/sh\nexit 9");
+    fs::set_permissions(fixture.path(program), fs::Permissions::from_mode(0o755)).unwrap();
+    for command in [
+        "screenshot --output new.png",
+        "mirror",
+        "record --folder out",
+        "install a.apk",
+        "app current",
+        "app start com.a",
+        "app stop com.a",
+        "app restart com.a",
+        "app clear com.a",
+        "app uninstall com.a",
+        "open-link app:x",
+        "device show",
+        "device set dark-theme on",
+        "device set navigation buttons",
+        "device set layout-bounds on",
+        "device set gpu-bars on",
+        "device open-settings",
+        "head-unit status",
+        "head-unit open settings",
+        "head-unit start",
+    ] {
+        let _ = fs::remove_file(fixture.path("calls"));
+        let mut args: Vec<_> = command.split(' ').collect();
+        args.extend(["--device", "emulator-5554", "--transport-id", "4"]);
+        let mut run = fixture.in_app(&args);
+        run.env("ANDROID_HOME", fixture.path("sdk"));
+        let reply = Reply::from(run.output().unwrap());
+        let error = reply.error("DEVICE_REPLACED");
+        assert_eq!(error["details"]["serial"], "emulator-5554", "{command}");
+        assert_eq!(error["details"]["transportIds"], json!(["9"]), "{command}");
+        assert_eq!(fixture.lines("calls"), ["devices -l"], "{command}");
+    }
+}
+
+#[test]
+fn a_connection_tells_devices_apart_that_share_a_serial() {
+    let twins = [
+        "0123456789ABCDEF device model:A transport_id:1",
+        "0123456789ABCDEF device model:B transport_id:2",
+    ];
+    let fixture = Fixture::listing(&twins, SEND_IMAGE);
+    fixture.write("image.png", png());
+    let twin = ["--device", "0123456789ABCDEF", "--transport-id", "2"];
+    fixture.run(&[&SAVE[..], &twin].concat()).data();
+    assert!(
+        fixture
+            .lines("calls")
+            .iter()
+            .any(|it| it.starts_with("-t 2 "))
+    );
+    // A connection alone names no device.
+    let reply = fixture.run(&[&SAVE[..], &["--transport-id", "2"]].concat());
+    assert_eq!(reply.json["error"]["code"], "USAGE");
+    let gone = ["--device", "PHONE1", "--transport-id", "2", "--overwrite"];
+    let reply = fixture.run(&[&SAVE[..], &gone].concat());
+    reply.error("DEVICE_NOT_FOUND");
+}
+
 // Screenshots in a folder
 
 const PROPERTIES: &str = "case \"$*\" in
