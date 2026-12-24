@@ -1,5 +1,5 @@
-//! Runs `adbuddy lease` in the build that offers it, with its own folder and adb server.
-#![cfg(all(target_os = "macos", target_arch = "aarch64", feature = "test-leases"))]
+//! Runs `adbuddy lease` with its own folder and adb server.
+#![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -21,6 +21,8 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        // A released program could use the real leases.
+        const { assert!(cfg!(debug_assertions), "run these without --release") };
         let folder = tempfile::tempdir().unwrap();
         let avds = folder.path().join("avd");
         std::fs::create_dir_all(avds.join("Pixel.avd")).unwrap();

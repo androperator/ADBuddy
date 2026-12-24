@@ -30,8 +30,8 @@ pub enum Command {
     /// Start, stop, create and delete emulators
     #[command(subcommand)]
     Emulator(Emulator),
-    /// Reserve phones and emulators, so that nobody else uses them meanwhile
-    #[command(subcommand, hide = !cfg!(feature = "test-leases"))]
+    /// Reserve phones and emulators on a Mac with Apple silicon
+    #[command(subcommand)]
     Lease(Lease),
     /// Show which adbuddy this is
     Version,

@@ -10,12 +10,16 @@ fi
 program="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 home="$(mktemp -d)"
 trap 'rm -rf "$home"' EXIT
+# A released program uses this Mac's real leases and adb server unless it is told not to.
+mkdir "$home/leases"
+touch "$home/leases/made-for-tests"
 
 run() {
   if [[ "$(uname -s)" == Linux ]]; then
     docker run --rm --network none --volume "$program:/adbuddy:ro" debian:12-slim /adbuddy "$@"
   else
-    env -i HOME="$home" PATH=/usr/bin:/bin "$program" "$@"
+    env -i HOME="$home" PATH=/usr/bin:/bin ADBUDDY_TEST_LEASE_ROOT="$home/leases" \
+      ANDROID_AVD_HOME="$home/avd" ANDROID_ADB_SERVER_PORT=1 "$program" "$@"
   fi
 }
 
@@ -36,9 +40,9 @@ expect '"code":"ADB_NOT_FOUND"' devices
 expect '"code":"USAGE"' nope
 expect '"code":"ANDROID_SDK_TOOL_MISSING"' emulator profiles
 if [[ "$(uname -sm)" == "Darwin arm64" ]]; then
-  expect '"leases":{"available":false,"reason":"notBuilt"}' capabilities
-  expect '"code":"LEASES_NOT_READY"' lease status
-  expect '"code":"LEASES_NOT_READY"' emulator stop Pixel
+  expect '"leases":{"available":true,"reason":null}' capabilities
+  expect '"code":"ADB_NOT_FOUND"' lease status
+  expect '"code":"ADB_NOT_FOUND"' emulator stop Pixel
 else
   expect '"leases":{"available":false,"reason":"unsupportedPlatform"}' capabilities
   expect '"code":"LEASE_UNSUPPORTED_PLATFORM"' lease status

@@ -1,4 +1,4 @@
-//! Runs `adbuddy lease`, on the computers and in the builds that offer it.
+//! Runs `adbuddy lease`, on the computers that offer it.
 
 use adbuddy_core::Result;
 use serde_json::{Value, json};
@@ -7,13 +7,7 @@ use crate::args::Lease;
 
 /// What `capabilities` says about leases.
 pub fn capability() -> Value {
-    let reason = if !is_supported() {
-        Some("unsupportedPlatform")
-    } else if !cfg!(feature = "test-leases") {
-        Some("notBuilt")
-    } else {
-        None
-    };
+    let reason = (!is_supported()).then_some("unsupportedPlatform");
     json!({ "available": reason.is_none(), "reason": reason })
 }
 
@@ -45,6 +39,7 @@ pub fn is_supported() -> bool {
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use std::ffi::{OsStr, OsString};
     use std::path::PathBuf;
     use std::process::Command;
     use std::time::{Duration, Instant};
@@ -65,13 +60,16 @@ mod mac {
     use crate::args::{AcquireArgs, Form, Lease, SdkOptions, StartOptions, Switch};
     use crate::{cancel_on_signal, choice};
 
+    const TEST_ROOT: &str = "ADBUDDY_TEST_LEASE_ROOT";
+
     /// Runs `work` with everything that concerns this Mac's leases.
     pub fn with_engine<T>(
         options: &SdkOptions,
         work: impl FnOnce(&Engine) -> Result<T>,
     ) -> Result<T> {
         let host = Host::from_process();
-        let store = store(&host)?;
+        let named = host.vars.get(TEST_ROOT).map(OsString::as_os_str);
+        let store = Store::new(root(named, cfg!(debug_assertions))?);
         let choice = choice(options);
         // Not every command needs them, and one that does says what is missing.
         let adb = Adb::locate(&choice, &host);
@@ -164,23 +162,25 @@ mod mac {
         }
     }
 
-    /// Until this is proven to work beside the older tool, it never uses the real leases.
-    fn store(host: &Host) -> Result<Store> {
-        let not_ready = |message: &str| Error::new(Code::LeasesNotReady, message);
-        if !cfg!(feature = "test-leases") {
-            return Err(not_ready("This adbuddy does not offer leases yet."));
-        }
-        let root = host.var("ADBUDDY_TEST_LEASE_ROOT").map(PathBuf::from);
-        let root = root
-            .filter(|root| root.is_absolute())
-            .ok_or_else(|| not_ready("ADBUDDY_TEST_LEASE_ROOT does not name a folder."))?;
+    /// The folder with the leases. A development build never uses the real one, so that no
+    /// test can, whatever it forgets.
+    fn root(named: Option<&OsStr>, is_development: bool) -> Result<PathBuf> {
+        let not_ready = |message: String| Error::new(Code::LeasesNotReady, message);
+        let Some(named) = named.map(PathBuf::from) else {
+            if is_development {
+                let message = "A development build of adbuddy does not use this Mac's leases.";
+                return Err(not_ready(message.into()));
+            }
+            return Store::default_root().ok_or_else(|| {
+                Error::new(Code::LeaseStoreError, "This account has no home folder.")
+            });
+        };
         // Whatever names a path has, only a folder made for tests has this in it.
-        if !root.join("made-for-tests").is_file() {
-            return Err(not_ready(
-                "The folder in ADBUDDY_TEST_LEASE_ROOT has no file made-for-tests.",
-            ));
+        if named.is_absolute() && named.join("made-for-tests").is_file() {
+            return Ok(named);
         }
-        Ok(Store::new(root))
+        let message = format!("{TEST_ROOT} does not name a folder made for tests.");
+        Err(not_ready(message))
     }
 
     fn wanted(args: &AcquireArgs) -> Wanted {
@@ -259,5 +259,31 @@ mod mac {
         let folder = String::from_utf8(output.stdout.clone()).ok()?;
         let folder = PathBuf::from(folder.trim_end_matches('\n'));
         (output.succeeded() && folder.is_absolute()).then_some(folder)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn only_a_released_program_uses_the_real_leases() {
+            let folder = tempfile::tempdir().unwrap();
+            let real = Store::default_root().unwrap();
+            assert_eq!(root(None, false).unwrap(), real);
+            assert_eq!(root(None, true).unwrap_err().code, Code::LeasesNotReady);
+
+            for is_development in [true, false] {
+                let path = folder.path().join(is_development.to_string());
+                let refused = [OsStr::new(""), OsStr::new("leases"), path.as_os_str()];
+                for named in refused.into_iter().chain([real.as_os_str()]) {
+                    let error = root(Some(named), is_development).unwrap_err();
+                    assert_eq!(error.code, Code::LeasesNotReady, "{named:?}");
+                }
+                std::fs::create_dir(&path).unwrap();
+                std::fs::write(path.join("made-for-tests"), "").unwrap();
+                let named = root(Some(path.as_os_str()), is_development);
+                assert_eq!(named.unwrap(), path);
+            }
+        }
     }
 }

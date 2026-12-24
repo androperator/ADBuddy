@@ -20,6 +20,8 @@ struct Fixture {
 
 impl Fixture {
     fn new(scenario: &str) -> Self {
+        // A released program could use this Mac's real leases.
+        const { assert!(cfg!(debug_assertions), "run these without --release") };
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
             "{}-{}",
@@ -338,11 +340,13 @@ fn describes_itself() {
             "avds",
             "screenshot",
             "emulator",
+            "lease",
             "version",
             "capabilities"
         ])
     );
-    assert_eq!(capabilities.data()["leases"]["available"], false);
+    let is_supported = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    assert_eq!(capabilities.data()["leases"]["available"], is_supported);
     let help = fixture.command(&["--help"]).output().unwrap();
     assert!(help.status.success() && help.stdout.starts_with(b"Work with"));
 }
@@ -359,32 +363,23 @@ fn an_undelivered_answer_is_a_failure() {
 }
 
 #[test]
-#[cfg(not(feature = "test-leases"))]
-fn does_not_offer_leases_yet() {
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+fn offers_leases_only_on_apple_silicon() {
     let fixture = Fixture::new("");
-    let is_supported = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-    let (code, reason) = if is_supported {
-        ("LEASES_NOT_READY", "notBuilt")
-    } else {
-        ("LEASE_UNSUPPORTED_PLATFORM", "unsupportedPlatform")
-    };
     // Not even if someone knows how the tests get them.
     fixture.write("devices/made-for-tests", "");
     let mut command = fixture.command(&["lease", "status"]);
     command.env("ADBUDDY_TEST_LEASE_ROOT", fixture.path("devices"));
     let reply = Reply::from(command.output().unwrap());
-    assert!(reply.error(code)["hint"].is_string());
+    assert!(reply.error("LEASE_UNSUPPORTED_PLATFORM")["hint"].is_string());
     let left = std::fs::read_dir(fixture.path("devices")).unwrap();
     assert_eq!(left.count(), 1);
     let capabilities = fixture.run(&["capabilities"]);
-    let leases = json!({ "available": false, "reason": reason });
+    let leases = json!({ "available": false, "reason": "unsupportedPlatform" });
     assert_eq!(capabilities.data()["leases"], leases);
-    let help = fixture.command(&["--help"]).output().unwrap();
-    assert!(!String::from_utf8(help.stdout).unwrap().contains("lease"));
 }
 
 #[test]
-#[cfg(not(feature = "test-leases"))]
 fn starts_no_emulator_where_that_needs_leases() {
     let is_supported = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     let fixture = Fixture::listing(&[], "exit 1");
@@ -393,6 +388,7 @@ fn starts_no_emulator_where_that_needs_leases() {
         &["emulator", "stop", "None"],
     ] {
         let code = if is_supported {
+            // This is a development build, and no folder for tests is named.
             "LEASES_NOT_READY"
         } else {
             "EMULATOR_NOT_FOUND"

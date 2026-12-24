@@ -1,8 +1,7 @@
 # How leases work
 
 A lease reserves an Android emulator or phone for one person or agent. This page has the
-rules that `crates/lease` follows. [`adbuddy lease`](cli.md#lease) has the commands, which
-are not offered yet.
+rules that `crates/lease` follows. [`adbuddy lease`](cli.md#lease) has the commands.
 
 `@androperator/emulator` 0.4 follows the same rules on the same files. Where the two
 differ is [listed below](#differences-from-version-04).
