@@ -130,11 +130,18 @@ public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
         let reason: String? = switch code {
         case "LEASE_HELD": "Another task is using this emulator."
         case "LEASE_RESERVED": "Something is starting or changing this emulator."
-        case "LEASE_NOT_GONE": "ADBuddy could not confirm that this emulator has stopped. Close its window, then try again."
+        case "LEASE_NOT_GONE": "ADBuddy could not confirm that this emulator has stopped. If it has a window, close it. Then try again."
         case "LEASE_ENDPOINT_MISMATCH": "This emulator was started through another ADB server, so ADBuddy cannot check whether it is in use."
+        case "ADB_QUERY_FAILED": "ADBuddy could not find out whether this emulator still runs. Try again in a minute."
+        case "LEASE_CORRUPT_RECORD": "A lease record of this emulator is damaged, so ADBuddy cannot tell whether it is in use."
+        case "LEASE_CONFLICTING_RECORDS": "This emulator has several lease records, so ADBuddy cannot tell whether it is in use."
         default: nil
         }
-        return reason.map { .init(code: code, message: $0) } ?? self
+        guard let reason else { return self }
+        // What follows says which files they are, or what ADB said.
+        let keepsRest = ["ADB_QUERY_FAILED", "LEASE_CORRUPT_RECORD", "LEASE_CONFLICTING_RECORDS"].contains(code)
+        let rest = keepsRest ? message.components(separatedBy: "\n\n").dropFirst() : []
+        return .init(code: code, message: ([reason] + rest).joined(separator: "\n\n"))
     }
 
     static let missing = Self(message: "Part of ADBuddy is missing. Rebuild or reinstall ADBuddy.")
@@ -461,14 +468,14 @@ struct CommandLineReply: Sendable {
                 return .init(code: error.code, message: CommandLineToolError.missing.message)
             }
             let details = error.details
-            let output = details?.adbOutput ?? details?.recorderOutput ?? details?.emulatorOutput
+            let output = details?.adbOutput ?? details?.recorderOutput ?? details?.emulatorOutput ?? details?.adbServer
             // The person can only remove the file that is in the way.
             let file = ["LEASE_CORRUPT_RECORD", "LEASE_CONFLICTING_RECORDS"].contains(error.code)
                 ? details?.file ?? details?.files?.joined(separator: "\n") : nil
             let owner = error.details?.holder?.owner
             // An alert has no room for more.
             let more = output.map { String($0.suffix(4_000)) }
-                ?? (owner?.label ?? owner?.worktree).map { "In use by: \($0)" } ?? file ?? ""
+                ?? (owner?.label ?? owner?.worktree).flatMap(EmulatorLeaseHolder.singleLine).map { "In use by: \($0)" } ?? file ?? ""
             let parts = [Self.plain(error.message), error.details?.showTaps ?? "", more]
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             let earlyEnd = error.code == "EMULATOR_START_FAILED" && details?.exited == true
@@ -485,7 +492,7 @@ struct CommandLineReply: Sendable {
     private static func plain(_ message: String) -> String {
         let characters = message.unicodeScalars.map { scalar -> Character in
             switch scalar.properties.generalCategory {
-            case .control where scalar != "\n", .format: " "
+            case .control where scalar != "\n", .format, .lineSeparator, .paragraphSeparator: " "
             default: Character(scalar)
             }
         }
@@ -606,6 +613,8 @@ struct CommandLineReply: Sendable {
                 let emulatorOutput: String?
                 let file: String?
                 let files: [String]?
+                /// Why the ADB server did not start.
+                let adbServer: String?
                 let retryable: Bool?
                 let exited: Bool?
                 let recover: Bool?

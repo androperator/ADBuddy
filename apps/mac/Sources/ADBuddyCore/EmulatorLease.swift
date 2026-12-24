@@ -30,7 +30,7 @@ public struct EmulatorLeaseHolder: Decodable, Equatable, Sendable {
         )
     }
 
-    private static func singleLine(_ text: String) -> String? {
+    static func singleLine(_ text: String) -> String? {
         let cleaned = String(text.unicodeScalars.map { scalar -> Character in
             // Controls and formatting characters, such as text-direction overrides, become spaces.
             switch scalar.properties.generalCategory {

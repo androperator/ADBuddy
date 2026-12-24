@@ -472,7 +472,7 @@ final class CommandLineToolTests: XCTestCase {
         try await tool.clearLease(of: "A", sdk: sdk).get()
         try write(answer + #""ok":false,"error":{"code":"LEASE_CORRUPT_RECORD","message":"Damaged.","details":{"file":"/r.json"}}}'; exit 1"#)
         guard case .failure(let error) = await tool.clearLease(of: "A", sdk: sdk) else { return XCTFail("It was cleared") }
-        XCTAssertEqual(error.message, "Damaged.\n\n/r.json")
+        XCTAssertEqual(error.message, "A lease record of this emulator is damaged, so ADBuddy cannot tell whether it is in use.\n\n/r.json")
     }
 
     /// The command uses one message for all of them.
@@ -483,13 +483,30 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertEqual(error.code, "LEASE_ENDPOINT_MISMATCH")
         XCTAssertTrue(error.message.contains("another ADB server"), error.message)
         for (code, words) in [
-            ("LEASE_HELD", "is using"), ("LEASE_RESERVED", "starting or changing"), ("LEASE_NOT_GONE", "Close its window"),
-            ("LEASE_CORRUPT_RECORD", "Not all.\n\n/a.json\n/b.json"), ("LEASE_CONFLICTING_RECORDS", "Not all.\n\n/a.json\n/b.json"),
+            ("LEASE_HELD", "is using"), ("LEASE_RESERVED", "starting or changing"), ("LEASE_NOT_GONE", "close it"),
+            ("LEASE_CORRUPT_RECORD", "in use.\n\n/a.json\n/b.json"), ("LEASE_CONFLICTING_RECORDS", "in use.\n\n/a.json\n/b.json"),
         ] {
             try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"\#(code)","message":"Not all.","details":{"files":["/a.json","/b.json"]}}}'; exit 1"#)
             guard case .failure(let error) = await tool.clearLease(of: "Pixel", sdk: sdk) else { return XCTFail("It was cleared") }
             XCTAssertTrue(error.message.contains(words), error.message)
         }
+    }
+
+    func testAFailedClearSaysWhatIsWrongWithADB() async throws {
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
+        try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"ADB_QUERY_FAILED","message":"Not all.","details":{"files":["/a.json"],"adbServer":"Could not find adb."}}}'; exit 1"#)
+        guard case .failure(let error) = await tool.clearLease(of: "Pixel", sdk: sdk) else { return XCTFail("It was cleared") }
+        XCTAssertTrue(error.message.hasPrefix("ADBuddy could not find out"), error.message)
+        XCTAssertTrue(error.message.hasSuffix("\n\nCould not find adb."), error.message)
+    }
+
+    func testAHolderIsShownAsOneShortLine() async throws {
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
+        let long = String(repeating: "x", count: 5_000)
+        try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"LEASE_HELD","message":"Held\u2028now.","details":{"holder":{"owner":{"label":"a\u202e\u000ab\#(long)"}}}}}'; exit 1"#)
+        guard case .failure(let error) = await tool.stopEmulator(serial: "S", sdk: sdk) else { return XCTFail("It was stopped") }
+        XCTAssertTrue(error.message.hasPrefix("Held now.\n\nIn use by: a bxx"), error.message)
+        XCTAssertLessThan(error.message.count, 110)
     }
 
     func testARefusalIsShortPlainText() async throws {

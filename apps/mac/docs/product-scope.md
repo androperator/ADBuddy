@@ -152,8 +152,8 @@ current product contract; they are not an outstanding implementation plan.
 
 - Offer **Delete Emulator…** in stopped-AVD action and contextual menus. Confirm
   the named AVD's permanent data loss, retain shared system images, and refuse
-  deletion if its state changes before confirmation. Use the bundled helper's
-  live running-device checks; disable launch while deletion is in progress and
+  deletion if its state changes before confirmation. The command checks
+  that it is not running; disable launch while deletion is in progress and
   show deletion failures in a native alert.
 - Offer a prototype **Create Android Emulator** window from the main-window toolbar.
   Use the pinned bundled `@androperator/emulator` helper with catalog
@@ -205,17 +205,11 @@ current product contract; they are not an outstanding implementation plan.
   running AVD.
 - Require an explicit confirmation before **Wipe Data and Start**, because it
   removes the AVD's installed apps and settings.
-- Start each mode with the SDK's `emulator` executable and fixed arguments:
-  `-avd <name>` for Quick Boot, `-no-snapshot-load` for Cold Boot, and
-  `-wipe-data` for a confirmed reset. Do not use Android Studio
+- Start, stop, wipe and delete AVDs only through the bundled `adbuddy` command. Do not use Android Studio
   embedded-window flags, so the Android Emulator owns its normal standalone
   macOS window and Dock presence.
-- Stop a running AVD through `adb -s <serial> emu kill`.
-- On Apple silicon, once this Mac has shared emulator lease records
-  (`~/.androperator/devices/fleet.lock`), start, stop, wipe and delete AVDs only
-  through the bundled helper. It refuses an emulator that another task holds.
-  Never fall back to the SDK tools when the helper refuses, fails or is missing.
-  Without those records, and on Intel, use the SDK tools directly.
+- On Apple silicon the command refuses an emulator that another task holds. Never fall
+  back to the SDK tools when it refuses, fails or is missing.
 - Show who holds a leased emulator and until when, on its row and in its tooltip.
   Treat holder text as untrusted: show it as one short plain line.
 - Offer **Clear Leftover Lease…**, with confirmation, only for a lease that has
@@ -443,7 +437,7 @@ prebuilding abstractions for these possible extensions.
 
 ## Emulator helper distribution
 
-Emulator creation catalogs, confirmed deletion, and lease-checked starts and stops
+Emulator creation and Android Auto
 use ADBuddy's pinned bundled helper with external Node.js 24+. Settings supports explicit helper-package/compiled-CLI
 and Node executable overrides for local development, and displays the checked
 helper version and paths. Invalid or incompatible overrides report actionable
