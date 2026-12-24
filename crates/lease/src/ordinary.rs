@@ -320,7 +320,7 @@ impl Engine<'_> {
         let options = start.emulator_options()?;
         // One section decides and launches, so that no other start of this lease can come
         // in between.
-        let boot = {
+        let (boot, avd) = {
             let fleet = Fleet::open_unless_paused(self)?;
             let (held, terms) = fleet.lease(lease)?;
             if terms.expires_at <= fleet.now()
@@ -335,18 +335,24 @@ impl Engine<'_> {
             // Not the names on record: an AVD that is gone cannot start.
             let names = fleet.view.aliases(&held.path);
             if !names.contains(&name_key(&request.avd)) {
-                let refuse = |message: String| {
-                    Refusal::new(Code::LeaseWrongDevice, message).with("lease", lease)
-                };
-                let is_name = name_key(&held.avd) == name_key(&request.avd);
-                return Err(if is_name {
-                    refuse(format!("{} is gone, moved or renamed.", held.avd))
+                let is_gone = name_key(&held.avd) == name_key(&request.avd);
+                let message = if is_gone {
+                    format!("{} is gone, moved or renamed.", held.avd)
                 } else {
-                    refuse(format!("Lease {lease} is for {}.", held.avd))
-                        .with("avd", held.avd.clone())
+                    format!("Lease {lease} is for {}.", held.avd)
+                };
+                let mut refusal = Refusal::new(Code::LeaseWrongDevice, message)
+                    .with("lease", lease)
+                    .with("avd", held.avd.clone());
+                if is_gone {
+                    refusal = refusal.with("avdGone", true);
                 }
-                .into());
+                return Err(refusal.into());
             }
+            // The record may have the name that it had when it was leased.
+            let mut avds = fleet.view.avds().iter();
+            let avd = avds.find(|avd| avd.path == held.path);
+            let avd = avd.map_or_else(|| held.avd.clone(), |avd| avd.name.clone());
             let (held, state) = held.classify()?;
             let state = state.map_err(|cannot| cannot.refusal().with("lease", lease))?;
             let is_booting = matches!(
@@ -359,7 +365,7 @@ impl Engine<'_> {
             match state {
                 DeviceState::Ours(_) if is_ready(&held) => {
                     let running = Running {
-                        avd: held.avd.clone(),
+                        avd,
                         serial: held.place().map(|it| it.serial.clone()).unwrap_or_default(),
                         started: false,
                         log: None,
@@ -374,12 +380,12 @@ impl Engine<'_> {
                 }
                 DeviceState::OwnUnregistered | DeviceState::Foreign(_) | DeviceState::Absent => {}
             }
-            self.start_again(&fleet, lease, &options)?
+            (self.start_again(&fleet, lease, &options)?, avd)
         };
         let ready = self.finish_boot(&boot, request.boot_limit)?;
 
         let running = Running {
-            avd: ready.avd,
+            avd,
             serial: ready.serial,
             started: true,
             log: ready.launch.map(|launch| launch.log),
@@ -451,6 +457,8 @@ impl Engine<'_> {
             since: fleet.now(),
         };
         let record = reservation(&fleet, &avd, &path, place, &found, state)?;
+        // The last moment at which nothing has happened yet.
+        self.refuse_if_canceled()?;
         let stopping = fleet.file(record, found)?.mark_stopping()?;
         let (stopping, Some(gone)) = stopping.finish(GONE_WAIT)? else {
             return Err(Refusal::new(

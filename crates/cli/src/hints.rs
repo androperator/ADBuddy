@@ -277,7 +277,7 @@ fn next_step(error: &Error) -> Option<String> {
                 names.release()
             ));
         }
-        Code::LeaseWrongDevice if has("serial") || has("avd") => {
+        Code::LeaseWrongDevice if has("serial") || (has("avd") && !has("avdGone")) => {
             "Use only the device this lease holds, given in details."
         }
         Code::LeaseWrongDevice | Code::LeaseMarkerMismatch => {
@@ -786,6 +786,11 @@ mod tests {
                 json!({ "lease": "0123abcd", "serial": "emulator-5554" }),
             ),
             ("taken over", LeaseWrongDevice, lease.clone()),
+            (
+                "gone",
+                LeaseWrongDevice,
+                json!({ "lease": "0123abcd", "avd": "Pixel", "avdGone": true }),
+            ),
             ("", LeaseMarkerMismatch, lease.clone()),
             (
                 "",

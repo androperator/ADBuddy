@@ -195,7 +195,7 @@ fn starts_and_stops() -> Vec<Value> {
 
 #[test]
 fn starts_and_stops_as_the_published_versions_do() {
-    compare(&starts_and_stops(), [12, 9]);
+    compare(&starts_and_stops(), [13, 10]);
 }
 
 /// What may happen between asking for an emulator and having it.
@@ -885,6 +885,18 @@ fn explain_start_or_stop(
     };
     let only_code = changed("/result/code", new_code.clone()).as_ref() == Some(new);
     let codes = |was: &str, is: &str| old_code == was && new_code == is;
+    let mut recorded = scenario["records"].as_object()?.values();
+    if only_code
+        && new_code == "LEASE_NOT_FOUND"
+        && scenario["operation"]["lease"].is_string()
+        && recorded.any(|it| it["replaces"] == scenario["operation"]["lease"])
+        && !new["records"]
+            .as_object()?
+            .values()
+            .any(|it| it["id"] == scenario["operation"]["lease"])
+    {
+        return Some("a lease that another replaced is gone, whatever else cannot be told");
+    }
     if only_code && codes("EMULATOR_START_FAILED", "EMULATOR_BOOT_TIMEOUT") {
         return Some("a start that takes too long has timed out, whether adb lists it or not");
     }

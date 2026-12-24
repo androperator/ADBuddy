@@ -289,7 +289,12 @@ impl Engine<'_> {
         let launch = self.plan_launch(fleet, &held.avd, "lease", options)?;
         let (held, state) = held.classify()?;
         let (held, gone) = match end_emulator(held, state)? {
-            Ended::Stopped(held, gone) | Ended::WasGone(held, gone) => (held, gone),
+            Ended::Stopped(held, gone) => (held, gone),
+            Ended::WasGone(held, gone) => {
+                // To make sure of that took time, and nothing has happened yet.
+                self.refuse_if_canceled()?;
+                (held, gone)
+            }
             Ended::NotOurs(held, _) => {
                 return Err(Refusal::new(
                     Code::LeaseWrongDevice,

@@ -900,6 +900,17 @@ fn nothing_begins_after_a_cancel_at_any_point() {
         ("idle", "other emulator", acquire(json!({}))),
         (expired, "launched emulator", acquire(taking)),
         (expired, "nothing", acquire(json!({ "reclaim": true }))),
+        (
+            "idle",
+            "other emulator",
+            json!({ "name": "stop", "avd": "P" }),
+        ),
+        (
+            "idle",
+            "hung other emulator",
+            json!({ "name": "stop", "avd": "P" }),
+        ),
+        (ready, "nothing", start(json!({ "lease": LEASE }))),
     ]);
     std::thread::scope(|scope| {
         for (lease, device, operation) in cases {
@@ -908,6 +919,7 @@ fn nothing_begins_after_a_cancel_at_any_point() {
         }
         let new = || free(json!({}));
         scope.spawn(move || cancels_anywhere(new, "free", &acquire(json!({}))));
+        scope.spawn(move || cancels_anywhere(new, "free", &start(json!({}))));
         for (before, name) in [
             (None, "acquirePhone"),
             (None, "hold"),
