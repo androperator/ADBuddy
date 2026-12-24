@@ -3,11 +3,12 @@
 use adbuddy_core::Result;
 use adbuddy_core::host::Host;
 use adbuddy_core::media::Helper;
+use adbuddy_core::mirror::Scrcpy;
 use adbuddy_core::recording::{self, Clip, Framing, Options, Recording};
 use serde_json::{Value, json};
 
 use crate::args::RecordArgs;
-use crate::{cancel_on_signal, reply, scrcpy, screenshot};
+use crate::{cancel_on_signal, reply, screenshot, target};
 
 pub fn run(args: &RecordArgs) -> Result<Value> {
     let helper = args
@@ -15,7 +16,8 @@ pub fn run(args: &RecordArgs) -> Result<Value> {
         .then(|| Helper::locate(&Host::from_process()))
         .transpose()?;
     let droidsim = "DroidSim windows cannot be recorded.";
-    let prepared = scrcpy::prepare(&args.sdk, args.device.as_deref(), droidsim)?;
+    let scrcpy = Scrcpy::locate(&Host::from_process())?;
+    let prepared = target::prepare(&args.sdk, args.device.as_deref(), droidsim)?;
     let (adb, device) = (&prepared.adb, &prepared.device);
     let longest_side = match args.scale {
         100 => None,
@@ -55,7 +57,7 @@ pub fn run(args: &RecordArgs) -> Result<Value> {
         clips,
         mut warnings,
     } = recording::record(
-        (&prepared.scrcpy, adb, device),
+        (&scrcpy, adb, device),
         &options,
         &args.folder,
         prepared.session(),

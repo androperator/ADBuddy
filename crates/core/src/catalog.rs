@@ -43,6 +43,14 @@ impl Tools {
         self.command(&self.sdkmanager)
     }
 
+    /// The SDK that `sdkmanager` works on.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sdk(&self) -> Option<PathBuf> {
+        // SDK/cmdline-tools/VERSION/bin/sdkmanager, which may be linked to from elsewhere.
+        let program = self.sdkmanager.as_ref().ok()?.canonicalize().ok()?;
+        program.ancestors().nth(4).map(Path::to_owned)
+    }
+
     fn command(&self, program: &Result<PathBuf>) -> Result<Command> {
         let mut command = Command::new(program.clone()?);
         if let Some(java) = &self.java_home {
@@ -162,6 +170,21 @@ pub fn install(
         let message = "Installing a system image accepts the licenses of the Android SDK.";
         return Err(failed(message.into()));
     }
+    let output = fetch(tools, image, session, failed)?;
+    if !is_installed()? {
+        let message = format!("sdkmanager ended without installing {image}.");
+        return Err(failed(message).with("output", tail(&output)));
+    }
+    Ok(done(true))
+}
+
+/// Accepts the SDK's licenses and has `sdkmanager` install `package`. `failed` makes the error.
+pub(crate) fn fetch(
+    tools: &Tools,
+    package: &str,
+    session: Session,
+    failed: impl Fn(String) -> Error,
+) -> Result<Output> {
     let failed = |what: String, output: &Output| failed(what).with("output", tail(output));
     let mut command = tools.sdkmanager()?;
     // Far more than there are licenses.
@@ -175,16 +198,14 @@ pub fn install(
         let message = format!("Could not accept the SDK licenses: {complaint}");
         return Err(failed(message, &output));
     }
-    let output = run(tools.sdkmanager()?.arg(image), None, session)?;
-    if let Some(complaint) = complaint(&output) {
-        let message = format!("Could not install {image}: {complaint}");
-        return Err(failed(message, &output));
+    let output = run(tools.sdkmanager()?.arg(package), None, session)?;
+    match complaint(&output) {
+        None => Ok(output),
+        Some(complaint) => {
+            let message = format!("Could not install {package}: {complaint}");
+            Err(failed(message, &output))
+        }
     }
-    if !is_installed()? {
-        let message = format!("sdkmanager ended without installing {image}.");
-        return Err(failed(message, &output));
-    }
-    Ok(done(true))
 }
 
 fn list(command: &mut Command, session: Session) -> Result<String> {

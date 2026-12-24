@@ -370,6 +370,7 @@ fn describes_itself() {
             "mirror",
             "record",
             "emulator",
+            "head-unit",
             "lease",
             "guard",
             "settings",
@@ -1924,6 +1925,376 @@ fn a_mirror_matches_the_contract() {
     let answer = String::from_utf8(output.stdout).unwrap();
     let answer = answer.replace(&pid, "\"pid\":4711");
     matches_contract(&fixture, "mirror.jsonl", &answer);
+}
+
+// Android Auto's head unit
+
+/// Has the head unit in an SDK, and an adb that opens a tunnel on port 5999.
+#[cfg(target_os = "macos")]
+fn car(scenario: &str, tunnel: &str) -> Fixture {
+    let fixture = Fixture::listing(
+        &[PHONE],
+        &format!("case \"$*\" in\n{tunnel}\n*'forward tcp:0 tcp:5277') echo 5999;;\nesac"),
+    );
+    fixture.write("leases/made-for-tests", "");
+    fixture.add_head_unit(scenario);
+    fixture
+}
+
+#[cfg(target_os = "macos")]
+impl Fixture {
+    fn add_program(&self, name: &str, text: &str) {
+        let text = format!("#!/bin/sh\nfolder='{}'\n{text}\n", self.root.display());
+        self.write(name, text);
+        let program = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(self.path(name), program).unwrap();
+    }
+
+    fn add_head_unit(&self, scenario: &str) {
+        let record =
+            "printf '%s\\n' \"$@\" \"$PWD\" >\"$folder/started\"; echo $$ >\"$folder/window\"";
+        self.add_program(
+            "sdk/extras/google/auto/desktop-head-unit",
+            &format!("{record}\n{scenario}"),
+        );
+    }
+
+    fn head_unit(&self, args: &[&str]) -> Command {
+        let mut command = self.in_app(&[&["head-unit"], args].concat());
+        command.env("ANDROID_HOME", self.path("sdk"));
+        command
+    }
+
+    /// Whether the port was given back, and to which phone.
+    #[track_caller]
+    fn closed_its_tunnel(&self) {
+        let removed = "-t 7 forward --remove tcp:5999";
+        let calls = self.lines("calls");
+        let count = calls.iter().filter(|call| *call == removed).count();
+        assert_eq!(count, 1, "{calls:?}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_head_unit_runs_until_its_window_closes() {
+    let fixture = car("exit 0", "");
+    let output = fixture.head_unit(&["start"]).output().unwrap();
+    let pid = fixture.wait_for("window");
+    let answer = String::from_utf8(output.stdout).unwrap();
+    let answer = answer.replace(&format!("\"pid\":{pid}"), "\"pid\":4711");
+    matches_contract(&fixture, "head-unit.jsonl", &answer);
+    let folder = fixture.path("sdk/extras/google/auto");
+    assert_eq!(
+        fixture.lines("started"),
+        ["--adb=127.0.0.1:5999", folder.to_str().unwrap()]
+    );
+    fixture.closed_its_tunnel();
+}
+
+/// Asks macOS itself what the running program may do.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_head_unit_cannot_watch_the_keyboard() {
+    unsafe extern "C" {
+        fn sandbox_check(pid: i32, operation: *const i8, filter: i32, ...) -> i32;
+    }
+    const GLOBAL_NAME: i32 = 2;
+    let refuses = |pid: i32, service: &std::ffi::CStr| {
+        // SAFETY: both texts end with a zero, and the filter takes one text.
+        unsafe { sandbox_check(pid, c"mach-lookup".as_ptr(), GLOBAL_NAME, service.as_ptr()) != 0 }
+    };
+    let fixture = car("exec sleep 60", "");
+    let child = fixture
+        .head_unit(&["start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let window = fixture.wait_for("window").parse().unwrap();
+    assert!(refuses(window, c"com.apple.tccd"));
+    assert!(refuses(window, c"com.apple.tccd.system"));
+    assert!(!refuses(window, c"com.apple.windowserver.active"));
+    assert!(!refuses(child.id() as i32, c"com.apple.tccd"));
+    said(child_ended(child));
+}
+
+/// Closes its input and waits for it.
+#[cfg(target_os = "macos")]
+fn child_ended(mut child: Child) -> Output {
+    drop(child.stdin.take());
+    child.wait_with_output().unwrap()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_head_unit_ends_when_it_is_asked_to() {
+    // The second does not listen.
+    for scenario in ["exec sleep 60", "trap '' TERM; while :; do sleep 1; done"] {
+        for how in ["input", "SIGTERM"] {
+            let fixture = car(scenario, "");
+            let mut command = fixture.head_unit(&["start"]);
+            let child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let window = fixture.wait_for("window");
+            let asked = Instant::now();
+            let output = if how == "input" {
+                child_ended(child)
+            } else {
+                signal(&child, libc::SIGTERM);
+                child.wait_with_output().unwrap()
+            };
+            let (exit, lines) = said(output);
+            assert_eq!(exit, Some(0), "{how}");
+            let ended = json!({ "ended": "requested", "warning": null });
+            assert_eq!(lines[1]["data"], ended, "{how}");
+            assert!(asked.elapsed() < Duration::from_secs(8), "{how}");
+            assert!(is_gone(&window), "{how}");
+            fixture.closed_its_tunnel();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_head_unit_leaves_no_tunnel_when_it_is_canceled_early() {
+    let slow = "*'forward tcp:0 tcp:5277') echo 1 >\"$folder/opening\"; sleep 1; echo 5999;;";
+    let fixture = car("exit 0", slow);
+    let child = fixture
+        .head_unit(&["start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    fixture.wait_for("opening");
+    Reply::from(child_ended(child)).error("CANCELED");
+    assert!(!fixture.path("window").exists());
+    fixture.closed_its_tunnel();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_head_unit_that_nobody_listens_to_leaves_no_tunnel() {
+    let fixture = car("exec sleep 60", "");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = fixture
+        .head_unit(&["start"])
+        .stdout(writer)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    fixture.closed_its_tunnel();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_head_unit_says_why_it_ended() {
+    let fixture = car("echo Searching; echo 'No phone' >&2; exit 3", "");
+    let (exit, lines) = said(fixture.head_unit(&["start"]).output().unwrap());
+    assert_eq!((exit, lines.len()), (Some(1), 2));
+    assert_eq!(lines[1]["error"]["code"], "HEAD_UNIT_FAILED");
+    assert_eq!(
+        lines[1]["error"]["details"]["output"],
+        "Searching\n\nNo phone"
+    );
+    fixture.closed_its_tunnel();
+
+    // Before there is a tunnel.
+    for (answer, code) in [
+        ("echo 'adb: error' >&2; exit 1", "HEAD_UNIT_FAILED"),
+        ("echo 0", "HEAD_UNIT_FAILED"),
+        ("echo no port", "HEAD_UNIT_FAILED"),
+    ] {
+        let fixture = car("exit 0", &format!("*'forward tcp:0 tcp:5277') {answer};;"));
+        let reply = Reply::from(fixture.head_unit(&["start"]).output().unwrap());
+        assert_eq!(reply.error(code)["details"]["step"], "tunnel", "{answer}");
+        assert!(!fixture.path("window").exists());
+        let calls = fixture.lines("calls");
+        assert!(
+            !calls.iter().any(|call| call.contains("--remove")),
+            "{calls:?}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_head_unit_says_if_its_tunnel_stays() {
+    let warning = |list: &str, scenario: &str| {
+        let stays = "*--remove*) echo 'adb: error: no device' >&2; exit 1;;";
+        let fixture = car(scenario, &format!("{stays}\n*'forward --list') {list};;"));
+        let (_, lines) = said(fixture.head_unit(&["start"]).output().unwrap());
+        lines[1].clone()
+    };
+    let there = "echo 'PHONE1 tcp:5999 tcp:5277'";
+    let left = warning(there, "exit 0");
+    assert_eq!(left["data"]["ended"], "closed");
+    assert_eq!(left["data"]["warning"]["code"], "TUNNEL_LEFT");
+    assert!(warning("exit 1", "exit 0")["data"]["warning"].is_object());
+    assert!(warning(there, "exit 3")["error"]["details"]["warning"].is_string());
+    // It went with the phone. That of another port says nothing.
+    for list in ["true", "echo 'PHONE2 tcp:59990 tcp:5277'"] {
+        assert_eq!(
+            warning(list, "exit 0")["data"]["warning"],
+            Value::Null,
+            "{list}"
+        );
+    }
+}
+
+/// What `dumpsys` and the sockets say, as on Android 16.
+#[cfg(target_os = "macos")]
+const READY: &str = "*'dumpsys package com.google.android.projection.gearhead')
+printf 'Packages:\n    versionName=14.2-release\nHidden system packages:\n    versionName=1.2-stub\n';;
+*'cat /proc/net/tcp /proc/net/tcp6')
+printf '  sl  local_address\n   0: 00000000:149D 00000000:0000 0A 0\n';;";
+
+#[cfg(target_os = "macos")]
+#[test]
+fn says_whether_a_head_unit_can_be_used() {
+    let status = |fixture: &Fixture, args: &[&str]| {
+        let args = [&["status"], args].concat();
+        let output = fixture.head_unit(&args).output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let fixture = car("", READY);
+    let answer = status(&fixture, &["--device", "PHONE1"]);
+    let sdk = fixture.path("sdk");
+    let answer = answer.replace(sdk.to_str().unwrap(), "/sdk");
+    matches_contract(&fixture, "head-unit-status.json", &answer);
+
+    let app = |tunnel: &str| {
+        let answer = status(&car("", tunnel), &["--device", "PHONE1"]);
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        answer["data"]["androidAuto"].clone()
+    };
+    assert_eq!(
+        app("*dumpsys*) echo '  versionName=1.2.5-Stub';;"),
+        json!({ "version": "1.2.5-Stub", "isStub": true, "serverRunning": false })
+    );
+    assert_eq!(
+        app("*dumpsys*) echo 'Unable to find package';;"),
+        json!({ "version": null, "isStub": false, "serverRunning": false })
+    );
+    let hidden = app("*dumpsys*) echo '  versionName=14';;\n*/proc/*) echo denied >&2; exit 1;;");
+    assert_eq!(hidden["serverRunning"], Value::Null);
+
+    // Nobody needs a phone, or adb, to see whether it is installed.
+    fs::remove_dir_all(sdk).unwrap();
+    fs::remove_file(fixture.path("calls")).unwrap();
+    fs::remove_file(fixture.path("adb")).unwrap();
+    let answer: Value = serde_json::from_str(&status(&fixture, &[])).unwrap();
+    let nothing = json!({ "installed": false, "executable": null, "androidAuto": null });
+    assert_eq!(answer["data"], nothing);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn opens_what_gets_a_phone_ready() {
+    let fixture = car("", "");
+    for page in ["settings", "store"] {
+        let reply = Reply::from(fixture.head_unit(&["open", page]).output().unwrap());
+        assert_eq!(reply.data(), &json!({ "opened": page }));
+    }
+    let start = "-t 7 shell am start -a";
+    let app = "com.google.android.projection.gearhead";
+    let calls = fixture.lines("calls");
+    let opened: Vec<_> = calls.iter().filter(|call| call.contains(start)).collect();
+    assert_eq!(
+        opened,
+        [
+            &format!("{start} com.android.settings.action.SETTINGS -p {app}"),
+            &format!(
+                "{start} android.intent.action.VIEW -d market://details?id={app} -p com.android.vending"
+            ),
+        ]
+    );
+    // As older phones say it, with a status of 0.
+    let failing = car("", "*'am start'*) echo 'Error: Activity not started';;");
+    let reply = Reply::from(failing.head_unit(&["open", "store"]).output().unwrap());
+    let details = &reply.error("HEAD_UNIT_FAILED")["details"];
+    assert_eq!(details["output"], "Error: Activity not started");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn installs_a_head_unit_only_with_consent() {
+    let fixture = car("", "");
+    fs::remove_dir_all(fixture.path("sdk/extras")).unwrap();
+    let install = |args: &[&str]| {
+        let args = [&["install"], args].concat();
+        Reply::from(fixture.head_unit(&args).output().unwrap())
+    };
+    // The files come without the mark of a program.
+    fixture.add_program(
+        "sdk/cmdline-tools/latest/bin/sdkmanager",
+        "echo \"$*\" >>\"$folder/sdkmanager\"
+if [ \"$1\" = 'extras;google;auto' ] && [ -e \"$folder/online\" ]; then
+  mkdir -p \"$folder/sdk/extras/google/auto\"; echo >\"$folder/sdk/extras/google/auto/desktop-head-unit\"
+fi",
+    );
+    let details = install(&[]).error("HEAD_UNIT_NOT_INSTALLED")["details"].clone();
+    assert_eq!(details["license"], true);
+    assert!(
+        !fixture.path("sdkmanager").exists(),
+        "something was accepted"
+    );
+
+    let details =
+        install(&["--accept-licenses"]).error("HEAD_UNIT_NOT_INSTALLED")["details"].clone();
+    assert_eq!(details["license"], false);
+    fixture.write("online", "");
+    let program = fixture.path("sdk/extras/google/auto/desktop-head-unit");
+    let there = |installed: bool| json!({ "executable": program, "installed": installed });
+    assert_eq!(install(&["--accept-licenses"]).data(), &there(true));
+    let calls = fixture.lines("sdkmanager");
+    assert_eq!(calls, ["--licenses", "extras;google;auto"].repeat(2));
+    // Now that it is there, nothing more is asked or run.
+    assert_eq!(install(&[]).data(), &there(false));
+    assert_eq!(fixture.lines("sdkmanager"), calls);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_head_unit_refuses_before_it_shows_anything() {
+    let refused = |fixture: &Fixture, args: &[&str], code: &str| {
+        let args = [&["start"], args].concat();
+        Reply::from(fixture.head_unit(&args).output().unwrap()).error(code);
+        assert!(!fixture.path("window").exists());
+        let calls = fixture.lines("calls");
+        assert!(!calls.iter().any(|it| it.contains("forward")), "{calls:?}");
+    };
+    let fixture = Fixture::listing(&CONTRACT_DEVICES, CONTRACT_IDENTITIES);
+    fixture.write("leases/made-for-tests", "");
+    refused(&fixture, &[], "HEAD_UNIT_NOT_INSTALLED");
+    assert_eq!(fixture.lines("calls"), Vec::<String>::new());
+    fixture.add_head_unit("exit 0");
+    refused(&fixture, &["--device", "PHONE2"], "DEVICE_NOT_READY");
+    refused(
+        &fixture,
+        &["--device", "emulator-5560"],
+        "UNSUPPORTED_DEVICE",
+    );
+    refused(&fixture, &[], "DEVICE_AMBIGUOUS");
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_head_unit_needs_a_mac() {
+    let fixture = Fixture::new("");
+    for command in ["status", "install", "start"] {
+        let reply = fixture.run(&["head-unit", command]);
+        assert_eq!(reply.exit, Some(2));
+        reply.error("USAGE");
+    }
+    assert_eq!(fixture.lines("calls"), Vec::<String>::new());
 }
 
 // Recording

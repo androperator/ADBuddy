@@ -734,7 +734,7 @@ fn only_the_holder_may_change_a_leased_device() {
     };
     write(
         "adb",
-        "#!/bin/sh\ncase \"$*\" in *show_touches) echo 0; exit;; esac
+        "#!/bin/sh\ncase \"$*\" in *show_touches) echo 0; exit;; *'tcp:0 tcp:5277') echo 5999; exit;; esac
 printf 'List of devices attached\\nPHONE1 device model:M transport_id:1\\n\\n'\n",
     );
     write(
@@ -862,6 +862,27 @@ esac; done\n",
         let answer = ask(allowed);
         assert!(answer.contains("\"isError\":false"), "{answer}");
     }
+
+    // And for Android Auto. The head unit counts as shown if it runs.
+    write(
+        "sdk/extras/google/auto/desktop-head-unit",
+        &format!(
+            "#!/bin/sh\necho shown >>'{}/MacOS/scrcpy-arm64.log'\n",
+            folder.display()
+        ),
+    );
+    let sdk = folder.join("sdk");
+    let start = |args: &[&str]| {
+        let variables = [("ANDROID_HOME", sdk.to_str().unwrap())];
+        run(&[&["head-unit", "start"], args].concat(), &variables)
+    };
+    let refused = start(&[]);
+    assert_eq!(refused["code"], "LEASE_HELD");
+    assert_eq!(start(&["--lease", lease]), Value::Null);
+    assert_eq!(start(&["--ignore-lease"]), Value::Null);
+    let refused = command(&["head-unit", "open", "store"]).output().unwrap();
+    let refused = String::from_utf8(refused.stdout).unwrap();
+    assert!(refused.contains("\"LEASE_HELD\""), "{refused}");
     assert_eq!(records(), before);
 
     fixture.data("hold --phone PHONE1");

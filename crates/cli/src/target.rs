@@ -1,11 +1,10 @@
-//! What `mirror` and `record` do before they start scrcpy.
+//! What the commands that keep a device busy do before they start.
 
 use std::time::{Duration, Instant};
 
 use adbuddy_core::adb::{Adb, Session};
 use adbuddy_core::devices::{self, Device, Kind};
 use adbuddy_core::host::Host;
-use adbuddy_core::mirror::Scrcpy;
 use adbuddy_core::process::Cancel;
 use adbuddy_core::{Code, Error, Result, screenshot};
 use serde_json::{Value, json};
@@ -17,7 +16,6 @@ use crate::{cancel_on_signal, choice, input, lease};
 const PREPARING: Duration = Duration::from_secs(15);
 
 pub struct Prepared {
-    pub scrcpy: Scrcpy,
     pub adb: Adb,
     pub device: Device,
     /// Requested by a signal, or when a pipe that is the input closes.
@@ -25,10 +23,9 @@ pub struct Prepared {
     host: Host,
 }
 
-/// Finds the programs and the device. `droidsim` says why DroidSim is refused.
+/// Finds adb and the device. `droidsim` says why DroidSim is refused.
 pub fn prepare(sdk: &SdkOptions, serial: Option<&str>, droidsim: &str) -> Result<Prepared> {
     let host = Host::from_process();
-    let scrcpy = Scrcpy::locate(&host)?;
     let adb = Adb::locate(&choice(sdk), &host)?;
     let cancel = cancel_on_signal()?;
     if input::can_close() {
@@ -47,7 +44,6 @@ pub fn prepare(sdk: &SdkOptions, serial: Option<&str>, droidsim: &str) -> Result
     }
     devices::identify_one(&mut device, &adb, session)?;
     Ok(Prepared {
-        scrcpy,
         adb,
         device,
         cancel,

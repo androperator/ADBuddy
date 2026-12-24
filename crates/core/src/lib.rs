@@ -9,6 +9,8 @@ pub mod catalog;
 pub mod devices;
 pub mod emulator;
 pub mod error;
+#[cfg(target_os = "macos")]
+pub mod head_unit;
 pub mod host;
 pub mod media;
 pub mod mirror;

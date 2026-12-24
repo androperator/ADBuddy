@@ -215,6 +215,33 @@ fn next_step(error: &Error) -> Option<String> {
             "details.recorderOutput has the reason. If the device restarted or was busy, try once \
              more."
         }
+        Code::HeadUnitNotInstalled if on("license") => {
+            "Nothing was downloaded. Ask the user whether they accept the Android SDK licenses, \
+             and only if they do, add --accept-licenses."
+        }
+        Code::HeadUnitNotInstalled if has("license") => {
+            "Check the network connection and the free disk space, and retry once. If it fails \
+             again, report the message to the user."
+        }
+        Code::HeadUnitNotInstalled => {
+            "Install it with `adbuddy head-unit install`, or name the Android SDK that has it with \
+             --sdk."
+        }
+        Code::HeadUnitProtectionMissing => {
+            "Report the message to the user. Do not start the head unit any other way."
+        }
+        Code::HeadUnitFailed if is("step", "open") => {
+            "Make sure that the screen is unlocked. `adbuddy head-unit status --device SERIAL` \
+             shows whether Android Auto is installed."
+        }
+        Code::HeadUnitFailed if is("step", "tunnel") => {
+            "Run adbuddy devices to see whether the device still answers. If it does, try once \
+             more, and if that fails too, report the message to the user."
+        }
+        Code::HeadUnitFailed => {
+            "The phone must be unlocked, with the head unit server started in Android Auto's \
+             developer settings. `adbuddy head-unit status --device SERIAL` shows whether it runs."
+        }
         Code::CaptureFailed | Code::InvalidImage => {
             "Try again. If you used --display, check the ID. Do not use a partial file as a \
              screenshot."
@@ -978,6 +1005,13 @@ mod tests {
                 AndroidSystemImageInstallFailed,
                 json!({ "license": true }),
             ),
+            ("", HeadUnitNotInstalled, json!({})),
+            ("failed", HeadUnitNotInstalled, json!({ "license": false })),
+            ("license", HeadUnitNotInstalled, json!({ "license": true })),
+            ("", HeadUnitProtectionMissing, json!({})),
+            ("", HeadUnitFailed, json!({})),
+            ("tunnel", HeadUnitFailed, json!({ "step": "tunnel" })),
+            ("open", HeadUnitFailed, json!({ "step": "open" })),
             ("", AvdFolderShared, avd.clone()),
             ("", EmulatorDeleteFailed, avd.clone()),
             ("left", EmulatorDeleteFailed, json!({ "notPutBack": ["x"] })),

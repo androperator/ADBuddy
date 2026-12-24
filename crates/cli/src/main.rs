@@ -3,6 +3,7 @@ mod avds;
 mod emulator;
 #[cfg(target_os = "macos")]
 mod guard;
+mod head_unit;
 mod hints;
 mod input;
 mod lease;
@@ -10,10 +11,10 @@ mod mcp;
 mod mirror;
 mod record;
 mod reply;
-mod scrcpy;
 mod screenshot;
 mod settings;
 mod signals;
+mod target;
 mod watch;
 
 use std::process::ExitCode;
@@ -76,6 +77,7 @@ fn main() -> ExitCode {
         #[cfg(not(target_os = "macos"))]
         Command::Guard(Guard::Path | Guard::Status) => answer(Err(lease::unsupported())),
         Command::Emulator(command) => answer(emulator::run(&command)),
+        Command::HeadUnit(command) => answer(head_unit::run(&command)),
         Command::Settings { change } => answer(settings::run(change.as_ref())),
         Command::Mcp(sdk) => match mcp::run(&sdk) {
             Ok(()) => ExitCode::SUCCESS,
