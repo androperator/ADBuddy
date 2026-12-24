@@ -1344,6 +1344,8 @@ impl Watch {
                 break line;
             }
             assert_eq!(line["event"], "devices", "{line}");
+            // Nor is it an emulator that does not answer.
+            assert!(!line.to_string().contains("Canceled"), "{line}");
         };
         assert!(self.lines.recv_timeout(LONG).is_err(), "more followed");
         let exit = self.child.wait().unwrap().code();
