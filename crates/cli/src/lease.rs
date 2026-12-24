@@ -38,7 +38,8 @@ fn is_supported() -> bool {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::path::{Path, PathBuf};
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Component, Path, PathBuf};
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -157,27 +158,58 @@ mod mac {
             .ok_or_else(|| not_ready("ADBUDDY_TEST_LEASE_ROOT does not name a folder."))?;
         let real = Store::default_root()
             .ok_or_else(|| not_ready("This account has no home folder, so nothing is safe."))?;
-        let (test, real) = (resolved(&root), resolved(&real));
-        if test.starts_with(&real) || real.starts_with(&test) {
+        // `..` could lead out of a folder that is only made later.
+        let is_plain = !root.components().any(|it| it == Component::ParentDir);
+        if !is_plain || overlap(&Place::of(&root), &Place::of(&real)) {
             return Err(not_ready(
-                "ADBUDDY_TEST_LEASE_ROOT leads to the real leases.",
+                "ADBUDDY_TEST_LEASE_ROOT leads to the real leases, or has .. in it.",
             ));
         }
         Ok(Store::new(root))
     }
 
-    /// With symbolic links resolved as far as the path exists, and in small letters, because
-    /// the disk ignores case.
-    fn resolved(path: &Path) -> PathBuf {
-        let mut rest = Vec::new();
-        for folder in path.ancestors() {
-            if let Ok(mut found) = folder.canonicalize() {
-                found.extend(rest.iter().rev());
-                return found.to_string_lossy().to_lowercase().into();
+    /// Where a path leads, whatever names its folders have.
+    struct Place {
+        /// Device and inode of each folder that exists, the innermost first.
+        folders: Vec<(u64, u64)>,
+        /// The names below those, in small letters, because the disk ignores case.
+        rest: Vec<String>,
+    }
+
+    impl Place {
+        fn of(path: &Path) -> Self {
+            let mut rest = Vec::new();
+            for folder in path.ancestors() {
+                if let Ok(found) = folder.canonicalize() {
+                    let folders = found.ancestors().filter_map(|it| it.metadata().ok());
+                    rest.reverse();
+                    return Self {
+                        folders: folders.map(|it| (it.dev(), it.ino())).collect(),
+                        rest,
+                    };
+                }
+                let name = folder.file_name().unwrap_or_default();
+                rest.push(name.to_string_lossy().to_lowercase());
             }
-            rest.extend(folder.file_name());
+            Self {
+                folders: Vec::new(),
+                rest,
+            }
         }
-        path.into()
+
+        fn is_in(&self, other: &Self) -> bool {
+            let Some(folder) = other.folders.first() else {
+                return true;
+            };
+            if other.rest.is_empty() {
+                return self.folders.contains(folder);
+            }
+            self.folders.first() == Some(folder) && self.rest.starts_with(&other.rest)
+        }
+    }
+
+    fn overlap(one: &Place, other: &Place) -> bool {
+        one.is_in(other) || other.is_in(one)
     }
 
     fn wanted(args: &AcquireArgs) -> Wanted {

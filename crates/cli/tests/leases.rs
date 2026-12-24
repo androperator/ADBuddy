@@ -316,6 +316,9 @@ fn never_uses_the_real_leases() {
         &real.join("leases"),
         home,
         &link.join(".androperator/devices"),
+        // Another name for the same folder, and one that only leads there once made.
+        &Path::new("/System/Volumes/Data").join(real.strip_prefix("/").unwrap()),
+        &home.join("missing/../.androperator/devices"),
     ] {
         // It only reads, in case this ever fails.
         let mut command = fixture.command("check --lease 00000000");

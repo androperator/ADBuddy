@@ -256,7 +256,6 @@ impl Engine<'_> {
                     format!("Something else runs {} now.", held.avd),
                 )
                 .with("lease", lease)
-                .with("avd", held.avd.clone())
                 .into());
             }
         };

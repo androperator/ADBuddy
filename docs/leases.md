@@ -88,8 +88,8 @@ and the emulator goes on: `release` with stop, or `restart`, deals with it once 
 `recover` can do so at any time.
 
 If a lease may have been made, the error names it and its log, because the caller has no
-other way to learn the ID. An error never names anyone else's lease except in `holder`: the
-ID is all it takes to release a lease.
+other way to learn the ID. An error never names anyone else's lease except in `holder`,
+and in `records` when `recover` leaves one in place: the ID is all it takes to release a lease.
 
 Ports go from 5554 to 5584, because Android tools look for emulators only there. A port that
 is in any record is taken. Only a few emulator options are allowed, because others could
@@ -181,6 +181,8 @@ New details and other wording are fine.
   not name it in `replaces`. The result always names it.
 - A launch that was never seen as an emulator and has ended makes `restart` mark the lease
   `failed`, so that `recover` can clear it.
+- Once a hold has ended a phone's lease, every operation on that lease is `PHONE_ON_HOLD`,
+  also those that are only for emulators.
 - Naming an emulator where a phone is meant is `UNSUPPORTED_DEVICE`, not a usage error.
 - Without `--worktree`, an owner on another computer has none on record. 0.4 recorded the
   current folder on this Mac.

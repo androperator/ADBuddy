@@ -15,6 +15,7 @@ use serde_json::json;
 use crate::acquire::RETRY;
 use crate::engine::{Engine, Expiry, Holder, why_ended};
 use crate::error::Refusal;
+use crate::fleet::name_lease;
 use crate::records::{Owner, PhoneKind, PhoneRecord, is_phone_serial};
 use crate::status::{Hold, PhoneStatus, State};
 use crate::store::{LOCK_WAIT, Section, Stored};
@@ -398,7 +399,12 @@ impl Engine<'_> {
         Ok(phones.next().map(|record| record.phone))
     }
 
-    fn phone_lease(&self, _: &Section, lease: &str) -> Result<(Stored<PhoneRecord>, Time)> {
+    /// Refuses if a hold ended the lease.
+    pub(crate) fn phone_lease(
+        &self,
+        _: &Section,
+        lease: &str,
+    ) -> Result<(Stored<PhoneRecord>, Time)> {
         for stored in self.store.read_phones()?.valid {
             match &stored.record.kind {
                 PhoneKind::Lease { id, expires_at, .. } if id == lease => {
@@ -548,7 +554,7 @@ impl Engine<'_> {
         let mut owner = request.owner.clone();
         owner.host.get_or_insert_with(|| self.world.host_name());
         let expires_at = now.after(request.time);
-        lock.write_phone(&PhoneRecord {
+        let written = lock.write_phone(&PhoneRecord {
             phone: phone.into(),
             model: found.model.clone(),
             kind: PhoneKind::Lease {
@@ -558,6 +564,10 @@ impl Engine<'_> {
                 acquired_at: now,
                 expires_at,
             },
+        });
+        // It may be on record all the same.
+        written.map_err(|error| {
+            Error::from(Refusal::from(name_lease(error, &lease, None)).with("phone", phone))
         })?;
         Ok(Ok(Acquired {
             lease: Checked {

@@ -9,12 +9,14 @@ mod simulation;
 mod situations;
 
 use std::cell::Cell;
+use std::os::unix::fs::PermissionsExt;
 use std::rc::Rc;
 use std::time::Duration;
 
 use adbuddy_lease::engine::Engine;
 use adbuddy_lease::phones::Request;
 use adbuddy_lease::records::Owner;
+use adbuddy_lease::store::Store;
 use adbuddy_lease::world::World;
 use serde_json::{Value, json};
 use simulation::{Simulation, Situation};
@@ -195,5 +197,45 @@ fn a_check_does_not_outlive_its_lease() {
         let lease = lease(&it);
         after_reading(&it, 1, act.unwrap_or_else(|| release(&lease)));
         assert_eq!(it.run(&on("checkPhone", &lease))["code"], code);
+    }
+}
+
+#[test]
+fn a_lease_that_may_be_on_record_is_named() {
+    let mut it = situation();
+    let root = it.store.root().to_owned();
+    it.store = Store::new(&root);
+    let phones = root.join("phones");
+    let set_mode = move |mode| {
+        std::fs::set_permissions(&phones, PermissionsExt::from_mode(mode)).unwrap();
+    };
+    let block = set_mode.clone();
+    // A write can fail once the file is there, which nobody can tell from this.
+    it.world
+        .on_id
+        .replace(Some(Box::new(move |_| block(0o300))));
+    let failed = it.run(&acquire(0));
+    set_mode(0o700);
+    assert_eq!(failed["code"], "LEASE_STORE_ERROR", "{failed}");
+    assert_eq!(failed["details"]["lease"], "00000001");
+    assert_eq!(failed["details"]["phone"], PHONE);
+}
+
+#[test]
+fn whoever_lost_a_phone_to_a_hold_is_told_so_whatever_they_do() {
+    let it = situation();
+    let lease = lease(&it);
+    hold()(&it.engine());
+    for operation in [
+        on("checkPhone", &lease),
+        on("releasePhone", &lease),
+        on("renewPhone", &lease),
+        on("check", &lease),
+        on("release", &lease),
+        on("renew", &lease),
+        on("restart", &lease),
+    ] {
+        let refused = it.run(&operation);
+        assert_eq!(refused["code"], "PHONE_ON_HOLD", "{operation}: {refused}");
     }
 }

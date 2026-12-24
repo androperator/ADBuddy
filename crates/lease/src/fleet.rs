@@ -148,14 +148,12 @@ impl<'a> Fleet<'a> {
             let terms = terms.clone();
             return Ok((held, terms));
         }
-        Err(match self.engine.phone_of(id)? {
-            Some(phone) => Refusal::new(
-                Code::LeaseWrongDevice,
-                format!("Lease {id} is for a phone, which leases never start or stop."),
-            )
-            .with("phone", phone),
-            None => Refusal::new(Code::LeaseNotFound, format!("There is no lease {id}.")),
-        }
+        let (phone, _) = self.engine.phone_lease(&self.lock, id)?;
+        Err(Refusal::new(
+            Code::LeaseWrongDevice,
+            format!("Lease {id} is for a phone, which leases never start or stop."),
+        )
+        .with("phone", phone.record.phone)
         .with("lease", id)
         .into())
     }

@@ -86,6 +86,36 @@ fn text_of(value: Option<&Value>) -> Option<String> {
 
 pub fn for_error(error: &Error) -> Option<String> {
     let details = &error.details;
+    let hint = next_step(error);
+    // These say nothing about a lease, and may come after one was made.
+    let is_silent = matches!(
+        error.code,
+        Code::AdbQueryFailed
+            | Code::Canceled
+            | Code::EmulatorStartFailed
+            | Code::LeaseLockTimeout
+            | Code::LeaseStoreError
+    );
+    let is_told = details.contains_key("leaseKept") || details.contains_key("records");
+    if !is_silent || is_told || !details.contains_key("lease") {
+        return hint;
+    }
+    let names = Names::of(&|name| text_of(details.get(name)));
+    let end = if details.contains_key("phone") {
+        names.release()
+    } else {
+        names.stop()
+    };
+    let left = format!(
+        "You may still hold lease {}. If you do not go on with it, run {end} before you acquire \
+         another.",
+        names.lease
+    );
+    Some(hint.map_or(left.clone(), |hint| format!("{hint} {left}")))
+}
+
+fn next_step(error: &Error) -> Option<String> {
+    let details = &error.details;
     let is = |name: &str, wanted: &str| details.get(name).is_some_and(|value| value == wanted);
     let on = |name: &str| details.get(name) == Some(&Value::Bool(true));
     let has = |name: &str| details.get(name).is_some_and(|value| !value.is_null());
@@ -186,6 +216,10 @@ pub fn for_error(error: &Error) -> Option<String> {
         Code::LeaseNotReady if is("state", "stopping") => {
             return Some(format!("Run {} to finish stopping it.", names.stop()));
         }
+        Code::LeaseMarkerFailed if !has("lease") => {
+            "No lease was granted, because the emulator could not be marked as leased. Run the \
+             acquire again once. If it fails again, name another AVD with --avd."
+        }
         Code::LeaseNotReady | Code::LeaseMarkerFailed => {
             return Some(format!(
                 "You still hold this lease. Run {} to boot it again. If restart is refused, or \
@@ -242,7 +276,9 @@ pub fn for_error(error: &Error) -> Option<String> {
              once. If it fails again, name another AVD with --avd."
         }
 
-        Code::EmulatorBootTimeout | Code::EmulatorStartFailed if on("recover") => {
+        Code::EmulatorBootTimeout | Code::EmulatorStartFailed
+            if on("recover") && !on("leaseKept") =>
+        {
             return Some(format!(
                 "This start left a record. Read details.log, the emulator's output, for the cause. \
                  Run {}, then start it once more. If it fails again, report the cause to the user.",
@@ -502,6 +538,10 @@ pub fn for_lease(command: &Lease, data: &Value) -> Option<String> {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+#[path = "../tests/support/true_hints.rs"]
+mod true_hints;
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -627,6 +667,11 @@ mod tests {
             ("failed", LeaseNotReady, mine(json!({ "state": "failed" }))),
             ("", LeaseMarkerFailed, lease.clone()),
             (
+                "new",
+                LeaseMarkerFailed,
+                json!({ "serial": "emulator-5554" }),
+            ),
+            (
                 "phone",
                 LeaseWrongDevice,
                 json!({ "lease": "0123abcd", "phone": "R5" }),
@@ -663,7 +708,7 @@ mod tests {
             (
                 "record left",
                 EmulatorBootTimeout,
-                mine(json!({ "leaseKept": true, "recover": true })),
+                mine(json!({ "leaseKept": false, "recover": true })),
             ),
             (
                 "record left",
