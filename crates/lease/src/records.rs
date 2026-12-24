@@ -300,6 +300,17 @@ impl Record {
         }
     }
 
+    /// A lease whose emulator nobody has confirmed, given up or stopped yet.
+    pub(crate) fn is_booting(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Lease {
+                state: LeaseState::Booting { .. },
+                ..
+            }
+        )
+    }
+
     pub(crate) fn is_stopping(&self) -> bool {
         matches!(
             self.kind,

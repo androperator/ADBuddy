@@ -246,7 +246,6 @@ fn differs_from_the_older_tool_on_purpose() {
     assert_eq!(it.records(), json!({}));
 }
 
-/// Someone else may have changed anything while an operation waited for its turn.
 /// adb knows it only by the AVD's former name, which the older tool takes for nothing.
 #[test]
 fn an_emulator_whose_avd_was_renamed_is_not_forgotten() {
@@ -262,6 +261,7 @@ fn an_emulator_whose_avd_was_renamed_is_not_forgotten() {
     assert_eq!(it.world.events(), [""; 0]);
 }
 
+/// Someone else may have changed anything while an operation waited for its turn.
 #[test]
 fn reads_the_records_only_once_it_has_the_lock() {
     let it = situation("ready lease, adopted", "other emulator", json!({}));
@@ -501,10 +501,25 @@ fn whoever_takes_over_during_a_boot_is_left_alone() {
     assert_eq!(it.run(&acquire(json!({})))["code"], "LEASE_NOT_FOUND");
     assert_eq!(it.records()["P.json"]["state"], "ready");
 
-    // Marked by a tool that died: a failed lease is not brought back, and a stop goes on.
-    for (state, left) in [("failed", true), ("stopping", false)] {
-        let it = free(json!({}));
+    // Marked by a tool that died: a failed lease is not brought back, and a stop goes on,
+    // however this boot ends.
+    let ends = [
+        (json!({}), "LEASE_NOT_READY"),
+        (json!({ "bootedAfter": 900_000 }), "EMULATOR_BOOT_TIMEOUT"),
+        (
+            json!({ "bootedAfter": 900_000, "exitsAfter": 30_000 }),
+            "EMULATOR_START_FAILED",
+        ),
+        (json!({ "bootedAfter": 900_000 }), "CANCELED"),
+    ];
+    for ((plan, code), state) in ends
+        .iter()
+        .flat_map(|end| ["failed", "stopping"].map(|state| (end, state)))
+    {
+        let at = format!("{code}, {state}");
+        let it = free(plan.clone());
         let store = it.store.clone();
+        let cancel = (*code == "CANCELED").then(|| it.cancel.clone());
         during_the_wait(&it, 9, move |world| {
             let mut record = store.read().unwrap().valid[0].record.to_json();
             record["state"] = state.into();
@@ -517,12 +532,24 @@ fn whoever_takes_over_during_a_boot_is_left_alone() {
             let read = store.read().unwrap();
             assert!(read.corrupt.is_empty(), "{record} {:?}", read.corrupt);
             assert!(world.has_emulator());
+            if let Some(cancel) = &cancel {
+                cancel.request();
+            }
         });
         let result = it.run(&acquire(json!({})));
-        assert_eq!(result["code"], "LEASE_NOT_READY", "{result}");
-        assert_eq!(result["details"]["state"], state);
-        assert_eq!(it.world.has_emulator(), left);
-        assert_eq!(it.records().as_object().unwrap().is_empty(), !left);
+        assert_eq!(result["code"], *code, "{at}: {result}");
+        let is_canceled = *code == "CANCELED";
+        let is_left = state == "failed" || is_canceled;
+        let has_exited = !plan["exitsAfter"].is_null();
+        assert_eq!(it.world.has_emulator(), is_left && !has_exited, "{at}");
+        let records = it.records();
+        let expected = if is_left { json!(state) } else { Value::Null };
+        assert_eq!(records["P.json"]["state"], expected, "{at}");
+        if *code == "LEASE_NOT_READY" {
+            assert_eq!(result["details"]["state"], state);
+        }
+        let stops = it.world.events().len() - 1;
+        assert_eq!(stops > 0, !is_left && !has_exited, "{at}");
     }
 }
 
@@ -604,6 +631,71 @@ fn an_error_during_a_boot_names_the_lease() {
     std::fs::rename(&aside, &leases).unwrap();
     assert_eq!(result["code"], "LEASE_STORE_ERROR", "{result}");
     assert_eq!(result["details"]["lease"], it.records()["P.json"]["id"]);
+}
+
+/// As when the disk is full.
+#[test]
+fn a_launch_that_cannot_be_noted_names_its_lease() {
+    use std::os::unix::fs::PermissionsExt;
+    for (operation, refused) in [
+        (acquire(json!({})), false),
+        (acquire(json!({})), true),
+        (restart(), false),
+        (restart(), true),
+    ] {
+        let is_restart = operation["name"] == "restart";
+        let changes = json!({ "launchPlan": launch_plan(&json!({ "refused": refused })) });
+        let records = if is_restart {
+            json!({ "P": record("ready lease, adopted") })
+        } else {
+            json!({})
+        };
+        let world = world(&device("nothing"), changes);
+        let it = Situation::new(&json!({ "records": records, "world": world }));
+        let leases = it.store.root().join("leases");
+        let folder = leases.clone();
+        let allow = |folder: &std::path::Path, mode| {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        it.world
+            .on_launch
+            .replace(Some(Box::new(move |_| allow(&folder, 0o500))));
+        let result = it.run(&operation);
+        allow(&leases, 0o700);
+        let code = if refused {
+            "EMULATOR_START_FAILED"
+        } else {
+            "LEASE_STORE_ERROR"
+        };
+        assert_eq!(result["code"], code, "{result}");
+        let lease = it.records()["P.json"]["id"].clone();
+        assert!(lease.is_string());
+        assert_eq!(result["details"]["lease"], lease, "{result}");
+        assert!(result["details"]["log"].is_string());
+        // And that is enough to end it.
+        it.world.on_launch.replace(None);
+        it.world.sleep(std::time::Duration::from_secs(30));
+        let lease = lease.as_str().unwrap();
+        let released = someone_else(&it.world, &it.store, |engine| engine.release(lease, true));
+        assert!(released.is_ok(), "{operation} {refused}: {released:?}");
+        assert!(!it.world.has_emulator());
+        assert_eq!(it.records(), json!({}));
+    }
+}
+
+/// The marker may be on the device by then, but the lease that was there still is too.
+#[test]
+fn a_takeover_that_fails_keeps_the_stale_lease() {
+    let faults = json!({ "faults": ["writeMarker"] });
+    let it = situation("expired ready lease, adopted", "other emulator", faults);
+    let before = it.records();
+    let asked = acquire(json!({ "takeRunning": true, "reclaim": true }));
+    let result = it.run(&asked);
+    assert_eq!(result["code"], "LEASE_MARKER_FAILED", "{result}");
+    assert_eq!(it.records(), before);
+    it.world.replace("faults", json!([]));
+    let result = it.run(&asked);
+    assert_eq!(result["ok"]["reclaimed"], LEASE, "{result}");
 }
 
 #[test]

@@ -12,7 +12,7 @@ use crate::acquire::port_busy;
 use crate::engine::{Ended, Engine, Expiry, check_endpoint, end_emulator, expired, expiry};
 use crate::error::{Code, Refusal};
 use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Held, MARKER, Started, Waivers, not_found};
-use crate::records::{Binary, Kind, Launch, LeaseState, Phase, Place, Session};
+use crate::records::{Binary, Kind, Launch, Phase, Place, Session};
 use crate::view::{CannotTell, View};
 use crate::{Error, Result};
 
@@ -154,27 +154,36 @@ pub(crate) struct Boot {
 impl Boot {
     /// Starts the emulator of a record that plans a launch.
     pub(crate) fn begin(held: Held, is_restart: bool) -> Result<Self> {
-        match held.start()? {
+        let (Some(place), Some(launch)) = (held.place(), held.launch()) else {
+            return Err(not_found(&held.id).into());
+        };
+        let mut boot = Self {
+            lease: held.id.clone(),
+            path: held.path.clone(),
+            place: place.clone(),
+            launch: launch.clone(),
+            is_restart,
+        };
+        // Even if noting it on the record fails, the emulator may run.
+        match held.start().map_err(|error| boot.name_lease(error))? {
             Started::Launched(held) => {
-                let (Some(place), Some(launch)) = (held.place(), held.launch()) else {
-                    return Err(not_found(&held.id).into());
-                };
-                Ok(Self {
-                    lease: held.id.clone(),
-                    path: held.path.clone(),
-                    place: place.clone(),
-                    launch: launch.clone(),
-                    is_restart,
-                })
+                if let Some(launch) = held.launch() {
+                    boot.launch = launch.clone();
+                }
+                Ok(boot)
             }
             Started::Refused(held, gone, error) => {
-                // If this fails too, the record is there for `recover`.
-                let _ = if is_restart {
-                    held.mark_failed("its launch failed").map(drop)
+                let is_kept = if is_restart {
+                    let _ = held.mark_failed("its launch failed");
+                    true
                 } else {
-                    held.remove_gone(gone)
+                    held.remove_gone(gone).is_err()
                 };
-                Err(error)
+                Err(if is_kept {
+                    boot.name_lease(error)
+                } else {
+                    error
+                })
             }
         }
     }
@@ -199,7 +208,10 @@ impl Boot {
             .ok_or_else(|| {
                 Refusal::new(
                     Code::LeaseNotFound,
-                    format!("Someone else ended lease {} during its boot.", self.lease),
+                    format!(
+                        "Someone else ended or restarted lease {} during its boot.",
+                        self.lease
+                    ),
                 )
                 .with("lease", self.lease.clone())
                 .into()
@@ -361,13 +373,7 @@ impl Engine<'_> {
         // The lease has to be dealt with even if adb is broken by now.
         let fleet = Fleet::open_without_adb(self)?;
         let held = boot.hold(&fleet)?;
-        if !matches!(
-            held.kind,
-            Kind::Lease {
-                state: LeaseState::Booting { .. },
-                ..
-            }
-        ) {
+        if !held.is_booting() {
             // Someone took over, and what they began is not undone.
             let (_, state) = held.labels();
             if held.is_stopping()
@@ -434,13 +440,7 @@ impl Engine<'_> {
             }
             Ok(refusal.into())
         };
-        if !matches!(
-            held.kind,
-            Kind::Lease {
-                state: LeaseState::Booting { .. },
-                ..
-            }
-        ) {
+        if !held.is_booting() {
             // Someone took over. What they left may be a launch that only `recover` clears.
             let held = if held.is_stopping() {
                 let (stopping, gone) = held.mark_stopping()?.finish(GONE_WAIT)?;
@@ -517,13 +517,7 @@ impl Engine<'_> {
         };
         let noted = Fleet::open_within(LAST_LOCK_WAIT, &engine).and_then(|fleet| {
             let held = boot.hold(&fleet)?;
-            if matches!(
-                held.kind,
-                Kind::Lease {
-                    state: LeaseState::Booting { .. },
-                    ..
-                }
-            ) {
+            if held.is_booting() {
                 held.mark_failed("canceled during its boot")?;
             }
             Ok(())
@@ -536,8 +530,7 @@ impl Engine<'_> {
         Refusal::new(
             Code::Canceled,
             format!(
-                "Canceled, but the emulator is still starting. Lease {} {state}. Release it \
-                 with a stop.",
+                "Canceled, but the emulator may go on. Lease {} {state}. Release it with a stop.",
                 boot.lease
             ),
         )

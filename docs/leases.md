@@ -107,8 +107,8 @@ ask `acquire` for that AVD by name, and to reclaim it. An emulator that runs wit
 also has to be asked for: by name, and to take it over.
 
 `recover` is the only operation that uses signals. It first asks the emulator to stop,
-unless its AVD was deleted. If that does not help and the launch still runs, it sends SIGTERM to the process group, then
-SIGKILL. Each goes only to a process that still has the recorded ID, start time and group.
+unless its AVD was deleted. If that does not help and the launch still runs, it sends SIGTERM
+to the process group, then SIGKILL. Each goes only to a process that still has the recorded ID, start time and group.
 
 Canceling ends a wait as if its time had run out, and `recover` then sends no more signals.
 The record stays, and says what was going on.
@@ -130,13 +130,17 @@ New details and other wording are fine.
 - The record of a deleted AVD also stays while adb still lists an emulator with its name.
   If the AVD was renamed instead, an emulator listed by its former name still
   runs it, unless another AVD has that name now.
+  0.4 would start a second one.
 - `recover` does not use signals after it is canceled, and signals a process group only if
   the launch leads it.
 - A worktree counts as deleted only if its folder is not there, not if it cannot be read.
 - An emulator is confirmed before a lease takes it over. If that fails, no lease is filed,
-  and an idle emulator stays idle.
-- `acquire` fails if nothing can be known about any emulator. An AVD that runs but does not
-  answer is reported as such, not as leased.
+  and an idle emulator stays idle. The error says why, where 0.4 has `LEASE_HANDOFF_FAILED`
+  for an idle one.
+- `acquire` fails if nothing can be known about any emulator. For an AVD that runs but does
+  not answer, 0.4 has `ADB_QUERY_FAILED`. Here it is `LEASE_BOOT_UNCONFIRMED` if a lease that
+  is no longer in force has it, and `LEASE_RESERVED` if someone is starting or stopping it.
+- If the emulator cannot be run, the reason is in the message, not in `errno`.
 - A lease that `acquire` clears is removed before the new one is filed, so the new one does
   not name it in `replaces`. The result always names it.
 - A launch that was never seen as an emulator and has ended makes `restart` mark the lease

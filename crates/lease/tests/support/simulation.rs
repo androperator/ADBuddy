@@ -40,6 +40,8 @@ pub struct Simulation {
     /// How far the clock on the wall was moved.
     pub wall: Cell<i64>,
     pub on_sleep: RefCell<Option<OnSleep>>,
+    /// What happens once a launch has run, or was refused, before that is on record.
+    pub on_launch: RefCell<Option<OnSleep>>,
     /// Called once, when the next ID is made up.
     pub on_id: RefCell<Option<OnSleep>>,
     /// The scenario's `world`, changed as things happen.
@@ -69,6 +71,7 @@ impl Simulation {
             dies_after: Cell::new(None),
             wall: Cell::new(0),
             on_sleep: RefCell::default(),
+            on_launch: RefCell::default(),
             on_id: RefCell::default(),
             world: RefCell::new(world.clone()),
             start: clock,
@@ -381,7 +384,13 @@ impl World for Simulation {
     ) -> Result<Outcome> {
         self.step();
         let plan = self.world.borrow()["launchPlan"].clone();
+        let launched = || {
+            if let Some(on_launch) = &*self.on_launch.borrow() {
+                on_launch(self);
+            }
+        };
         if is(&plan["refused"]) {
+            launched();
             return Err(Error::LaunchFailed("refused".into()));
         }
         let pid = 5000 + 10 * self.launches.get();
@@ -400,6 +409,7 @@ impl World for Simulation {
         self.step();
         let args = format!("-avd {avd} -port {port} {}", launch.options.join(" "));
         self.events.borrow_mut().push(format!("launch {args}"));
+        launched();
         if is(&plan["execFails"]) {
             return Ok(Outcome::ExecFailed(std::io::Error::from_raw_os_error(2)));
         }

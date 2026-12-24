@@ -446,6 +446,10 @@ fn lost_details(scenario: &Value, old: &Value, new: &Value) -> Vec<String> {
     if scenario["operation"]["name"] == "acquire" && files_nothing {
         lost.retain(|(name, _)| name != "lease");
     }
+    // It names what is in the way instead of asking to wait.
+    if is_renamed(scenario) && new.get("excluded").is_some_and(|it| *it != json!([])) {
+        lost.retain(|(name, _)| name != "retryable");
+    }
     lost.into_iter().map(|(name, _)| name).collect()
 }
 
@@ -576,15 +580,16 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
     if named(UNNAMED)
         && scenario["world"]["avdList"] == json!([])
         && if restarts {
-            new["events"] == json!([]) && new["result"]["code"] == "LEASE_WRONG_DEVICE"
+            refuses_what_runs(scenario, new)
         } else {
             !old["result"]["ok"].is_null() && new["events"] == old["events"] && is_kept
         }
     {
         return Some("an emulator that adb still lists keeps a deleted AVD's record");
     }
-    if named(UNNAMED)
-        && scenario["world"]["avdList"][0]["name"] == "Q"
+    if is_renamed(scenario)
+        && scenario["operation"]["name"] != "acquire"
+        && !restarts
         && sees_renamed_emulator(scenario, old, new)
     {
         return Some("an emulator that adb lists by an AVD's former name runs that AVD");
@@ -631,6 +636,12 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
     {
         return Some("a lease that cannot start again has failed");
     }
+    if (restarts || operation["name"] == "acquire")
+        && is_renamed(scenario)
+        && refuses_what_runs(scenario, new)
+    {
+        return Some("no second emulator starts for an AVD that runs under its former name");
+    }
     if operation["name"] == "acquire"
         && let Some(reason) = explain_beginning(scenario, old, new)
     {
@@ -644,6 +655,36 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
         return (stops_less && keeps_record).then_some("0.4.0 trusts a reused process ID");
     }
     None
+}
+
+/// Adb lists the emulator only by a name that its AVD no longer has.
+fn is_renamed(scenario: &Value) -> bool {
+    scenario["name"].as_str().unwrap().contains(UNNAMED)
+        && scenario["world"]["avdList"][0]["name"] == "Q"
+}
+
+/// Nothing is started, and nothing that was on record is given to someone else.
+fn refuses_what_runs(scenario: &Value, new: &Value) -> bool {
+    let codes = [
+        "LEASE_NONE_AVAILABLE",
+        "LEASE_WRONG_DEVICE",
+        "LEASE_NOT_GONE",
+    ];
+    let recorded = normalize(&scenario["records"]);
+    let before: Vec<_> = recorded.as_object().unwrap().values().collect();
+    let mut left = new["records"].as_object().unwrap().values();
+    new["events"] == json!([])
+        && codes.iter().any(|code| new["result"]["code"] == *code)
+        && left.all(|it| before.iter().any(|was| was["id"] == it["id"]))
+        && keeps_leases(scenario, new)
+}
+
+/// Records of other kinds go when nothing of what they were for is left.
+fn keeps_leases(scenario: &Value, new: &Value) -> bool {
+    let left = new["records"].as_object().unwrap();
+    let recorded = normalize(&scenario["records"]);
+    let mut leases = recorded.as_object().unwrap().values();
+    leases.all(|was| was["kind"] != "lease" || left.values().any(|it| it["id"] == was["id"]))
 }
 
 /// The old version takes the AVD for one that nothing runs, and removes its records. So the
@@ -664,10 +705,11 @@ fn sees_renamed_emulator(scenario: &Value, old: &Value, new: &Value) -> bool {
             "LEASE_CONFLICTING_RECORDS",
             "LEASE_RESERVED",
         ];
+        let recorded = normalize(&scenario["records"]);
         // A stop is under way, or it is as it was.
         let is_fine = |(file, it): (&String, &Value)| {
             let name = file.strip_suffix(".json").unwrap();
-            it["state"] == "stopping" || *it == scenario["records"][name]
+            it["state"] == "stopping" || *it == recorded[name]
         };
         return only_keeps_more
             && after.iter().all(is_fine)
@@ -747,9 +789,10 @@ fn explain_beginning(scenario: &Value, old: &Value, new: &Value) -> Option<&'sta
     };
     let records = |outcome: &Value| outcome["records"].as_object().unwrap().clone();
     let is_new = |record: &Value| record["state"] == "failed" && record["launch"].is_null();
-    let unchanged = records(new).iter().all(|(file, record)| {
-        noted(record) == noted(&scenario["records"][file.strip_suffix(".json").unwrap()])
-    });
+    let unchanged = keeps_leases(scenario, new)
+        && records(new).iter().all(|(file, record)| {
+            noted(record) == noted(&scenario["records"][file.strip_suffix(".json").unwrap()])
+        });
     if old["events"] == new["events"]
         && unchanged
         && (old_code == new_code || old_code == "LEASE_HANDOFF_FAILED")
