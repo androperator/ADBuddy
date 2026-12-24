@@ -13,6 +13,8 @@ pub mod host;
 pub mod media;
 pub mod mirror;
 pub mod process;
+pub mod recording;
+mod recording_files;
 pub mod screenshot;
 pub mod screenshot_files;
 pub mod sdk;

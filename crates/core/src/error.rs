@@ -34,6 +34,7 @@ pub enum Code {
     /// The program that shows and records screens is not a part of this app.
     RecorderMissing,
     MirrorFailed,
+    RecordingFailed,
 
     // Emulators and leases. Older tools use the same names.
     /// This Mac could not answer a question that a decision depends on.

@@ -32,6 +32,8 @@ pub enum Command {
     Screenshot(ScreenshotArgs),
     /// Show a device in a window, and control it from there
     Mirror(MirrorArgs),
+    /// Record the screen as video, for up to three minutes
+    Record(RecordArgs),
     /// Start, stop, create and delete emulators
     #[command(subcommand)]
     Emulator(Emulator),
@@ -111,6 +113,33 @@ pub struct MirrorArgs {
     /// Only show it. This needs no lease
     #[arg(long, conflicts_with_all = ["lease", "ignore_lease"])]
     pub view_only: bool,
+    #[command(flatten)]
+    pub lease: LeaseUse,
+    #[command(flatten)]
+    pub sdk: SdkOptions,
+}
+
+#[derive(Args)]
+pub struct RecordArgs {
+    /// The device's serial. Default: ANDROID_SERIAL, or the only device that is ready
+    #[arg(long, value_name = "SERIAL")]
+    pub device: Option<String>,
+    /// Save the recording in this folder, under a name made of the device and the time
+    #[arg(long, value_name = "FOLDER")]
+    pub folder: PathBuf,
+    /// Megabits per second, from 1 to 200
+    #[arg(long, value_name = "MBPS", default_value_t = 8,
+        value_parser = clap::value_parser!(u32).range(1..=200))]
+    pub bit_rate: u32,
+    /// Percent of the screen's own size: 100, 75, 50 or 25
+    #[arg(long, value_name = "PERCENT", default_value_t = 100, value_parser = parse_scale)]
+    pub scale: u32,
+    /// End by itself after this long, such as 10s. At most 3m
+    #[arg(long, value_name = "TIME", default_value = "3m", value_parser = parse_recording_time)]
+    pub time_limit: Duration,
+    /// Show a dot where the screen is touched. If the device is leased, this needs the lease
+    #[arg(long)]
+    pub show_taps: bool,
     #[command(flatten)]
     pub lease: LeaseUse,
     #[command(flatten)]
@@ -502,6 +531,21 @@ fn parse_time_up_to(text: &str, hours: u64) -> Result<Duration, String> {
         }
         Ok(1..) => Err(format!("the longest time is {hours}h")),
         _ => Err(expected.into()),
+    }
+}
+
+fn parse_recording_time(text: &str) -> Result<Duration, String> {
+    let time = parse_time(text)?;
+    if time > adbuddy_core::recording::LONGEST {
+        return Err("the longest recording is 3m".into());
+    }
+    Ok(time)
+}
+
+fn parse_scale(text: &str) -> Result<u32, String> {
+    match text.parse() {
+        Ok(percent @ (100 | 75 | 50 | 25)) => Ok(percent),
+        _ => Err("expected 100, 75, 50 or 25".into()),
     }
 }
 

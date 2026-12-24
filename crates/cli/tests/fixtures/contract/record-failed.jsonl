@@ -1,0 +1,2 @@
+{"protocolVersion":1,"event":"ready","data":{"device":{"kind":"physical","serial":"PHONE1"},"timeLimitSeconds":180}}
+{"protocolVersion":1,"ok":false,"error":{"code":"RECORDING_FAILED","message":"Nothing could be recorded.","hint":"details.recorderOutput has the reason. If the device restarted or was busy, try once more."}}
