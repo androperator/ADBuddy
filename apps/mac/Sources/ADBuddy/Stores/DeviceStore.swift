@@ -4,7 +4,8 @@ import Observation
 @MainActor
 @Observable
 final class DeviceStore {
-    static let automaticRefreshInterval: Duration = .seconds(1)
+    /// How often to look whether the Android SDK is still where it was. This starts no program.
+    private static let sdkCheckInterval: Duration = .seconds(1)
 
     let mirrors = DeviceMirrorStore()
 
@@ -15,14 +16,18 @@ final class DeviceStore {
     private let preferences: AppPreferences
     private let sdkLocator: AndroidSDKLocator
     private let processRunner: any ProcessRunning
+    private let deviceList: any DeviceListing
+    private let deviceListRetryDelay: Duration
     private let recordingCapture: (any ScreenRecordingCapturing)?
     private let droidSimLocator: DroidSimLocator
     private let mediaClipboard: any MediaClipboardCopying
     private let mediaFinderRevealer: any MediaFinderRevealing
     private let mediaNotifier: any SavedMediaNotifying
-    private var pollingTask: Task<Void, Never>?
+    private var sdkCheckTask: Task<Void, Never>?
     @ObservationIgnored
-    private var isLoadingDevices = false
+    private var deviceUpdatesTask: Task<Void, Never>?
+    @ObservationIgnored
+    private var sdkResolution: AndroidSDKResolution?
     private var capturingDeviceSerials = Set<String>()
     private var activeScreenRecording: ScreenRecordingSession?
     private var appActionDeviceSerials = Set<String>()
@@ -49,6 +54,8 @@ final class DeviceStore {
         preferences: AppPreferences = AppPreferences(),
         sdkLocator: AndroidSDKLocator = AndroidSDKLocator(),
         processRunner: any ProcessRunning = ProcessRunner(),
+        deviceList: any DeviceListing = CommandLineTool(),
+        deviceListRetryDelay: Duration = .seconds(5),
         mediaClipboard: any MediaClipboardCopying = MediaClipboardService(),
         mediaFinderRevealer: any MediaFinderRevealing = MediaFinderRevealService(),
         mediaNotifier: any SavedMediaNotifying = MediaNotificationService(),
@@ -58,6 +65,8 @@ final class DeviceStore {
         self.preferences = preferences
         self.sdkLocator = sdkLocator
         self.processRunner = processRunner
+        self.deviceList = deviceList
+        self.deviceListRetryDelay = deviceListRetryDelay
         self.mediaClipboard = mediaClipboard
         self.mediaFinderRevealer = mediaFinderRevealer
         self.mediaNotifier = mediaNotifier
@@ -66,54 +75,57 @@ final class DeviceStore {
     }
 
     func start() {
-        guard pollingTask == nil else {
+        guard sdkCheckTask == nil else {
             return
         }
 
-        AppLogger.devices.info("Starting device refresh polling")
-        refreshFromPolling()
+        AppLogger.devices.info("Starting to follow connected devices")
+        followDevicesOfCurrentSDK()
 
-        pollingTask = Task { [weak self] in
+        sdkCheckTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: Self.automaticRefreshInterval)
-                guard !Task.isCancelled else {
+                try? await Task.sleep(for: Self.sdkCheckInterval)
+                guard let self, !Task.isCancelled else {
                     return
                 }
-                self?.refreshFromPolling()
+                self.followDevicesOfCurrentSDK()
             }
         }
     }
 
     func stop() {
-        pollingTask?.cancel()
-        pollingTask = nil
+        sdkCheckTask?.cancel()
+        sdkCheckTask = nil
+        deviceUpdatesTask?.cancel()
+        deviceUpdatesTask = nil
+        sdkResolution = nil
     }
 
-    func refreshFromPolling() {
-        refreshDevices()
-    }
-
-    private func refreshDevices() {
-        guard !isLoadingDevices else {
+    /// Does nothing while the SDK stays the same.
+    func followDevicesOfCurrentSDK() {
+        let resolution = sdkLocator.resolve()
+        guard resolution != sdkResolution else {
             return
         }
 
-        isLoadingDevices = true
-        AppLogger.devices.debug("Refreshing Android devices")
-
-        Task { [weak self] in
-            guard let self else {
-                return
+        sdkResolution = resolution
+        deviceUpdatesTask?.cancel()
+        deviceUpdatesTask = nil
+        switch resolution {
+        case .unavailable(let failure):
+            applyDeviceState(sdk: nil, devices: [], status: .sdkUnavailable(failure))
+        case .found(let sdk):
+            deviceUpdatesTask = Task { [weak self, deviceList, deviceListRetryDelay] in
+                while !Task.isCancelled {
+                    for await update in deviceList.deviceUpdates(sdk: sdk) {
+                        guard let self, !Task.isCancelled else {
+                            return
+                        }
+                        self.apply(update, sdk: sdk)
+                    }
+                    try? await Task.sleep(for: deviceListRetryDelay)
+                }
             }
-
-            let outcome = await loadDevices()
-            guard !Task.isCancelled else {
-                return
-            }
-
-            apply(outcome)
-            isLoadingDevices = false
-
         }
     }
 
@@ -185,10 +197,6 @@ final class DeviceStore {
             processRunner: processRunner,
             droidSim: droidSimService(for: device)
         )
-        let emulatorService = AndroidEmulatorService(
-            sdk: resolvedSDK,
-            processRunner: processRunner
-        )
         let destination = preferences.screenshotDirectory
         let framing = ScreenshotFramingOptions(
             addsFrame: preferences.screenshotAddsFrame,
@@ -200,9 +208,8 @@ final class DeviceStore {
         )
 
         Task { [weak self] in
-            let mediaDevice = await emulatorService.deviceWithUserFacingName(device)
             let result = await screenshotService.capture(
-                device: mediaDevice,
+                device: device,
                 destination: destination,
                 framing: framing,
                 output: output
@@ -303,10 +310,6 @@ final class DeviceStore {
             processRunner: processRunner,
             capture: recordingCapture
         )
-        let emulatorService = AndroidEmulatorService(
-            sdk: resolvedSDK,
-            processRunner: processRunner
-        )
         let destination = preferences.screenshotDirectory
         let framing = ScreenRecordingFramingOptions(
             addsFrame: preferences.screenRecordingAddsFrame,
@@ -314,13 +317,8 @@ final class DeviceStore {
         )
 
         Task { [weak self] in
-            let mediaDevice = await emulatorService.deviceWithUserFacingName(device)
-            let mediaSession = ScreenRecordingSession(
-                device: mediaDevice,
-                identifier: session.identifier
-            )
             let result = await screenRecordingService.record(
-                session: mediaSession,
+                session: session,
                 options: options,
                 destination: destination,
                 framing: framing,
@@ -603,51 +601,14 @@ final class DeviceStore {
         deepLinkLaunchFeedback = nil
     }
 
-    private func loadDevices() async -> DeviceLoadOutcome {
-        switch sdkLocator.resolve() {
-        case .unavailable(let failure):
-            return .sdkUnavailable(failure)
-        case .found(let sdk):
-            let client = ADBClient(adbPath: sdk.adbPath, processRunner: processRunner)
-            let result = await client.listDevices()
-            return .adbResult(sdk, result)
-        }
-    }
-
-    private func apply(_ outcome: DeviceLoadOutcome) {
-        switch outcome {
-        case .sdkUnavailable(let failure):
-            applyDeviceState(
-                sdk: nil,
-                devices: [],
-                status: .sdkUnavailable(failure)
-            )
-        case .adbResult(let sdk, .success(let devices)):
-            // Keep the last resolved name through a brief console failure or
-            // offline state. A disconnected serial is removed from this cache.
-            let previousDevices = Dictionary(uniqueKeysWithValues: self.devices.map { ($0.serial, $0) })
-            let namedDevices = devices.map { device in
-                guard resolvedSDK == sdk, device.kind == .emulator,
-                      device.displayName == device.serial,
-                      let previous = previousDevices[device.serial] else {
-                    return device
-                }
-                return device.replacingDisplayName(with: previous.displayName)
-            }
-            applyDeviceState(
-                sdk: sdk,
-                devices: namedDevices,
-                status: devices.isEmpty ? .noDevices : .devicesAvailable
-            )
-        case .adbResult(let sdk, .failure(let error)):
-            switch error {
-            case .commandFailed(let message):
-                applyDeviceState(
-                    sdk: sdk,
-                    devices: [],
-                    status: .adbFailure(message)
-                )
-            }
+    private func apply(_ update: DeviceListResult, sdk: AndroidSDK) {
+        switch update {
+        case .success(let devices):
+            AppLogger.devices.debug("\(devices.count, privacy: .public) devices are connected")
+            applyDeviceState(sdk: sdk, devices: devices, status: devices.isEmpty ? .noDevices : .devicesAvailable)
+        case .failure(let error):
+            AppLogger.devices.error("No device list: \(error.message, privacy: .public)")
+            applyDeviceState(sdk: sdk, devices: [], status: .adbFailure(error.message))
         }
     }
 
@@ -835,9 +796,4 @@ final class DeviceStore {
         }
         AppLogger.devices.info("Revealed saved media in Finder")
     }
-}
-
-private enum DeviceLoadOutcome {
-    case sdkUnavailable(AndroidSDKFailure)
-    case adbResult(AndroidSDK, ADBDeviceListResult)
 }

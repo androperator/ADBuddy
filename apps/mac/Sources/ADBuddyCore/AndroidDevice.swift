@@ -10,6 +10,8 @@ public struct AndroidDevice: Equatable, Identifiable, Sendable {
     public let product: String?
     public let deviceCodeName: String?
     public let transportID: String?
+    /// Which AVD an emulator runs, once it has said so.
+    public let avd: RunningAVD?
     /// The DroidSim instance behind this unit, when its ADB endpoint names one.
     public let droidSimInstance: String?
 
@@ -22,6 +24,7 @@ public struct AndroidDevice: Equatable, Identifiable, Sendable {
         product: String?,
         deviceCodeName: String?,
         transportID: String?,
+        avd: RunningAVD? = nil,
         droidSimInstance: String? = nil
     ) {
         self.serial = serial
@@ -32,6 +35,7 @@ public struct AndroidDevice: Equatable, Identifiable, Sendable {
         self.product = product
         self.deviceCodeName = deviceCodeName
         self.transportID = transportID
+        self.avd = avd
         self.droidSimInstance = droidSimInstance
     }
 
@@ -52,33 +56,24 @@ public struct AndroidDevice: Equatable, Identifiable, Sendable {
     public var menuTitle: String {
         displayName.count <= 30 ? displayName : String(displayName.prefix(27)) + "..."
     }
+}
 
-    public func replacingDisplayName(with displayName: String) -> AndroidDevice {
-        AndroidDevice(
-            serial: serial,
-            displayName: displayName,
-            connectionState: connectionState,
-            kind: kind,
-            model: model,
-            product: product,
-            deviceCodeName: deviceCodeName,
-            transportID: transportID,
-            droidSimInstance: droidSimInstance
-        )
+/// The AVD behind a running emulator.
+public struct RunningAVD: Equatable, Sendable {
+    public let name: String
+    public let path: String
+
+    public init(name: String, path: String) {
+        self.name = name
+        self.path = path
     }
+}
 
-    func identifyingDroidSimInstance(_ instance: String) -> AndroidDevice {
-        AndroidDevice(
-            serial: serial,
-            displayName: DroidSimInstanceName.displayName(for: instance),
-            connectionState: connectionState,
-            kind: kind,
-            model: model,
-            product: product,
-            deviceCodeName: deviceCodeName,
-            transportID: transportID,
-            droidSimInstance: instance
-        )
+extension [AndroidDevice] {
+    /// The ready emulators, by the name of the AVD each one runs.
+    public var runningVirtualDevices: [String: AndroidDevice] {
+        let running = filter { $0.kind == .emulator && $0.isUsable }
+        return Dictionary(running.compactMap { device in device.avd.map { ($0.name, device) } }) { $1 }
     }
 }
 

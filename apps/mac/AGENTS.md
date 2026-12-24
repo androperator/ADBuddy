@@ -54,8 +54,10 @@ Read `docs/logcat.md` before planning or changing Logcat behavior.
 - Resolve the Android SDK independently of the GUI application's `PATH`.
   Check `ANDROID_HOME`, `ANDROID_SDK_ROOT`, then the standard
   `~/Library/Android/sdk` location.
-- Parse ADB output into typed models. Views must not consume raw
-  `adb devices` text.
+- Take the device list from the bundled `adbuddy` command through `CommandLineTool`. Its
+  JSON is described in `../../docs/cli.md`; decide by `code`, never by `message`. Do not
+  list devices with ADB directly.
+- Parse other ADB output into typed models. Views must not consume raw text.
 - Treat no devices, unauthorized devices, offline devices, missing SDK tools,
   and failed ADB invocations as visible states, not silent failures.
 - Use direct binary PNG output for screenshots:
@@ -85,7 +87,7 @@ Sources/ADBuddy/
   App/               app entry point and scene declarations
   Views/             SwiftUI presentation and narrow AppKit bridges
   Models/            GUI and Logcat value types
-  Stores/            application and window state, including polling
+  Stores/            application and window state
   Services/          GUI integrations and Logcat streaming
   Support/           parsers, formatters, layout, and platform helpers
 Sources/ADBuddyMCP/   stdio transport, tool contracts, and recording ownership

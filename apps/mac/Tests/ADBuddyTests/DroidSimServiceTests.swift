@@ -138,45 +138,6 @@ final class DroidSimServiceTests: XCTestCase {
 
     // MARK: Device list and actions
 
-    func testListsUnitsAsTheirOwnKindWithoutUsingTheEmulatorConsole() async throws {
-        let runner = DroidSimProcessRunner([
-            "devices": .output("""
-            List of devices attached
-            emulator-5560 device product:droidsim_x86_64 model:droidsim device:droidsim transport_id:56
-            """),
-            "-s": .output(instance + "\n"),
-        ])
-
-        guard case .success(let devices) = await ADBClient(adbPath: "/adb", processRunner: runner).listDevices() else {
-            return XCTFail("Expected devices")
-        }
-
-        let device = try XCTUnwrap(devices.first)
-        XCTAssertEqual(device.kind, .droidSim)
-        XCTAssertEqual(device.droidSimInstance, instance)
-        XCTAssertEqual(device.displayName, "com.example-tablet")
-        XCTAssertFalse(device.supportsSystemActions)
-        let calls = await runner.calls
-        XCTAssertEqual(calls, [
-            ["/adb", "devices", "-l"],
-            ["/adb", "-s", "emulator-5560", "shell", "getprop", "ro.droidsim.instance"],
-        ])
-    }
-
-    func testUnitWithoutAnInstanceFallsBackToItsSerial() async throws {
-        let runner = DroidSimProcessRunner([
-            "devices": .output("List of devices attached\nemulator-5560 device device:droidsim\n"),
-            "-s": .output("\n"),
-        ])
-
-        guard case .success(let devices) = await ADBClient(adbPath: "/adb", processRunner: runner).listDevices() else {
-            return XCTFail("Expected devices")
-        }
-
-        XCTAssertEqual(devices.first?.displayName, "emulator-5560")
-        XCTAssertNil(devices.first?.droidSimInstance)
-    }
-
     func testDetailsUseDroidSimsLiveScreenInsteadOfADBs() async {
         let runner = DroidSimProcessRunner([
             "ctl": .output(#"{"width": 2560, "height": 1600, "rotation": 0, "densityDpi": 320, "scale": null}"#),

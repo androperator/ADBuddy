@@ -10,7 +10,7 @@ which parts exist.
 | --- | --- | --- |
 | ADBuddy for Mac | [`apps/mac`](../apps/mac) | Available |
 | MCP server, `adbuddy-mcp` | [`apps/mac/Sources/ADBuddyMCP`](../apps/mac/Sources/ADBuddyMCP) | Available, bundled with the app |
-| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development, not released. Lists and follows devices, lists AVDs, takes screenshots, starts, stops, creates and deletes emulators, and leases devices |
+| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development. Not released on its own; the Mac app and its MCP server include it and take their device list from it. Lists and follows devices, lists AVDs, takes screenshots, starts, stops, creates and deletes emulators, and leases devices |
 | Apple media framing (Swift) and the screen recorder | `helpers/` | Planned; both are inside `apps/mac` today |
 
 The Rust code has three parts. `crates/core` does the device work; it never prints or
@@ -40,8 +40,8 @@ both against the same files.
   which keep agents off each other's devices, and a [guard](cli.md#guard) for `adb`. It
   will own recording, installs and settings too. Framing and recording will start as macOS features.
 - **The Mac app** owns windows, menus, notifications, the clipboard, Finder, and
-  anything else a person sees. It will call `adbuddy` for device work instead of doing
-  it itself.
+  anything else a person sees. It takes the device list from `adbuddy`, and will call it
+  for other device work instead of doing it itself.
 - **UI automation** is out of scope. Tools that read screens and tap controls can use
   `adbuddy` to find, reserve and capture devices.
 

@@ -74,11 +74,12 @@ file only when its corresponding behavior is implemented.
 ```text
 SwiftUI scene
     -> DeviceStore
-        -> ADBClient
-            -> ProcessRunner
+        -> CommandLineTool
+            -> bundled adbuddy devices --watch
                 -> adb executable
 
-AndroidSDKLocator -> resolved adb path -> ADBClient
+ADBuddyMCP -> CommandLineTool -> bundled adbuddy devices
+AndroidSDKLocator -> SDK folder -> CommandLineTool
 AppPreferences -> screenshot destination -> ScreenshotService
 AppPreferences -> screenshot framing options -> ScreenshotService -> Android SDK skins
 AppPreferences -> device-details overlay -> ScreenshotService and ScreenRecordingService -> Android device properties
@@ -112,11 +113,13 @@ transport is deliberately headless and owns only JSON-RPC request handling plus
 the lifetime of MCP-started recordings. It never reaches into SwiftUI stores or
 constructs shell command strings.
 
-`DeviceStore` owns automatic one-second refresh timing, selected device state,
-and presentation-ready errors. It does not parse process output itself.
-`ADBClient` translates ADB commands and parsed output into typed domain values.
-`ProcessRunner` owns
-subprocess lifecycle and exposes captured stdout, stderr, exit status, and
+`CommandLineTool` runs the `adbuddy` command in `Contents/Helpers` and turns its
+[JSON answers](../../../docs/cli.md) into typed values. `DeviceStore` keeps one
+`adbuddy devices --watch` running for the SDK in use and holds selected device state and
+presentation-ready errors. Each second it checks whether that SDK is still the one to use, which
+starts no program. If the watch ends, `DeviceStore` shows why and starts it again after five
+seconds. The watch ends when its input closes, so it cannot outlive the app, even after a crash.
+`ProcessRunner` owns subprocess lifecycle and exposes captured stdout, stderr, exit status, and
 cancellation.
 
 `AndroidAppActionsService` resolves a device's foreground package through the
@@ -243,25 +246,25 @@ currently implemented.
 
 ## Device model
 
-`AndroidDevice` is derived from `adb devices -l`, never exposed as raw command
-output. Before publishing discovery results, `ADBClient` resolves each usable
-emulator's configured AVD name through `emu avd name`. This shared display name
+`AndroidDevice` comes from the bundled `adbuddy` command, which reads ADB's list and asks
+each emulator which AVD it runs. The AVD's name
 feeds Logcat titles and headers, menus, pickers, recording options, confirmations,
 feedback, and MCP device discovery. Serial and raw model metadata stay unchanged.
-If the console cannot resolve a name, discovery uses the serial rather than the
-SDK model name. The GUI retains the last resolved name through a temporary
-console failure or offline state, until that serial disconnects. The model contains:
+An emulator that has not said which AVD it runs is shown by its serial rather than the
+SDK model name, and is asked again. The GUI keeps the name while the emulator is
+offline, until it disconnects. The model contains:
 
 - a stable serial identifier;
 - an optional human-friendly name;
 - typed connection state;
 - device kind: physical device, emulator, or DroidSim unit;
+- the AVD that an emulator runs, which links it to the installed AVD's entry;
 - the DroidSim instance, when a unit reports one;
 - optional transport metadata useful for troubleshooting.
 
-The parser must retain non-usable entries so the UI can explain why an action is
-not available. The app refreshes automatically once per second.
-Polling must be visually silent when the discovered device state is unchanged,
+Non-usable entries are kept so the UI can explain why an action is
+not available. The app shows changes as they happen.
+An update must be visually silent when the discovered device state is unchanged,
 so open menu hierarchies and the main-window device presentation remain stable.
 
 ## DroidSim units
@@ -279,8 +282,8 @@ instances created elsewhere. DroidSim does not stop a second engine from using a
 live instance, so the service checks `ctl NAME ping` before opening.
 
 Units appear as `emulator-<port>` serials. `DroidSimPort` assigns ports from
-5585 down, because Android Emulators and scripts use the range from 5554 up. `ADBDeviceParser` recognizes them by
-`device:droidsim` in `adb devices -l`, and `ADBClient` reads
+5585 down, because Android Emulators and scripts use the range from 5554 up. The `adbuddy` command recognizes them by
+`device:droidsim` in `adb devices -l` and reads
 `ro.droidsim.instance` instead of calling the emulator console, which DroidSim
 does not have. `AndroidDevice.supportsSystemActions` is false for units and
 gates every control that relies on Android system services: on units, `monkey` and
@@ -437,7 +440,7 @@ screenshot image bytes or sensitive command input.
 
 Test pure behavior without a device:
 
-- `adb devices -l` parsing;
+- the bundled command's answers, from samples that its own tests check too;
 - SDK candidate precedence and error classification;
 - filename sanitization and collision handling;
 - SDK skin layout matching, generic-frame fallback, and PNG composition;

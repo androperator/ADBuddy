@@ -670,23 +670,20 @@ final class EmulatorStore {
     }
 
     private func refreshRunningStatuses() {
-        guard status == .ready, let sdk = resolvedSDK else {
+        guard status == .ready else {
             return
         }
 
         let refreshID = UUID()
         runningStatusRefreshID = refreshID
-        let service = emulatorService(using: sdk)
-        let emulatorDevices = connectedEmulatorDevices
+        applyRunningStatuses(connectedEmulatorDevices.runningVirtualDevices)
         let windowService = EmulatorWindowService(processRunner: processRunner)
 
         Task { [weak self] in
-            let runningDevices = await service.runningVirtualDevices(in: emulatorDevices)
             let windowPresentations = await windowService.discoverWindowPresentations()
             guard let self, self.runningStatusRefreshID == refreshID else {
                 return
             }
-            self.applyRunningStatuses(runningDevices)
             self.emulatorWindowPresentations = windowPresentations
         }
     }

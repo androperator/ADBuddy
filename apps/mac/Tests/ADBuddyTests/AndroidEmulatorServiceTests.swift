@@ -110,86 +110,16 @@ final class AndroidEmulatorServiceTests: XCTestCase {
         )
     }
 
-    func testMapsConnectedEmulatorSerialsToVirtualDeviceNames() async {
-        let processRunner = EmulatorProcessRunner(results: [
-            successfulResult(standardOutput: "Pixel_9\nOK\n"),
-            successfulResult(standardOutput: "Pixel_9_Pro\nOK\n"),
-        ])
-        let service = AndroidEmulatorService(
-            sdk: sdk,
-            processRunner: processRunner,
-            isExecutable: { _ in true }
-        )
+    func testMapsReadyEmulatorsToTheirAVDs() {
+        let tablet = AndroidDevice.emulator(serial: "emulator-5554", avd: "Tablet")
+        let running = [
+            tablet,
+            .phone(),
+            .emulator(serial: "emulator-5556", avd: "Pixel_9", state: .offline),
+            .emulator(serial: "emulator-5558", avd: nil),
+        ].runningVirtualDevices
 
-        let devices = await service.runningVirtualDevices(in: [
-            connectedEmulator(serial: "emulator-5554"),
-            physicalDevice,
-            connectedEmulator(serial: "emulator-5556"),
-        ])
-
-        XCTAssertEqual(
-            devices,
-            [
-                "Pixel_9": connectedEmulator(serial: "emulator-5554"),
-                "Pixel_9_Pro": connectedEmulator(serial: "emulator-5556"),
-            ]
-        )
-        let invocations = await processRunner.invocations
-        XCTAssertEqual(
-            invocations,
-            [
-                EmulatorProcessInvocation(
-                    executablePath: "/SDK/platform-tools/adb",
-                    arguments: ["-s", "emulator-5554", "emu", "avd", "name"]
-                ),
-                EmulatorProcessInvocation(
-                    executablePath: "/SDK/platform-tools/adb",
-                    arguments: ["-s", "emulator-5556", "emu", "avd", "name"]
-                ),
-            ]
-        )
-    }
-
-    func testUsesTheConfiguredAVDNameForSavedMedia() async {
-        let processRunner = EmulatorProcessRunner(
-            result: successfulResult(standardOutput: "Pixel_9_Pro\nOK\n")
-        )
-        let service = AndroidEmulatorService(
-            sdk: sdk,
-            processRunner: processRunner,
-            isExecutable: { _ in true }
-        )
-        let emulator = connectedEmulator(serial: "emulator-5554")
-
-        let mediaDevice = await service.deviceWithUserFacingName(emulator)
-
-        XCTAssertEqual(mediaDevice.displayName, "Pixel_9_Pro")
-        XCTAssertEqual(mediaDevice.serial, emulator.serial)
-        XCTAssertEqual(mediaDevice.model, emulator.model)
-        let invocations = await processRunner.invocations
-        XCTAssertEqual(
-            invocations,
-            [EmulatorProcessInvocation(
-                executablePath: "/SDK/platform-tools/adb",
-                arguments: ["-s", "emulator-5554", "emu", "avd", "name"]
-            )]
-        )
-    }
-
-    func testRetainsTheADBModelNameWhenAnAVDNameCannotBeResolved() async {
-        let processRunner = EmulatorProcessRunner(
-            result: successfulResult(standardOutput: "KO: unknown command\n")
-        )
-        let service = AndroidEmulatorService(
-            sdk: sdk,
-            processRunner: processRunner,
-            isExecutable: { _ in true }
-        )
-        let emulator = connectedEmulator(serial: "emulator-5554")
-
-        let mediaDevice = await service.deviceWithUserFacingName(emulator)
-
-        XCTAssertEqual(mediaDevice, emulator)
+        XCTAssertEqual(running, ["Tablet": tablet])
     }
 
     func testStopsRunningVirtualDeviceWithFixedADBArguments() async {
