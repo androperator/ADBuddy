@@ -12,8 +12,13 @@ let package = Package(
             name: "MediaFraming",
             targets: ["MediaFraming"]
         ),
+        .executable(
+            name: "adbuddy-media",
+            targets: ["adbuddy-media"]
+        ),
     ],
     targets: [
         .target(name: "MediaFraming"),
+        .executableTarget(name: "adbuddy-media", dependencies: ["MediaFraming"]),
     ]
 )
