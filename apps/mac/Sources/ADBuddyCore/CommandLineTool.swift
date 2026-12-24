@@ -95,6 +95,8 @@ public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
     public let message: String
     /// Only if an emulator ended while it was being started.
     public let earlyEnd: EarlyEnd?
+    /// It should work in a moment, without any help.
+    public let isRetryable: Bool
 
     public struct EarlyEnd: Equatable, Sendable {
         /// Android had started, so somebody may have closed the window.
@@ -108,10 +110,11 @@ public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
         }
     }
 
-    public init(code: String? = nil, message: String, earlyEnd: EarlyEnd? = nil) {
+    public init(code: String? = nil, message: String, earlyEnd: EarlyEnd? = nil, isRetryable: Bool = false) {
         self.code = code
         self.message = message
         self.earlyEnd = earlyEnd
+        self.isRetryable = isRetryable
     }
 
     public var errorDescription: String? { message }
@@ -120,6 +123,18 @@ public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
     public var isAboutLease: Bool {
         guard let code else { return false }
         return code.hasPrefix("LEASE") || code.hasPrefix("PHONE_") || code == "ADB_QUERY_FAILED"
+    }
+
+    /// The command says only that not every record was cleared, whatever the reason.
+    var ofClearing: Self {
+        let reason: String? = switch code {
+        case "LEASE_HELD": "Another task is using this emulator."
+        case "LEASE_RESERVED": "Something is starting or changing this emulator."
+        case "LEASE_NOT_GONE": "ADBuddy could not confirm that this emulator has stopped. Close its window, then try again."
+        case "LEASE_ENDPOINT_MISMATCH": "This emulator was started through another ADB server, so ADBuddy cannot check whether it is in use."
+        default: nil
+        }
+        return reason.map { .init(code: code, message: $0) } ?? self
     }
 
     static let missing = Self(message: "Part of ADBuddy is missing. Rebuild or reinstall ADBuddy.")
@@ -229,7 +244,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         let result = await changeEmulator(["lease", "recover", "--sdk=\(sdk.rootPath)", "--avd=\(name)"])
         // Somebody else was faster.
         if case .failure(let error) = result, error.code == "LEASE_NOT_FOUND" { return .success(()) }
-        return result
+        return result.mapError(\.ofClearing)
     }
 
     private func changeEmulator(_ arguments: [String]) async -> Result<Void, CommandLineToolError> {
@@ -448,20 +463,33 @@ struct CommandLineReply: Sendable {
             let details = error.details
             let output = details?.adbOutput ?? details?.recorderOutput ?? details?.emulatorOutput
             // The person can only remove the file that is in the way.
-            let file = error.code == "LEASE_CORRUPT_RECORD" ? details?.file : nil
+            let file = ["LEASE_CORRUPT_RECORD", "LEASE_CONFLICTING_RECORDS"].contains(error.code)
+                ? details?.file ?? details?.files?.joined(separator: "\n") : nil
             let owner = error.details?.holder?.owner
             // An alert has no room for more.
             let more = output.map { String($0.suffix(4_000)) }
                 ?? (owner?.label ?? owner?.worktree).map { "In use by: \($0)" } ?? file ?? ""
-            let parts = [error.message, error.details?.showTaps ?? "", more]
+            let parts = [Self.plain(error.message), error.details?.showTaps ?? "", more]
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             let earlyEnd = error.code == "EMULATOR_START_FAILED" && details?.exited == true
                 ? CommandLineToolError.EarlyEnd(wasUp: details?.wasUp == true, needsClearing: details?.recover == true)
                 : nil
             return .init(
-                code: error.code, message: parts.filter { !$0.isEmpty }.joined(separator: "\n\n"), earlyEnd: earlyEnd
+                code: error.code, message: parts.filter { !$0.isEmpty }.joined(separator: "\n\n"), earlyEnd: earlyEnd,
+                isRetryable: details?.retryable == true
             )
         }
+    }
+
+    /// It can quote what another program wrote, such as a lease's purpose.
+    private static func plain(_ message: String) -> String {
+        let characters = message.unicodeScalars.map { scalar -> Character in
+            switch scalar.properties.generalCategory {
+            case .control where scalar != "\n", .format: " "
+            default: Character(scalar)
+            }
+        }
+        return String(characters.prefix(1_000))
     }
 
     /// Nil if the line is not about the device list.
@@ -577,6 +605,8 @@ struct CommandLineReply: Sendable {
                 let recorderOutput: String?
                 let emulatorOutput: String?
                 let file: String?
+                let files: [String]?
+                let retryable: Bool?
                 let exited: Bool?
                 let recover: Bool?
                 let wasUp: Bool?

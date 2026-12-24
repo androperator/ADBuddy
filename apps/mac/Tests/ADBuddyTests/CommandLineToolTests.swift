@@ -475,6 +475,33 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertEqual(error.message, "Damaged.\n\n/r.json")
     }
 
+    /// The command uses one message for all of them.
+    func testAFailedClearSaysWhy() async throws {
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
+        try write(#"cat "$contract/lease-not-cleared.json"; exit 1"#)
+        guard case .failure(let error) = await tool.clearLease(of: "Pixel", sdk: sdk) else { return XCTFail("It was cleared") }
+        XCTAssertEqual(error.code, "LEASE_ENDPOINT_MISMATCH")
+        XCTAssertTrue(error.message.contains("another ADB server"), error.message)
+        for (code, words) in [
+            ("LEASE_HELD", "is using"), ("LEASE_RESERVED", "starting or changing"), ("LEASE_NOT_GONE", "Close its window"),
+            ("LEASE_CORRUPT_RECORD", "Not all.\n\n/a.json\n/b.json"), ("LEASE_CONFLICTING_RECORDS", "Not all.\n\n/a.json\n/b.json"),
+        ] {
+            try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"\#(code)","message":"Not all.","details":{"files":["/a.json","/b.json"]}}}'; exit 1"#)
+            guard case .failure(let error) = await tool.clearLease(of: "Pixel", sdk: sdk) else { return XCTFail("It was cleared") }
+            XCTAssertTrue(error.message.contains(words), error.message)
+        }
+    }
+
+    func testARefusalIsShortPlainText() async throws {
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
+        let long = String(repeating: "x", count: 5_000)
+        try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"EMULATOR_ALREADY_RUNNING","message":"a\u202eb\u0007c\#(long)","details":{"retryable":true}}}'; exit 1"#)
+        guard case .failure(let error) = await tool.stopEmulator(serial: "S", sdk: sdk) else { return XCTFail("It was stopped") }
+        XCTAssertTrue(error.isRetryable)
+        XCTAssertTrue(error.message.hasPrefix("a b cxx"))
+        XCTAssertEqual(error.message.count, 1_000)
+    }
+
     // MARK: Capture settings
 
     func testReadsAndChangesTheCaptureSettings() async throws {

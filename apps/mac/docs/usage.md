@@ -139,8 +139,9 @@ entitlements and hardened runtime on the private copy. **Restore Original** swit
 ADBuddy back to the stock SDK executable. No developer certificate or private key is used.
 
 ADBuddy applies the patch to a private copy of the emulator package. Restart
-running emulators to see changes. If a customized launch fails during startup,
-ADBuddy retries once with the stock SDK. **Wipe Data and Start** uses the stock SDK
+running emulators to see changes. If a customized launch fails during startup and has
+certainly ended, ADBuddy retries once with the stock SDK. If that is not certain, it asks you to
+choose **Clear Leftover Lease…** first. **Wipe Data and Start** uses the stock SDK
 directly so a destructive launch is never repeated. Terminal, Android Studio, and
 MCP use the stock SDK.
 

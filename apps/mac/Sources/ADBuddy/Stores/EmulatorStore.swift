@@ -283,7 +283,8 @@ final class EmulatorStore {
             // It goes on by itself, and may be there by now.
             if case .running = current(virtualDevice)?.status { return }
             failure = .blocked("\(name) is taking a long time to start. Check its window; it appears as running when it is ready.")
-        case "EMULATOR_ALREADY_RUNNING":
+        // Without a serial it is only on its way, up or down.
+        case "EMULATOR_ALREADY_RUNNING" where mode != .quickBoot && !error.isRetryable:
             let missed = mode == .wipeData ? "its data was not wiped" : "it was not cold booted"
             failure = .blocked("\(error.message)\n\nSo \(missed). Stop it, then try again.")
         default:
@@ -382,9 +383,9 @@ final class EmulatorStore {
     /// The text to show, with the way to clear a leftover if the lease records offer it by now.
     private func explain(_ error: CommandLineToolError, for name: String) async -> String {
         if case .success(let list) = await emulators.virtualDevices(measuresDisk: false),
-           let lease = list.first(where: { $0.name == name })?.lease {
-            if let index = virtualDevices.firstIndex(where: { $0.name == name }) { virtualDevices[index].lease = lease }
-            if lease.recoverable {
+           let listed = list.first(where: { $0.name == name }) {
+            if let index = virtualDevices.firstIndex(where: { $0.name == name }) { virtualDevices[index].lease = listed.lease }
+            if listed.lease?.recoverable == true {
                 return "\(error.message)\n\nIf nothing is using it, choose Clear Leftover Lease from its menu, then try again."
             }
         }
@@ -546,7 +547,8 @@ final class EmulatorStore {
     private func applyRunningStatuses(_ runningDevices: [String: AndroidDevice]) {
         let updatedDevices = EmulatorVirtualDeviceStatusResolver.reconciledVirtualDevices(
             virtualDevices,
-            runningDevices: runningDevices
+            runningDevices: runningDevices,
+            starting: Set(launchAttempts.keys)
         )
 
         if virtualDevices != updatedDevices {

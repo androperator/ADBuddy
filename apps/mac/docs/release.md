@@ -43,7 +43,7 @@ its checksum and includes the helper LICENSE/NOTICE and provenance. The same
 package serves every architecture; its native lease helper runs only on Apple silicon.
 Release packaging signs that helper in the app with the release identity, Hardened
 Runtime and a timestamp. The vendored archive stays unchanged. Node.js 24+ must be
-installed externally for creation, deletion and lease-checked starts and stops; no Node executable, download or Node-specific
+installed externally for creation; no Node executable, download or Node-specific
 signing entitlement is included. SDK tools, system images and Java stay external.
 See [bundle provenance](../vendor/emulator/README.md).
 
@@ -172,7 +172,7 @@ For each release, publish and verify the app ZIP first, then update the cask
 version and SHA-256 in the tap. Validate the cask before publishing the tap change.
 The tap's npm updater maintains only the CLI and emulator formulae; it does not
 update the ADBuddy cask. Android SDK tools remain external. Emulator creation
-and deletion, and starting or stopping emulators while shared leases are in use, require Node.js 24+; emulator appearance tweaks require Node.js 22+.
+requires Node.js 24+; emulator appearance tweaks require Node.js 22+.
 Node is optional for other app features, so the cask does not install it. Normal uninstall retains preferences and captures.
 `brew uninstall --cask --zap androperator/tap/adbuddy` also removes the legacy
 shared preferences file; captures remain untouched.

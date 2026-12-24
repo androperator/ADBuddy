@@ -210,6 +210,39 @@ final class EmulatorStoreTests: XCTestCase {
         }
     }
 
+    func testAnEmulatorOnItsWayOnlyNeedsPatience() async throws {
+        for mode in [AndroidEmulatorStartMode.quickBoot, .coldBoot, .wipeData] {
+            let emulators = TestEmulators([pixel])
+            let message = "Pixel is starting or stopping. Try again in a minute."
+            emulators.answerStarts(.failure(.init(code: "EMULATOR_ALREADY_RUNNING", message: message, isRetryable: true)))
+            let store = try await readyStore(emulators)
+            store.start(pixel, mode: mode)
+            try await wait { store.feedback?.isSuccess == false }
+            XCTAssertEqual(store.feedback, .failure(.blocked(message)))
+        }
+    }
+
+    /// The device list can be late to notice that the first one ended.
+    func testStaysStartingWhileTheStockEmulatorStarts() async throws {
+        let emulators = TestEmulators([pixel])
+        let store = try await readyStore(emulators, appearance: customized)
+        emulators.answerStarts(.failure(.init(
+            code: "EMULATOR_START_FAILED", message: "It ended.", earlyEnd: .init(wasUp: false, needsClearing: false)
+        )), .success("emulator-5554"))
+        emulators.hold()
+        store.start(pixel)
+        try await wait { emulators.calls.count == 1 }
+        store.updateRunningStatus(using: [running], sdk: sdk)
+        // The first one's answer, but not the second's.
+        emulators.release()
+        emulators.hold()
+        try await wait { emulators.calls.count == 2 }
+        store.updateRunningStatus(using: [], sdk: sdk)
+        XCTAssertEqual(store.virtualDevices.first?.status, .starting)
+        emulators.release()
+        try await wait { store.virtualDevices.first?.status.runningDevice != nil }
+    }
+
     func testStoppingAStartingEmulatorNeitherReportsNorRepeatsTheStart() async throws {
         let emulators = TestEmulators([pixel])
         let store = try await readyStore(emulators, appearance: customized)

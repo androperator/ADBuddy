@@ -120,8 +120,7 @@ Android SDK tools, images, accepted licenses and SDK-compatible Java remain
 external. Existing SDK, Android user home, AVD home and Java discovery apply.
 Packaging does not download or include Node, build or read the sibling helper
 checkout. SDK tools, images and Java remain external. The rest of ADBuddy does
-not require Node, except starting and stopping emulators while shared leases are in
-use; those and creation show actionable errors when it is absent
+not require Node; creation shows an actionable error when it is absent
 or incompatible. A dedicated Node setup UI is deferred.
 
 Run focused checks with:
