@@ -240,8 +240,8 @@ This needs the scrcpy that ADBuddy.app contains, so it works only with the app's
 - `pid` is the process that has the window, for bringing it to the front. The window itself
   can take a few seconds more. If it cannot open, an error follows.
 - `ended` is `closed` if somebody closed the window, and `requested` after Ctrl-C, SIGTERM or
-  SIGHUP, or once a pipe it was given as input closes. A window that does not close within 5
-  seconds is ended.
+  SIGHUP, or once a pipe it was given as input closes. Before `started`, any
+  of these gives the error `CANCELED`.
 - Unlike `devices --watch`, it goes on with `</dev/null`.
 - If the device is unplugged, the result is `DEVICE_NOT_READY`.
 - Another mirror of the same device opens another window.

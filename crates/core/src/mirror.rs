@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::adb::{self, Adb};
 use crate::devices::Device;
@@ -12,8 +12,6 @@ use crate::{Code, Error, Result};
 
 /// How often to look whether it has ended.
 const EXIT_CHECK: Duration = Duration::from_millis(250);
-/// How long the window may take to close.
-const CLOSING: Duration = Duration::from_secs(5);
 /// What scrcpy exits with once the device is gone: `SCRCPY_EXIT_DISCONNECTED` in its
 /// `scrcpy.h`.
 const DISCONNECTED: i32 = 2;
@@ -94,28 +92,23 @@ impl Scrcpy {
         let failed = |message: String| Error::new(Code::MirrorFailed, message);
         let mut running = Running::start(&mut command, Stdio::null())
             .map_err(|error| failed(format!("Could not start the mirror: {error}")))?;
-        let mut give_up = None;
+        // Asked with a signal, scrcpy sleeps on until its picture changes. As it has nothing
+        // to save, it is ended here, by dropping it.
         if !started(running.id()) {
-            running.ask_to_end();
-            give_up = Some(Instant::now() + CLOSING);
+            return Ok(Ended::Requested);
         }
         loop {
             let next = running
-                .next(give_up, cancel, EXIT_CHECK)
+                .next(None, cancel, EXIT_CHECK)
                 .map_err(|error| failed(format!("Lost track of the mirror: {error}")))?;
             match next {
-                Next::Output(_) | Next::OutputClosed => {}
-                Next::Canceled => {
-                    running.ask_to_end();
-                    give_up = Some(Instant::now() + CLOSING);
-                }
-                Next::Ended | Next::TimedOut => break,
+                Next::Canceled => return Ok(Ended::Requested),
+                Next::Ended => break,
+                // It has no time limit.
+                Next::Output(_) | Next::OutputClosed | Next::TimedOut => {}
             }
         }
         let ending = running.finish();
-        if give_up.is_some() {
-            return Ok(Ended::Requested);
-        }
         let said = String::from_utf8_lossy(&running.stderr);
         let error = match ending {
             Ending::Exited(0) => return Ok(Ended::Closed),

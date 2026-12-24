@@ -1639,8 +1639,8 @@ const RECORDER: &str = "arm64";
 #[cfg(not(target_arch = "aarch64"))]
 const RECORDER: &str = std::env::consts::ARCH;
 
-/// Says that it runs, and then has a window until it is asked to end.
-const WINDOW: &str = "trap 'echo asked >>\"$folder/asked\"; exit 0' TERM
+/// Has a window, and sleeps through signals as the real one can.
+const WINDOW: &str = "trap '' TERM INT HUP
 sleep 60 & echo $! >\"$folder/helper\"
 echo $$ >\"$folder/window\"
 wait";
@@ -1744,6 +1744,7 @@ fn mirror_closes_its_window_when_it_is_asked_to_end() {
             .spawn()
             .unwrap();
         let window = fixture.wait_for("window");
+        let asked = Instant::now();
         match how {
             "SIGTERM" => signal(&child, libc::SIGTERM),
             "SIGINT" => signal(&child, libc::SIGINT),
@@ -1754,24 +1755,9 @@ fn mirror_closes_its_window_when_it_is_asked_to_end() {
         drop(input);
         assert_eq!(exit, Some(0), "{how}");
         assert_eq!(lines[1]["data"], json!({ "ended": "requested" }), "{how}");
-        // The window was asked, once, and what it started did not stay.
-        assert_eq!(fixture.lines("asked"), ["asked"], "{how}");
+        assert!(asked.elapsed() < Duration::from_secs(3), "{how}");
         assert!(is_gone(&window) && is_gone(&fixture.wait_for("helper")));
     }
-}
-
-#[test]
-fn mirror_ends_a_window_that_does_not_close() {
-    let scenario = "trap '' TERM; echo $$ >\"$folder/window\"; while :; do sleep 1; done";
-    let fixture = app(&[PHONE], scenario);
-    let mut command = fixture.mirror(&[]);
-    let child = command.stdout(Stdio::piped()).spawn().unwrap();
-    let window = fixture.wait_for("window");
-    signal(&child, libc::SIGTERM);
-    let (exit, lines) = said(child.wait_with_output().unwrap());
-    assert_eq!(exit, Some(0));
-    assert_eq!(lines[1]["data"], json!({ "ended": "requested" }));
-    assert!(is_gone(&window));
 }
 
 #[test]
@@ -1789,9 +1775,28 @@ fn mirror_closes_its_window_if_nobody_reads() {
     drop(reader);
     let output = fixture.mirror(&[]).stdout(writer).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
-    if fixture.path("window").exists() {
-        assert!(is_gone(&fixture.wait_for("window")));
-    }
+    // It may have been too early to say its ID.
+    let root = fixture.root.to_str().unwrap();
+    let left = Command::new("pgrep").args(["-f", root]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&left.stdout), "");
+}
+
+#[test]
+fn mirror_can_be_canceled_before_it_shows_anything() {
+    let fixture = app(&[PHONE], "exit 0");
+    fixture.write("scenario", "echo $$ >\"$folder/looking\"; exec sleep 60");
+    let mut command = fixture.mirror(&[]);
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let adb = fixture.wait_for("looking");
+    drop(child.stdin.take());
+    Reply::from(child.wait_with_output().unwrap()).error("CANCELED");
+    assert!(is_gone(&adb));
+    fixture.never_showed();
 }
 
 #[test]

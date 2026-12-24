@@ -3,8 +3,13 @@
 set -euo pipefail
 export LC_ALL=C # For the order of files.
 
+has_recorder=false
+if [[ "${1:-}" == --with-recorder ]]; then
+  has_recorder=true
+  shift
+fi
 if [[ $# -lt 2 || ! -d "$1/Contents" ]]; then
-  echo "usage: $0 path/to/ADBuddy.app arm64|x86_64..." >&2
+  echo "usage: $0 [--with-recorder] path/to/ADBuddy.app arm64|x86_64..." >&2
   exit 2
 fi
 app="$(cd "$1" && pwd)"
@@ -69,7 +74,7 @@ expect '"ended":"inputClosed"' "$watched"
 expect '"ok":false' "$(run guard path || true)"
 # The drawing program too, with every image it can make. The device's screen is 40 x 80 pixels.
 expect '"framing":{"available":true' "$(run capabilities)"
-expect '"mirroring":{"available":true' "$(run capabilities)"
+expect '"mirroring":{"available":'"$has_recorder" "$(run capabilities)"
 expect '"frame":"generic"' "$(run screenshot --sdk "$home/an sdk" --folder "$home/shots" \
   --frame --original --label --half-size)"
 sizes="$(cd "$home/shots" && /usr/bin/sips -g pixelWidth -g pixelHeight ./*.png | awk '/pixel/ { print $2 }' | xargs)"

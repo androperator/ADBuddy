@@ -164,6 +164,7 @@ fn next_step(error: &Error) -> Option<String> {
     }
 
     let hint = match error.code {
+        Code::Usage if has("setOnly") => "Set only ADBUDDY_LEASE.",
         Code::Usage => "Run adbuddy --help, or --help after a command.",
         Code::AdbNotFound => {
             "Install Android SDK Platform-Tools, or say where adb is with --adb, --sdk or \

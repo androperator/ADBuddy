@@ -575,7 +575,7 @@ fn only_the_holder_may_change_a_leased_device() {
         folder.join("Helpers/adbuddy"),
     )
     .unwrap();
-    let mirror = |args: &[&str], lease: Option<&str>| {
+    let mirror_with = |args: &[&str], variables: &[(&str, &str)]| {
         let like = fixture.command("status");
         let mut command = Command::new(folder.join("Helpers/adbuddy"));
         command.arg("mirror").args(args).env_clear();
@@ -585,9 +585,7 @@ fn only_the_holder_may_change_a_leased_device() {
         );
         command.env("ADB_PATH", folder.join("adb"));
         command.stdin(Stdio::null());
-        if let Some(lease) = lease {
-            command.env("ADBUDDY_LEASE", lease);
-        }
+        command.envs(variables.iter().copied());
         let output = command.output().unwrap();
         let last = output.stdout.split(|byte| *byte == b'\n').rev().nth(1);
         let last: Value = serde_json::from_slice(last.unwrap()).unwrap();
@@ -595,6 +593,10 @@ fn only_the_holder_may_change_a_leased_device() {
         let was_shown = std::fs::remove_file(log).is_ok();
         assert_eq!(last["ok"], was_shown, "{last}");
         last["error"].clone()
+    };
+    let mirror = |args: &[&str], lease: Option<&str>| {
+        let variable = lease.map(|lease| ("ADBUDDY_LEASE", lease));
+        mirror_with(args, variable.as_slice())
     };
     let records = || {
         let mut files = Vec::new();
@@ -625,6 +627,15 @@ fn only_the_holder_may_change_a_leased_device() {
     assert_eq!(mirror(&["--ignore-lease"], None), Value::Null);
     let unknown = mirror(&["--lease", "00000000"], Some(lease));
     assert_eq!(unknown["code"], "LEASE_NOT_FOUND");
+    let two = [("ADBUDDY_LEASE", lease), ("EMULATOR_LEASE", "00000000")];
+    let conflict = mirror_with(&[], &two);
+    assert_eq!(conflict["code"], "USAGE");
+    assert_eq!(conflict["hint"], "Set only ADBUDDY_LEASE.");
+    let elsewhere = [("ADB_SERVER_SOCKET", "tcp:10.0.0.9:5037")];
+    assert_eq!(
+        mirror_with(&[], &elsewhere)["code"],
+        "LEASE_REMOTE_ENDPOINT"
+    );
     assert_eq!(records(), before);
 
     fixture.data("hold --phone PHONE1");

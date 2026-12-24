@@ -72,7 +72,8 @@ pub fn inherited(host: &Host) -> Result<Option<String>> {
         return Err(adbuddy_core::Error::new(
             adbuddy_core::Code::Usage,
             "ADBUDDY_LEASE and EMULATOR_LEASE name different leases.",
-        ));
+        )
+        .with("setOnly", "ADBUDDY_LEASE"));
     }
     Ok(ours.or(older))
 }
@@ -134,16 +135,21 @@ mod mac {
         host: &Host,
         cancel: &Cancel,
     ) -> Result<()> {
+        let lease = match lease {
+            Some(lease) => Some(lease.to_owned()),
+            None => super::inherited(host)?,
+        };
+        let store = store(host)?;
+        // Then it does not matter which adb server has the device.
+        if lease.is_none() && store.read()?.is_empty() && store.read_phones()?.is_empty() {
+            return Ok(());
+        }
         let no_emulator = Error::new(Code::AndroidSdkToolMissing, "This starts no emulator.");
         let world = Mac::new(Ok(adb.clone()), Err(no_emulator), host)?;
         let engine = Engine {
             world: &world,
-            store: store(host)?,
+            store,
             cancel: Some(cancel),
-        };
-        let lease = match lease {
-            Some(lease) => Some(lease.to_owned()),
-            None => super::inherited(host)?,
         };
         match lease {
             Some(lease) => engine.permit(&lease, Some(serial)).map(drop)?,
