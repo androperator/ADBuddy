@@ -13,6 +13,9 @@ const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 /// How much of what adb said is kept in an error.
 const OUTPUT_KEPT: usize = 4_000;
 
+/// How `am start` begins, before it does anything.
+const STARTING: &str = "Starting: ";
+
 /// What can be done to an app. Each is one command to the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -35,7 +38,7 @@ impl Step {
     fn failure(self) -> &'static str {
         match self {
             Step::Stop => "could not be stopped",
-            Step::Clear => "still has its data",
+            Step::Clear => "could not be cleared",
             Step::Start => "could not be started",
             Step::Uninstall => "could not be uninstalled",
         }
@@ -145,15 +148,14 @@ fn take(adb: &Adb, device: &Device, package: &str, step: Step, session: Session)
     let output = change(adb, device, &what, session)?;
     let said = String::from_utf8_lossy(&output.stdout);
     let mut lines = said.lines().map(str::trim);
-    let worked = output.succeeded()
-        && match step {
-            Step::Clear | Step::Uninstall => lines.any(|line| line == "Success"),
-            // Android 6 and older end with 0 whatever happens.
-            Step::Start => !lines.any(|line| line.starts_with("** No activities found")),
-            Step::Stop => true,
-        };
-    if worked {
-        return Ok(());
+    let mut says = |start: &str| lines.any(|line| line.starts_with(start));
+    match step {
+        // It never says anything.
+        Step::Stop if output.succeeded() => return Ok(()),
+        Step::Clear | Step::Uninstall if output.succeeded() && says("Success") => return Ok(()),
+        Step::Start if output.succeeded() && says("Events injected:") => return Ok(()),
+        _ if is_cut_off(&output) => return Err(unknown(lost(device), &output)),
+        _ => {}
     }
     let message = format!("{package} on {} {}.", device.serial, step.failure());
     Err(with_output(
@@ -200,8 +202,13 @@ pub(crate) fn start_activity(
         .iter()
         .any(|start| line.starts_with(start))
     });
-    if output.succeeded() && complaint.is_none() {
-        return Ok(());
+    if complaint.is_none() {
+        if output.succeeded() && said.lines().any(|line| line.trim().starts_with(STARTING)) {
+            return Ok(());
+        }
+        if is_cut_off(&output) {
+            return Err(unknown(lost(device), &output));
+        }
     }
     let message = format!("Nothing was opened on {}.", device.serial);
     Err(with_output(Error::new(Code::OpenFailed, message), &output))
@@ -224,15 +231,35 @@ pub(crate) fn change(
     // it is cut off.
     command.env("ADB_INSTALL_DEFAULT_INCREMENTAL", "0");
     let output = adb.run_command(&mut command, OUTPUT_LIMIT, session)?;
-    let mut error = match output.ending {
-        Ending::Canceled | Ending::TimedOut => adb::failure(output.ending, Code::AdbFailed),
-        _ => match adb::gone(&output, device) {
+    let error = match output.ending {
+        Ending::Exited(_) => match adb::gone(&output, device) {
             Some(error) => error,
+            None if is_cut_off(&output) && !output.succeeded() => lost(device),
             None => return Ok(output),
         },
+        ending => adb::failure(ending, Code::AdbFailed),
     };
+    Err(unknown(error, &output))
+}
+
+/// Whether nothing came back that would tell how the command ended. If the connection breaks
+/// while it runs, adb is silent and ends with 255, or with 0 for Android 6 and older.
+fn is_cut_off(output: &Output) -> bool {
+    matches!(output.ending, Ending::Exited(0 | 255))
+        && catalog::text(output)
+            .lines()
+            .map(str::trim)
+            .all(|line| line.is_empty() || line.starts_with(STARTING))
+}
+
+fn lost(device: &Device) -> Error {
+    let message = format!("The connection to {} broke off.", device.serial);
+    Error::new(Code::DeviceNotReady, message).with("serial", device.serial.as_str())
+}
+
+fn unknown(mut error: Error, output: &Output) -> Error {
     error.message += " The device may have done it anyway.";
-    Err(with_output(error, &output).with("outcome", "unknown"))
+    with_output(error, output).with("outcome", "unknown")
 }
 
 /// Adds the end of what adb said, where the reason is.

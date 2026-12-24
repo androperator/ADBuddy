@@ -123,7 +123,7 @@ fn refused(device: &Device, reason: &str) -> Error {
 /// versions of adb write the file's name before that, which can hold any text.
 fn reason(said: &str) -> Option<&str> {
     let line = said.lines().map(str::trim).find(|line| {
-        ["Failure [", "adb: failed to install "]
+        ["Failure [", "adb: failed to install ", "Failed to install "]
             .iter()
             .any(|start| line.starts_with(start))
     })?;
@@ -178,6 +178,11 @@ mod tests {
             (
                 "\tpkg: /data/local/tmp/a.apk\nFailure [INSTALL_FAILED_DEXOPT]\r\n",
                 Some("INSTALL_FAILED_DEXOPT"),
+            ),
+            // adb of the time of Android 7.
+            (
+                "Failed to install /w/a.apk: Failure [INSTALL_FAILED_OLDER_SDK]",
+                Some("INSTALL_FAILED_OLDER_SDK"),
             ),
             ("/w/Failure [X].apk: 1 file pushed.\nSuccess", None),
             ("Failure [", None),

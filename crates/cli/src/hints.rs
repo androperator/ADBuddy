@@ -160,11 +160,7 @@ fn for_refused(reason: Option<&Value>) -> String {
              which deletes its data, so ask the user."
         }
         Some("INSTALL_PARSE_FAILED_NO_CERTIFICATES") => "The APK is not signed. Sign it first.",
-        Some(_) => "details.adbOutput has all that the device said about it.",
-        None => {
-            "details.adbOutput has what adb said. Run adbuddy devices to see whether the device \
-             still answers, and try once more if it does."
-        }
+        _ => "details.adbOutput has all that the device said about it.",
     }
     .into()
 }
@@ -206,7 +202,7 @@ fn next_step(error: &Error) -> Option<String> {
             "The files of this AVD are gone, but an emulator still runs it. Choose another name, or \
              ask the user to close that emulator."
         }
-        Code::Timeout | Code::Canceled | Code::DeviceNotReady if is("outcome", "unknown") => {
+        _ if is("outcome", "unknown") => {
             "See what is on the device before you run this again: it may have been done. adbuddy \
              devices shows whether the device answers."
         }
@@ -1060,10 +1056,10 @@ mod tests {
                 json!({ "license": true }),
             ),
             ("unknown", Canceled, json!({ "outcome": "unknown" })),
+            ("unknown", InstallFailed, json!({ "outcome": "unknown" })),
             ("", NoForegroundApp, json!({})),
             ("", ApkInvalid, json!({ "file": "/a.apk" })),
             ("", ApkNotLaunchable, json!({})),
-            ("", InstallFailed, json!({ "reason": null })),
             (
                 "newer",
                 InstallFailed,

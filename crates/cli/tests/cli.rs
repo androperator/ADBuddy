@@ -1938,7 +1938,9 @@ fn a_mirror_matches_the_contract() {
 fn car(scenario: &str, tunnel: &str) -> Fixture {
     let fixture = Fixture::listing(
         &[PHONE],
-        &format!("case \"$*\" in\n{tunnel}\n*'forward tcp:0 tcp:5277') echo 5999;;\nesac"),
+        &format!(
+            "case \"$*\" in\n{tunnel}\n*'forward tcp:0 tcp:5277') echo 5999;;\n*'shell am start '*) echo 'Starting: Intent';;\nesac"
+        ),
     );
     fixture.write("leases/made-for-tests", "");
     fixture.add_head_unit(scenario);

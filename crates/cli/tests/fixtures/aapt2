@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stands in for the SDK's aapt2, at sdk/build-tools/VERSION/aapt2. Each version runs its own
+# scenario, `aapt2-VERSION`.
+version=$(basename "$(dirname "$0")")
+folder=$(dirname "$0")/../../..
+echo "$*" >>"$folder/aapt2"
+. "$folder/aapt2-$version"

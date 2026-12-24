@@ -892,7 +892,8 @@ esac; done\n",
         &format!(
             "#!/bin/sh\ncase \"$*\" in
 *dumpsys*) echo ' mFocusedApp=A{{1 u0 com.front/.Main t1}}'; exit;;
-*install*|*shell*) echo changed >>'{}'; echo Success; exit;;
+*install*|*shell*) echo changed >>'{}'
+  echo Success; echo 'Events injected: 1'; echo 'Starting: Intent'; exit;;
 esac
 printf 'List of devices attached\\nPHONE1 device model:M transport_id:1\\n\\n'\n",
             log.display()

@@ -40,14 +40,8 @@ fn phones_with(phones: &[&str], more: &str, device: &str) -> Fixture {
 /// Has `aapt2` in the newest build tools do this.
 fn add_aapt2(fixture: &Fixture, scenario: &str) {
     for (version, scenario) in [("9.0.0", "exit 9"), ("36.0.0", scenario)] {
-        let name = format!("sdk/build-tools/{version}/aapt2");
-        let folder = fixture.root.display();
-        fixture.write(
-            &name,
-            format!("#!/bin/sh\nfolder='{folder}'\necho \"$*\" >>\"$folder/aapt2\"\n{scenario}\n"),
-        );
-        let program = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(fixture.path(&name), program).unwrap();
+        fixture.link("aapt2", &format!("sdk/build-tools/{version}/aapt2"));
+        fixture.write(&format!("aapt2-{version}"), scenario);
     }
 }
 
@@ -337,6 +331,44 @@ fn a_device_that_goes_away_leaves_the_outcome_open() {
     assert_eq!(reply.error("TIMEOUT")["details"]["outcome"], "unknown");
 }
 
+/// The connection breaks while the device's shell runs something. adb does not say so.
+#[test]
+fn a_connection_that_breaks_leaves_the_outcome_open() {
+    let clear: &[&str] = &["app", "clear", "com.a"];
+    let uninstall = &["app", "uninstall", "com.a"][..];
+    let start = &["app", "start", "com.a"][..];
+    let link = &["open-link", "app:x"][..];
+    let begins = "am() { echo 'Starting: Intent { dat=Error: }'; exit 255; }";
+    for (args, more, device) in [
+        (clear, "", "pm() { exit 255; }"),
+        (uninstall, "exit 255", ""),
+        (start, "", "monkey() { exit 255; }"),
+        (&["app", "stop", "com.a"], "", "am() { exit 255; }"),
+        (link, "", "am() { exit 255; }"),
+        (link, "", begins),
+        // Android 6 and older have no exit status to miss.
+        (clear, "", "pm() { exit 0; }"),
+        (start, "", "monkey() { exit 0; }"),
+        (link, "", "am() { exit 0; }"),
+        // adb itself is killed.
+        (clear, "kill -9 $$", ""),
+    ] {
+        let fixture = phone_with(more, device);
+        let reply = fixture.does(args);
+        assert_eq!(reply.exit, Some(1), "{args:?} {device}");
+        let error = &reply.json["error"];
+        let code = if more.starts_with("kill") {
+            "ADB_FAILED"
+        } else {
+            "DEVICE_NOT_READY"
+        };
+        assert_eq!(error["code"], code, "{args:?} {device}");
+        assert_eq!(error["details"]["outcome"], "unknown", "{args:?} {device}");
+        let hint = error["hint"].as_str().unwrap();
+        assert!(hint.contains("may have been done"), "{hint}");
+    }
+}
+
 #[test]
 fn installs_on_several_devices_at_once() {
     let phones: Vec<String> = (1..=3)
@@ -482,7 +514,7 @@ fn says_when_a_link_opened_nothing() {
         ("am() { echo 'java.lang.SecurityException: no' >&2; }", true),
         ("am() { return 1; }", true),
         (
-            "am() { echo 'Warning: Activity not started, intent has been delivered'; }",
+            "am() { echo 'Starting: Intent { }'; echo 'Warning: Activity not started, intent has been delivered'; }",
             false,
         ),
     ] {
