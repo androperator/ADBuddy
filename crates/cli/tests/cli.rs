@@ -1271,7 +1271,7 @@ impl Watch {
     fn unread(scenario: &str) -> Self {
         let fixture = Fixture::new(&format!(
             "if [ \"$1\" = track-devices ]; then echo $$ >\"$folder/pid\"; \
-             exec cat \"$folder/feed\"; fi\n{scenario}"
+             exec <\"$folder/feed\"; echo yes >\"$folder/opened\"; exec cat; fi\n{scenario}"
         ));
         let feed = std::ffi::CString::new(fixture.path("feed").to_str().unwrap()).unwrap();
         // SAFETY: the path is a terminated string.
@@ -1291,8 +1291,12 @@ impl Watch {
 
     /// Waits until adb runs. It ends when the result is dropped, as if its server had.
     fn server(&self) -> File {
+        let _ = fs::remove_file(self.fixture.path("opened"));
         let feed = self.fixture.path("feed");
-        OpenOptions::new().write(true).open(feed).unwrap()
+        let server = OpenOptions::new().write(true).open(feed).unwrap();
+        // If this end were closed before the other is open, macOS could leave that waiting.
+        self.fixture.wait_for("opened");
+        server
     }
 
     #[track_caller]
