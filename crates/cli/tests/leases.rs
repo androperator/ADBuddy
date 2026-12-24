@@ -526,7 +526,7 @@ fn only_one_of_two_makes_an_avd() {
     );
 }
 
-// The guard
+// Changing a device
 
 /// Compares with the saved refusal that the Mac app's tests read. What differs from run to
 /// run is taken from there. After an intended change, copy the new text into the file.
@@ -643,6 +643,8 @@ fn only_the_holder_may_change_a_leased_device() {
     assert_eq!(mirror(&[], Some(lease))["code"], "PHONE_ON_HOLD");
     assert_eq!(mirror(&["--view-only"], None), Value::Null);
 }
+
+// The guard
 
 /// A folder with the guard, and an `adb` that says how it was called.
 struct Guard {

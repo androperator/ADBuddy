@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::args::MirrorArgs;
 use crate::{cancel_on_signal, choice, input, lease, reply};
 
-/// For everything before the window.
+/// For finding the device. Asking for its lease has a time limit of its own.
 const PREPARING: Duration = Duration::from_secs(15);
 
 pub fn run(args: &MirrorArgs) -> Result<Value> {
