@@ -24,6 +24,8 @@ use super::{for_error, tests};
 
 const BROKEN: &str = "leases/Other.json";
 const PHONE: &str = "PHONE1";
+/// How many threads split the longest parts.
+const SHARES: usize = 4;
 const FIVE_MINUTES: i64 = 5 * 60 * 1000 + 1000;
 
 /// What hints decide by.
@@ -430,8 +432,16 @@ fn found(all: Vec<(String, Value)>, name: &str) -> Value {
     found.unwrap_or_else(|| panic!("{name}")).1
 }
 
+/// Picks the same situations whatever others there are.
+fn hash(text: &str) -> usize {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    (hash >> 16) as usize
+}
+
 /// Everything on record, beside every emulator, with something broken.
-fn any_situation(findings: &mut Findings) {
+fn any_situation(findings: &mut Findings, share: usize) {
     let faults = [
         "",
         "adb",
@@ -448,21 +458,19 @@ fn any_situation(findings: &mut Findings) {
     let single = single.map(|(name, record)| (name, json!({ "P": record })));
     let mut all: Vec<_> = single.chain(crowds()).collect();
     all.push(("no record at all".into(), json!({})));
-    let mut count = 0;
     for (record_name, records) in &all {
         for (device_name, device) in devices() {
             for fault in faults {
                 for operation in operations() {
-                    count += 1;
+                    let name = format!("{record_name} | {device_name} | {fault}");
                     // All of them take many minutes.
-                    if count % 101 != 0 {
+                    if hash(&format!("{name} {operation}")) % (101 * SHARES) != 101 * share {
                         continue;
                     }
                     let faults: Vec<_> = [fault].into_iter().filter(|it| !it.is_empty()).collect();
                     let scenario = json!({
                         "records": records, "world": world(&device, json!({ "faults": faults })),
                     });
-                    let name = format!("{record_name} | {device_name} | {fault}");
                     findings.check(&name, &|| Situation::new(&scenario), &operation);
                 }
             }
@@ -473,7 +481,7 @@ fn any_situation(findings: &mut Findings) {
 type Act = fn(&Situation, u32) -> Box<dyn Fn(&Simulation)>;
 
 /// Launches that go wrong in every way, and are interrupted at every step.
-fn any_launch(findings: &mut Findings) {
+fn any_launch(findings: &mut Findings, share: usize) {
     let ready = found(records(), "ready lease, adopted");
     let idle = found(records(), "idle");
     let plans = [
@@ -509,7 +517,7 @@ fn any_launch(findings: &mut Findings) {
         ("nothing", json!({ "P": ready }), &operations()[16]),
         ("other emulator", json!({ "P": ready }), &operations()[16]),
     ];
-    for plan in &plans {
+    for plan in plans.iter().skip(share).step_by(SHARES) {
         for (from, records, operation) in &starts {
             // An exit is certain only if the program is known to stay in its group.
             for is_known in [true, false] {
@@ -696,16 +704,25 @@ fn phones(findings: &mut Findings) {
 
 #[test]
 fn a_hint_is_true_and_helps() {
-    let parts: [fn(&mut Findings); 5] =
-        [any_launch, others_meanwhile, ports, phones, any_situation];
+    type Part = Box<dyn Fn(&mut Findings) + Send>;
+    let mut parts: Vec<Part> = vec![
+        Box::new(others_meanwhile),
+        Box::new(ports),
+        Box::new(phones),
+    ];
+    for share in 0..SHARES {
+        parts.push(Box::new(move |findings| any_launch(findings, share)));
+        parts.push(Box::new(move |findings| any_situation(findings, share)));
+    }
     let findings = std::thread::scope(|scope| {
-        let parts = parts.map(|part| {
+        let start = |part: Part| {
             scope.spawn(move || {
                 let mut findings = Findings::default();
                 part(&mut findings);
                 findings
             })
-        });
+        };
+        let parts: Vec<_> = parts.into_iter().map(start).collect();
         let mut all = Findings::default();
         for part in parts {
             all.add(part.join().unwrap());
