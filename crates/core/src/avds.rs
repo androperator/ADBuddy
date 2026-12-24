@@ -254,12 +254,18 @@ pub fn disk_bytes(folder: &Path) -> Option<u64> {
     let mut folders = vec![folder.to_owned()];
     // A file with several names is there only once.
     let mut counted = HashSet::new();
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(folder).ok()? {
+    while let Some(next) = folders.pop() {
+        let entries = match std::fs::read_dir(&next) {
+            Ok(entries) => entries,
+            // A running emulator removes folders.
+            Err(error) if error.kind() == ErrorKind::NotFound && next != folder => continue,
+            Err(_) => return None,
+        };
+        for entry in entries {
             let entry = entry.ok()?;
             let data = match entry.metadata() {
                 Ok(data) => data,
-                // A running emulator removes files.
+                // And files.
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
                 Err(_) => return None,
             };

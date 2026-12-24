@@ -51,6 +51,11 @@ fn agrees_with_status_and_recover() {
                 let ask = |operation| run(&records, device, changes, operation);
                 let marks = ask(json!({ "name": "marks" }))["ok"].clone();
                 let status = ask(json!({ "name": "status" }))["ok"].clone();
+                assert_eq!(
+                    marks.as_array().map(Vec::len),
+                    status["avds"].as_array().map(Vec::len),
+                    "{about}"
+                );
                 for (mark, avd) in marks.as_array().unwrap().iter().zip(
                     status["avds"]
                         .as_array()

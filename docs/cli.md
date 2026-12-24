@@ -369,8 +369,8 @@ after the command, and after the terminal is closed.
 - If Android is not up in time, or you cancel, the emulator goes on. `details` has its `avd`,
   its `log`, and its `serial` if it has one.
 - If the emulator ends early (`EMULATOR_START_FAILED` with `details.exited`), `details` also has
-  `emulatorOutput`, the end of its log, and `wasUp`: whether Android had started by then, or
-  somebody closed the window. Then starting it once more is not likely to help.
+  `emulatorOutput`, the end of its log, and `wasUp`: whether Android had started by then. If so,
+  somebody may have closed the window.
 - `emulator stop NAME`, or `--device SERIAL`, returns once adb no longer lists the
   emulator. `data` has `avd`, `serial` and `stopped`. It stops only emulators that run one of
   this account's AVDs.

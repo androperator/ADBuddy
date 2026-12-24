@@ -362,7 +362,6 @@ fn says_that_it_has_leases() {
     );
 }
 
-/// Agents often stop a command that takes long, and starting the adb server can.
 /// The file and what is in it.
 fn lease_pixel(fixture: &Fixture, until: &str) -> (PathBuf, Value) {
     let record = json!({
@@ -457,6 +456,7 @@ fn the_list_of_avds_says_who_has_them() {
     assert_eq!(data["avds"][0]["name"], "Pixel");
 }
 
+/// Agents often stop a command that takes long, and starting the adb server can.
 #[test]
 fn a_cancel_while_the_adb_server_starts_changes_nothing() {
     let fixture = Fixture::new();

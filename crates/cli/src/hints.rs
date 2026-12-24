@@ -405,6 +405,10 @@ fn next_step(error: &Error) -> Option<String> {
                 names.stop()
             ));
         }
+        Code::EmulatorStartFailed if on("wasUp") => {
+            "Android had started, so somebody may have closed the emulator. Ask the user before \
+             you start it again, or use another AVD."
+        }
         Code::EmulatorStartFailed => {
             "Read details.log, the emulator's output, for the cause. Nothing was left behind, so \
              you can start it once more. If it exits again, use another AVD and report the cause \
