@@ -5,7 +5,6 @@
 
 use std::fs::File;
 use std::io;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -18,7 +17,7 @@ use crate::avds::{self, Avd, AvdList};
 use crate::catalog::Tools;
 use crate::devices::{self, Device, Kind};
 use crate::host::Host;
-use crate::process::spawn_lock;
+use crate::process;
 use crate::{Code, Error, Result};
 
 const POLL: Duration = Duration::from_secs(1);
@@ -416,7 +415,7 @@ fn pause(session: Session) -> Result<()> {
 
 /// Starts the emulator so that it outlives this process and its terminal.
 fn launch(emulator: &Path, list: &AvdList, avd: &Avd, request: &Start) -> Result<(Child, String)> {
-    let (log, output) = create_log()
+    let (log, output) = process::create_log("emulator")
         .map_err(|error| start_failed(avd, format!("Could not create its log: {error}")))?;
     let run = |output: File| -> io::Result<Child> {
         let mut command = Command::new(emulator);
@@ -428,20 +427,7 @@ fn launch(emulator: &Path, list: &AvdList, avd: &Avd, request: &Start) -> Result
             .stdin(Stdio::null())
             .stdout(output.try_clone()?)
             .stderr(output);
-        // SAFETY: both calls may be made between fork and exec, and take no pointers.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGCHLD] {
-                    libc::signal(signal, libc::SIG_DFL);
-                }
-                Ok(())
-            });
-        }
-        let _starting = spawn_lock();
-        command.spawn()
+        process::spawn_detached(&mut command)
     };
     let child = run(output).map_err(|error| {
         let _ = std::fs::remove_file(&log);
@@ -449,27 +435,6 @@ fn launch(emulator: &Path, list: &AvdList, avd: &Avd, request: &Start) -> Result
         start_failed(avd, message)
     })?;
     Ok((child, log.to_string_lossy().into_owned()))
-}
-
-/// A new file that only this account can read.
-fn create_log() -> io::Result<(PathBuf, File)> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let folder = std::env::temp_dir();
-    for number in 0.. {
-        let name = format!("adbuddy-emulator-{}-{number}.log", std::process::id());
-        let path = folder.join(name);
-        let mut options = File::options();
-        match options
-            .append(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            file => return file.map(|file| (path, file)),
-        }
-    }
-    unreachable!("there are more numbers than files")
 }
 
 fn start_failed(avd: &Avd, message: String) -> Error {

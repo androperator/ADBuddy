@@ -281,6 +281,23 @@ fn next_step(error: &Error) -> Option<String> {
             "details.recorderOutput has the reason. If the device restarted or was busy, try once \
              more."
         }
+        Code::DroidsimNotSetUp => {
+            "Tell the user what is missing. DroidSim is a part of Google's Android CLI, which \
+             adbuddy does not install. Without it, use an emulator."
+        }
+        Code::DroidsimAlreadyOpen => {
+            "The window can be somebody else's. If you opened it, close it with `adbuddy droidsim \
+             stop INSTANCE`, with the name in details.instance. If not, choose another --profile."
+        }
+        Code::DroidsimFailed if is("step", "adbd") => {
+            "The app itself is not affected. `adbuddy droidsim stop INSTANCE` closes its window and \
+             what is left of it."
+        }
+        Code::DroidsimFailed if is("step", "app") => {
+            "`adbuddy droidsim profiles` lists what --profile can be. If the app itself crashed, \
+             DroidSim may lack something that it needs: try it on an emulator."
+        }
+        Code::DroidsimFailed => "Try once more. If it fails again, report the message to the user.",
         Code::HeadUnitNotInstalled if has("hasSdk") => {
             "Say where the Android SDK is with --sdk or ANDROID_HOME, or install one with Android \
              Studio."
@@ -1100,6 +1117,11 @@ mod tests {
             ),
             ("verify", DeviceSettingFailed, json!({ "step": "verify" })),
             ("refresh", DeviceSettingFailed, json!({ "step": "refresh" })),
+            ("", DroidsimNotSetUp, json!({})),
+            ("", DroidsimAlreadyOpen, json!({ "instance": "x" })),
+            ("", DroidsimFailed, json!({ "step": "quit" })),
+            ("app", DroidsimFailed, json!({ "step": "app" })),
+            ("adbd", DroidsimFailed, json!({ "step": "adbd" })),
             ("", HeadUnitNotInstalled, json!({})),
             ("no SDK", HeadUnitNotInstalled, json!({ "hasSdk": false })),
             ("failed", HeadUnitNotInstalled, json!({ "license": false })),

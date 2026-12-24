@@ -47,6 +47,11 @@ pub enum Code {
     /// The program that shows and records screens is not a part of this app.
     RecorderMissing,
     MirrorFailed,
+    DroidsimNotSetUp,
+    /// The same app is open with the same profile.
+    DroidsimAlreadyOpen,
+    /// `details.step` did not work, or the app in the window ended with an error.
+    DroidsimFailed,
     /// The Desktop Head Unit ended with an error, or `details.step` did not work.
     HeadUnitFailed,
     HeadUnitNotInstalled,
