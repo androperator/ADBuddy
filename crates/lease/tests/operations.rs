@@ -1719,3 +1719,32 @@ fn dying_while_an_avd_is_changed_leaves_no_record() {
         }
     }
 }
+
+#[test]
+fn a_folder_that_a_record_is_about_stays() {
+    // P's files are elsewhere, and its usual folder belongs to a lease on a lost AVD.
+    let it = without_records("nothing", json!({}));
+    let elsewhere = json!([{ "name": "P", "path": "/elsewhere/P", "playStore": false }]);
+    it.world.replace("avdList", elsewhere);
+    let mut other = record("ready lease, adopted");
+    other["avd"] = "Q".into();
+    other["path"] = "/avds/P.avd".into();
+    std::fs::write(it.store.root().join("leases/Q.json"), other.to_string()).unwrap();
+    for operation in [delete(), create("P", true)] {
+        let result = it.run(&operation);
+        assert_eq!(result["code"], "LEASE_RESERVED", "{operation}: {result}");
+        assert_eq!(result["details"]["avd"], "Q");
+        assert_eq!(it.world.events(), [""; 0]);
+    }
+}
+
+#[test]
+fn a_new_avd_does_not_get_the_name_of_a_deleted_one_that_runs() {
+    let it = without_records("other emulator", json!({}));
+    it.world.replace("avdList", json!([]));
+    it.world
+        .replace("missing", json!(["/avds/P.ini", "/avds/P.avd"]));
+    let result = it.run(&create("P", false));
+    assert_eq!(result["code"], "EMULATOR_ALREADY_RUNNING", "{result}");
+    assert_eq!(result["details"]["deleted"], true, "{result}");
+}
