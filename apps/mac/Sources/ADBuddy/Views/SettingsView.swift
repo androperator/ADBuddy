@@ -184,7 +184,7 @@ private struct EmulatorSettingsView: View {
         Form {
             Section("Node.js") {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Node.js 24 or newer is required to create and delete emulators.")
+                    Text("Android Auto needs Node.js 24 or newer. Emulator tweaks need Node.js 22 or newer.")
                     Link("Node.js installation instructions", destination: URL(string: "https://nodejs.org/en/download")!)
                     TextField("Node executable path", text: $preferences.emulatorNodePath, prompt: Text("Find automatically"))
                     Text("Leave blank to find Node automatically. If it isn’t found, enter the full path to the node executable.")
@@ -228,9 +228,9 @@ private struct EmulatorSettingsView: View {
                 let invocation = try EmulatorHelperInvocation.resolve(
                     configuration: preferences.emulatorHelperConfiguration,
                     sdk: AndroidSDK(rootPath: "", adbPath: "", source: .standardLocation))
-                let version = try await EmulatorCreationService(invocation: invocation).check()
+                let version = try await DesktopHeadUnitService(invocation: invocation).check()
                 guard !Task.isCancelled else { return }
-                helperStatus = "Node.js is ready for emulator creation."
+                helperStatus = "Node.js is ready for Android Auto."
                 diagnosticDetails = "Helper: \(version.version)\n\(invocation.script)\nNode: \(invocation.node)"
             } catch {
                 guard !Task.isCancelled else { return }

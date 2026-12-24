@@ -153,13 +153,14 @@ public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
     static let recordingStopped = Self(message: "The recording stopped unexpectedly.")
     static let noSettings = Self(message: "ADBuddy could not read or save its capture settings.")
     static let noVirtualDevices = Self(message: "ADBuddy could not read its emulator list.")
+    static let noCatalog = Self(message: "ADBuddy could not read what the Android SDK offers.")
     static let emulatorCommandStopped = Self(message: "ADBuddy stopped unexpectedly while it changed the emulator.")
     static let noScreenshot = Self(message: "The screenshot stopped unexpectedly.")
 }
 
 /// The `adbuddy` command inside the app. See `docs/cli.md` in the repository for what it answers.
 public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording, DeviceMirroring, CaptureSettingsKeeping,
-    EmulatorControlling {
+    EmulatorControlling, EmulatorCreating {
     private let executablePath: String
     private let runner = ProcessRunner()
 
@@ -254,18 +255,52 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         return result.mapError(\.ofClearing)
     }
 
-    private func changeEmulator(_ arguments: [String]) async -> Result<Void, CommandLineToolError> {
-        await reply(to: arguments, orElse: .emulatorCommandStopped).flatMap(\.success)
+    public func hardwareProfiles(
+        with tools: EmulatorToolchain
+    ) async -> Result<[EmulatorHardwareProfile], CommandLineToolError> {
+        await reply(to: ["emulator", "profiles", "--sdk=\(tools.sdk.rootPath)"], java: tools.javaHome, orElse: .noCatalog)
+            .flatMap { $0.hardwareProfiles ?? .failure(.noCatalog) }
+    }
+
+    public func systemImages(
+        includingDownloads: Bool, with tools: EmulatorToolchain
+    ) async -> Result<[EmulatorSystemImage], CommandLineToolError> {
+        let arguments = ["emulator", "images", "--sdk=\(tools.sdk.rootPath)"] + (includingDownloads ? [] : ["--installed"])
+        return await reply(to: arguments, java: tools.javaHome, orElse: .noCatalog)
+            .flatMap { $0.systemImages ?? .failure(.noCatalog) }
+    }
+
+    public func installSystemImageAcceptingLicenses(
+        _ id: String, with tools: EmulatorToolchain
+    ) async -> Result<Void, CommandLineToolError> {
+        await changeEmulator(
+            ["emulator", "install-image", "--sdk=\(tools.sdk.rootPath)", "--accept-licenses", "--", id], java: tools.javaHome
+        )
+    }
+
+    public func createEmulator(
+        _ request: EmulatorCreationRequest, with tools: EmulatorToolchain
+    ) async -> Result<Void, CommandLineToolError> {
+        await changeEmulator([
+            "emulator", "create", "--sdk=\(tools.sdk.rootPath)", "--image=\(request.imageID)",
+            "--profile=\(request.profileID)", "--storage=\(request.storageGB)G", "--", request.name,
+        ], java: tools.javaHome)
+    }
+
+    private func changeEmulator(_ arguments: [String], java: String = "") async -> Result<Void, CommandLineToolError> {
+        await reply(to: arguments, java: java, orElse: .emulatorCommandStopped).flatMap(\.success)
     }
 
     /// The only answer of a command that has just one.
     private func reply(
-        to arguments: [String], orElse stopped: CommandLineToolError
+        to arguments: [String], java: String = "", orElse stopped: CommandLineToolError
     ) async -> Result<CommandLineReply, CommandLineToolError> {
         guard FileManager.default.isExecutableFile(atPath: executablePath) else {
             return .failure(.missing)
         }
-        let result = await runner.run(executablePath: executablePath, arguments: arguments)
+        let environment = java.isEmpty ? nil
+            : ProcessInfo.processInfo.environment.merging(["JAVA_HOME": java]) { $1 }
+        let result = await runner.run(executablePath: executablePath, arguments: arguments, environment: environment)
         return CommandLineReply(line: result.standardOutput).map { .success($0) } ?? .failure(stopped)
     }
 
@@ -524,6 +559,18 @@ struct CommandLineReply: Sendable {
         return decoded(StartedEmulator.self).map { .success($0.serial) }
     }
 
+    /// Nil if the line is not about hardware profiles.
+    var hardwareProfiles: Result<[EmulatorHardwareProfile], CommandLineToolError>? {
+        if let failure { return .failure(failure) }
+        return decoded(ProfileList.self).map { .success($0.profiles) }
+    }
+
+    /// Nil if the line is not about system images.
+    var systemImages: Result<[EmulatorSystemImage], CommandLineToolError>? {
+        if let failure { return .failure(failure) }
+        return decoded(ImageList.self).map { .success($0.images) }
+    }
+
     /// Nil if the line is not about a screenshot.
     var screenshot: ScreenshotResult? {
         if let failure { return .failure(failure) }
@@ -643,6 +690,10 @@ struct CommandLineReply: Sendable {
     }
 
     private struct StartedEmulator: Decodable { let serial: String }
+
+    private struct ProfileList: Decodable { let profiles: [EmulatorHardwareProfile] }
+
+    private struct ImageList: Decodable { let images: [EmulatorSystemImage] }
 
     private struct Window: Decodable { let pid: Int32 }
 

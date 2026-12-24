@@ -2886,6 +2886,36 @@ fn devices_match_the_contract() {
 }
 
 #[test]
+fn what_the_sdk_offers_matches_the_contract() {
+    let fixture = Fixture::new("");
+    let tool = |name: &str, answer: &str| {
+        let file = format!("sdk/cmdline-tools/latest/bin/{name}");
+        fixture.write(&file, &format!("#!/bin/sh\ncat <<'END'\n{answer}\nEND\n"));
+        let program = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(fixture.path(&file), program).unwrap();
+    };
+    tool(
+        "avdmanager",
+        "Available devices definitions:\n\
+        id: 0 or \"tv_4k\"\n    Name: Television (4K)\n    OEM : Google\n    Tag : android-tv\n\
+        ---------\nid: 1 or \"Galaxy Nexus\"\n    Name: Galaxy Nexus\n    OEM : ",
+    );
+    tool(
+        "sdkmanager",
+        "Installed packages:\n\
+        \x20 system-images;android-35-ext15;default;x86_64 | 2.0.0 | Plain | system-images/y\n\n\
+        Available Packages:\n\
+        \x20 system-images;android-37.2;android-tv;arm64-v8a | 1 | TV",
+    );
+    let sdk = format!("--sdk={}", fixture.path("sdk").display());
+    for what in ["profiles", "images"] {
+        let output = fixture.command(&["emulator", what, &sdk]).output().unwrap();
+        let answer = String::from_utf8(output.stdout).unwrap();
+        matches_contract(&fixture, &format!("emulator-{what}.json"), &answer);
+    }
+}
+
+#[test]
 fn a_screenshot_matches_the_contract() {
     let fixture = studio(PHONE, DRAW);
     let output = fixture.studio_command(&EVERYTHING).output().unwrap();

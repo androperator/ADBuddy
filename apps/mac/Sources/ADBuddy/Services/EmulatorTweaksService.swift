@@ -28,7 +28,7 @@ struct EmulatorTweaksStatus: Decodable, Sendable {
 
 struct EmulatorTweaksService: Sendable {
     enum Command: String { case status, apply, restore }
-    typealias Execute = EmulatorCreationService.Execute
+    typealias Execute = EmulatorHelperClient.Execute
     let sdk: AndroidSDK
     let node: String
     let bundleURL: URL

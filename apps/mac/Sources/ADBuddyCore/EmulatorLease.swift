@@ -130,10 +130,6 @@ public enum EmulatorLeaseMessage {
             return "Emulators are paused for maintenance on this Mac. Try again when it is over."
         case "LEASE_LOCK_TIMEOUT":
             return "Another program is changing emulators on this Mac. Try again in a moment."
-        case "LEASE_NOT_GONE" where details.name != nil, "LEASE_COMMAND_TIMEOUT" where details.name != nil:
-            // Only creating and deleting report a name.
-            let output = details.stderr?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return "Creating or deleting \(details.name ?? "the emulator") did not finish cleanly, so its files may be incomplete.\(output.isEmpty ? "" : "\n\n\(output.suffix(800))")"
         case "LEASE_NOT_GONE":
             return "ADBuddy could not confirm that \(details.avd ?? "the emulator") has stopped. Check its window, then try again."
         case "LEASE_ENDPOINT_MISMATCH":

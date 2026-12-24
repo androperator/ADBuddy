@@ -16,7 +16,7 @@ final class DesktopHeadUnitTests: XCTestCase {
 
     func testStatusDecodesThroughHelperContract() async throws {
         let invocation = EmulatorHelperInvocation(node: "/node", script: "/helper", environment: [:])
-        let service = EmulatorCreationService(invocation: invocation) { executable, arguments, _ in
+        let service = DesktopHeadUnitService(invocation: invocation) { executable, arguments, _ in
             XCTAssertEqual(executable, "/node")
             XCTAssertEqual(arguments, ["/helper", "dhu-status"])
             return ProcessResult(standardOutput: Data(#"{"protocolVersion":1,"ok":true,"data":{"executable":"/sdk/extras/google/auto/desktop-head-unit","installed":false,"executableReady":false}}"#.utf8), standardError: Data(), exitStatus: 0, durationMilliseconds: 1, failureDescription: nil, wasCancelled: false)
@@ -29,7 +29,7 @@ final class DesktopHeadUnitTests: XCTestCase {
 
     func testLaunchUsesInputProtectionAndPreservesDeviceAndEnvironment() async throws {
         let invocation = EmulatorHelperInvocation(node: "/node path", script: "/helper path", environment: ["ADB_PATH": "/sdk/adb"])
-        let service = EmulatorCreationService(invocation: invocation) { executable, arguments, environment in
+        let service = DesktopHeadUnitService(invocation: invocation) { executable, arguments, environment in
             XCTAssertEqual(executable, "/usr/bin/sandbox-exec")
             XCTAssertEqual(arguments, ["-p", DesktopHeadUnitInputProtection.profile, "/node path", "/helper path", "dhu-start", "phone-serial"])
             XCTAssertEqual(environment, invocation.environment)
@@ -42,7 +42,7 @@ final class DesktopHeadUnitTests: XCTestCase {
     }
 
     func testInputProtectionFailureDoesNotRetryUnrestricted() async {
-        let service = EmulatorCreationService(invocation: .init(node: "/node", script: "/helper", environment: [:])) { executable, _, _ in
+        let service = DesktopHeadUnitService(invocation: .init(node: "/node", script: "/helper", environment: [:])) { executable, _, _ in
             XCTAssertEqual(executable, DesktopHeadUnitInputProtection.executable)
             return ProcessResult(standardOutput: Data(), standardError: Data("policy rejected".utf8), exitStatus: 1, durationMilliseconds: 1, failureDescription: nil, wasCancelled: false)
         }

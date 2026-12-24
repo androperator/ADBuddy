@@ -117,7 +117,7 @@ public struct EmulatorHelperVersion: Decodable, Sendable {
 }
 
 public struct EmulatorCreationError: LocalizedError, Sendable {
-    public enum Kind: Sendable { case general, nodeRuntime, sdkCommandLineTools, alreadyRunning }
+    public enum Kind: Sendable { case general, nodeRuntime }
     public let message: String
     public let kind: Kind
     /// The helper's error code and details, when the helper reported the failure.
@@ -144,39 +144,23 @@ public struct EmulatorHelperErrorDetails: Decodable, Equatable, Sendable {
     public var avd: String?
     public var phone: String?
     public var serial: String?
-    /// The emulator that was being created or deleted, and what the SDK tool reported.
-    public var name: String?
-    public var stderr: String?
-    public var log: String?
     /// The record that blocked the action.
     public var file: String?
-    /// The emulator exited while it was starting.
-    public var exited = false
-    /// Only clearing the leftover record lets this emulator start again.
-    public var recover = false
     public var holder: EmulatorLeaseHolder?
 
-    public init(avd: String? = nil, log: String? = nil, exited: Bool = false, recover: Bool = false, holder: EmulatorLeaseHolder? = nil) {
+    public init(avd: String? = nil, holder: EmulatorLeaseHolder? = nil) {
         self.avd = avd
-        self.log = log
-        self.exited = exited
-        self.recover = recover
         self.holder = holder
     }
 
-    private enum Key: String, CodingKey { case avd, phone, serial, name, stderr, log, file, exited, recover, holder }
+    private enum Key: String, CodingKey { case avd, phone, serial, file, holder }
 
     public init(from decoder: Decoder) throws {
         guard let values = try? decoder.container(keyedBy: Key.self) else { return }
         avd = try? values.decode(String.self, forKey: .avd)
         phone = try? values.decode(String.self, forKey: .phone)
         serial = try? values.decode(String.self, forKey: .serial)
-        name = try? values.decode(String.self, forKey: .name)
-        stderr = try? values.decode(String.self, forKey: .stderr)
-        log = try? values.decode(String.self, forKey: .log)
         file = try? values.decode(String.self, forKey: .file)
-        exited = (try? values.decode(Bool.self, forKey: .exited)) ?? false
-        recover = (try? values.decode(Bool.self, forKey: .recover)) ?? false
         holder = try? values.decode(EmulatorLeaseHolder.self, forKey: .holder)
     }
 }

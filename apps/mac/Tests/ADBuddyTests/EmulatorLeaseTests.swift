@@ -36,7 +36,7 @@ final class EmulatorLeaseTests: XCTestCase {
         phone.phone = "serial"
         XCTAssertEqual(EmulatorLeaseMessage.text(code: "LEASE_HELD", details: phone), "This phone was left leased by “tests”.")
         for code in ["LEASE_HELD", "LEASE_RESERVED", "LEASE_CONFLICTING_RECORDS", "LEASE_NOT_GONE"] {
-            let text = EmulatorLeaseMessage.text(code: code, details: .init(avd: "New", recover: true, holder: stale))
+            let text = EmulatorLeaseMessage.text(code: code, details: .init(avd: "New", holder: stale))
             XCTAssertEqual(text?.contains("Clear"), false, code)
         }
     }
@@ -47,13 +47,5 @@ final class EmulatorLeaseTests: XCTestCase {
         details.serial = "emulator-5556"
         let text = EmulatorLeaseMessage.text(code: "ADB_QUERY_FAILED", message: "console timed out", details: details)
         XCTAssertEqual(text, "emulator-5556 did not answer, so ADBuddy cannot tell which emulators are in use.\n\nconsole timed out")
-    }
-
-    func testAnUnfinishedCreationOrDeletionSaysSo() {
-        var details = EmulatorHelperErrorDetails(recover: true)
-        details.name = "Pixel"
-        details.stderr = "Error: permission denied\n"
-        let text = EmulatorLeaseMessage.text(code: "LEASE_NOT_GONE", details: details)
-        XCTAssertEqual(text, "Creating or deleting Pixel did not finish cleanly, so its files may be incomplete.\n\nError: permission denied")
     }
 }

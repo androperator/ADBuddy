@@ -40,13 +40,10 @@ final class DesktopHeadUnitStore {
         connectionEnded = false
     }
 
-    private func service(sdk: AndroidSDK?, configuration: EmulatorHelperConfiguration) async throws -> EmulatorCreationService {
+    private func service(sdk: AndroidSDK?, configuration: EmulatorHelperConfiguration) async throws -> DesktopHeadUnitService {
         guard let sdk else { throw EmulatorCreationError("Locate an Android SDK in Settings before using Android Auto.") }
-        let service = EmulatorCreationService(invocation: try EmulatorHelperInvocation.resolve(configuration: configuration, sdk: sdk))
-        let version = try await service.check(requiresCatalogs: false)
-        guard version.capabilities?.contains("dhu") == true else {
-            throw EmulatorCreationError("The selected emulator helper does not support Android Auto. Select a DHU-capable helper in Settings → Emulators.")
-        }
+        let service = DesktopHeadUnitService(invocation: try EmulatorHelperInvocation.resolve(configuration: configuration, sdk: sdk))
+        try await service.check()
         return service
     }
 

@@ -517,6 +517,52 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertTrue(error.isRetryable)
         XCTAssertTrue(error.message.hasPrefix("a b cxx"))
         XCTAssertEqual(error.message.count, 1_000)
+
+    // MARK: Creating emulators
+
+    func testReadsWhatTheSDKOffers() async throws {
+        try write(#"""
+        printf '%s\n' "$@" "java=$JAVA_HOME" >"$folder/arguments"
+        case "$*" in *profiles*) cat "$contract/emulator-profiles.json";; *) cat "$contract/emulator-images.json";; esac
+        """#)
+        let sdk = AndroidSDK(rootPath: "/my sdk", adbPath: "/adb", source: .androidHome)
+        let tools = EmulatorToolchain(sdk: sdk, javaHome: " /my java ")
+        let profiles = try await tool.hardwareProfiles(with: tools).get()
+        XCTAssertEqual(try text("arguments"), "emulator\nprofiles\n--sdk=/my sdk\njava=/my java\n")
+        XCTAssertEqual(profiles, [
+            .init(id: "Galaxy Nexus", name: "Galaxy Nexus"),
+            .init(id: "tv_4k", name: "Television (4K)", manufacturer: "Google", tag: "android-tv"),
+        ])
+        let images = try await tool.systemImages(includingDownloads: true, with: tools).get()
+        XCTAssertEqual(try text("arguments"), "emulator\nimages\n--sdk=/my sdk\njava=/my java\n")
+        XCTAssertEqual(images, [
+            .init(id: "system-images;android-35-ext15;default;x86_64", apiLevel: "35", tag: "default",
+                  abi: "x86_64", description: "Plain", installed: true),
+            .init(id: "system-images;android-37.2;android-tv;arm64-v8a", apiLevel: "37.2", tag: "android-tv",
+                  abi: "arm64-v8a", description: "TV", installed: false),
+        ])
+        _ = await tool.systemImages(includingDownloads: false, with: tools)
+        XCTAssertEqual(try text("arguments"), "emulator\nimages\n--sdk=/my sdk\n--installed\njava=/my java\n")
+    }
+
+    func testCreatesAnEmulator() async throws {
+        try write(#"printf '%s\n' "$@" "java=$JAVA_HOME" >"$folder/arguments"; echo '{"protocolVersion":1,"ok":true,"data":{}}'"#)
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
+        let own = ProcessInfo.processInfo.environment["JAVA_HOME"] ?? ""
+        let tools = EmulatorToolchain(sdk: sdk, javaHome: "")
+        try await tool.installSystemImageAcceptingLicenses("-image", with: tools).get()
+        XCTAssertEqual(try text("arguments"), "emulator\ninstall-image\n--sdk=/sdk\n--accept-licenses\n--\n-image\njava=\(own)\n")
+        let request = EmulatorCreationRequest(name: "-A", profileID: "tv 4k", imageID: "image", storageGB: 12)
+        try await tool.createEmulator(request, with: tools).get()
+        XCTAssertEqual(
+            try text("arguments"),
+            "emulator\ncreate\n--sdk=/sdk\n--image=image\n--profile=tv 4k\n--storage=12G\n--\n-A\njava=\(own)\n"
+        )
+        try write("exit 3")
+        let created = await tool.createEmulator(request, with: tools)
+        XCTAssertEqual(created.failure, .emulatorCommandStopped)
+        let listed = await tool.hardwareProfiles(with: tools)
+        XCTAssertEqual(listed.failure, .noCatalog)
     }
 
     // MARK: Capture settings
@@ -638,5 +684,12 @@ final class CommandLineToolTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertFalse(try text(name).isEmpty)
+    }
+}
+
+private extension Result {
+    var failure: Failure? {
+        if case .failure(let error) = self { return error }
+        return nil
     }
 }

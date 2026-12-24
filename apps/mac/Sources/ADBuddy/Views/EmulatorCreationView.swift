@@ -4,11 +4,13 @@ struct EmulatorCreationView: View {
     let dismiss: () -> Void
     let creationStateChanged: (Bool) -> Void
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openURL) private var openURL
     @Environment(AppPreferences.self) private var preferences
     @Environment(DeviceStore.self) private var deviceStore
     @Environment(EmulatorStore.self) private var emulatorStore
     @State var store: EmulatorCreationStore
     @State private var showsErrorDetails = false
+    @State private var startsAfterCreation = false
     @FocusState private var isDeviceTypeFocused: Bool
     @State private var hasSetInitialFocus = false
 
@@ -28,10 +30,7 @@ struct EmulatorCreationView: View {
                 ProgressView("Loading emulator options…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !store.isReady {
-                if store.needsNodeRuntime {
-                    nodeSetup
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let message = store.errorMessage {
+                if let message = store.errorMessage {
                     setupError(message)
                 }
             } else {
@@ -50,6 +49,21 @@ struct EmulatorCreationView: View {
             if !store.isCreating { dismiss() }
         }
         .task { await load() }
+        .alert(
+            "Download Android Image?",
+            isPresented: Binding(get: { store.imageToLicense != nil }, set: { if !$0 { store.imageToLicense = nil } }),
+            presenting: store.imageToLicense
+        ) { image in
+            Button("Accept and Download") {
+                create(startAfterCreation: startsAfterCreation, licensesAcceptedFor: image.id)
+            }
+            Button("Read the License Terms") {
+                openURL(URL(string: "https://developer.android.com/studio/terms")!)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { image in
+            Text("\(image.title) is not installed. Downloading it accepts the licenses of the Android SDK.")
+        }
         .onChange(of: store.isReady) { _, ready in
             guard ready, !hasSetInitialFocus else { return }
             hasSetInitialFocus = true
@@ -61,7 +75,7 @@ struct EmulatorCreationView: View {
     }
 
     private func setupError(_ message: String) -> some View {
-        let missingTools = store.errorKind == .sdkCommandLineTools
+        let missingTools = store.needsCommandLineTools
         return VStack(alignment: .leading, spacing: 12) {
             Text(missingTools ? "Android SDK Command-line Tools required" : "Couldn’t load emulator options")
                 .font(.title3.weight(.semibold))
@@ -97,25 +111,6 @@ struct EmulatorCreationView: View {
                 .onChange(of: store.hardwareType) { _, _ in store.selectHardwareType() }
             }
         }
-    }
-
-    private var nodeSetup: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Install Node.js to create emulators")
-                .font(.title3.weight(.semibold))
-            Text("Node.js 24 or newer is required to create emulators.")
-                .foregroundStyle(.secondary)
-            Link("Node.js installation instructions", destination: URL(string: "https://nodejs.org/en/download")!)
-            Text("Follow the official instructions to install Node.js 24 or newer, then choose Check Again.")
-                .font(.callout).foregroundStyle(.secondary)
-            HStack {
-                Button("Check Again") { Task { await load() } }
-                Button("Choose Existing Node…") { openSettings() }
-            }
-            Text("Already installed? Set the Node executable in Settings → Emulators.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: 440, alignment: .leading)
     }
 
     private var configurationForm: some View {
@@ -224,10 +219,11 @@ struct EmulatorCreationView: View {
             }.frame(height: 36)
     }
 
-    private func create(startAfterCreation: Bool) {
+    private func create(startAfterCreation: Bool, licensesAcceptedFor imageID: String? = nil) {
         guard !store.isBusy else { return }
+        startsAfterCreation = startAfterCreation
         Task {
-            await store.create(existingNames: existingNames) { name in
+            await store.create(existingNames: existingNames, licensesAcceptedFor: imageID) { name in
                 if let name { emulatorStore.registerCreatedVirtualDevice(name: name, startAfterCreation: startAfterCreation) }
                 else { emulatorStore.refreshVirtualDevices() }
             }
@@ -235,6 +231,6 @@ struct EmulatorCreationView: View {
     }
 
     private func load() async {
-        await store.load(configuration: preferences.emulatorHelperConfiguration, sdk: deviceStore.resolvedSDK)
+        await store.load(sdk: deviceStore.resolvedSDK, javaHome: preferences.emulatorJavaHome)
     }
 }
