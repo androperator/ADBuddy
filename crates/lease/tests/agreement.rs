@@ -878,6 +878,12 @@ fn keeps_leases(scenario: &Value, new: &Value) -> bool {
 /// The old version takes the AVD for one that nothing runs, and removes its records. So the
 /// new one may keep some of them, and say why, or end the launch that is still there.
 fn sees_renamed_emulator(scenario: &Value, old: &Value, new: &Value) -> bool {
+    if scenario["operation"]["name"] == "status" {
+        let mut expected = old.clone();
+        let state = &mut expected["result"]["ok"]["avds"][0]["state"];
+        let was = std::mem::replace(state, "unleased-running".into());
+        return was == "free" && expected == *new;
+    }
     let is_launch_ended = scenario["operation"]["name"] == "recover"
         && scenario["records"]["P"]["launch"]["phase"] == "exec-failed"
         && new["events"] == json!(["SIGTERM 2000"]);
@@ -1241,7 +1247,7 @@ fn reports_as_the_published_versions_do() {
     circumstances.retain(|(name, _)| !name.contains("signals") && !name.contains("SIGTERM"));
     compare(
         |add| scenarios(&[json!({ "name": "status" })], &circumstances, add),
-        [0, 0],
+        [1, 1],
     );
 }
 
