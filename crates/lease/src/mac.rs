@@ -30,6 +30,7 @@ pub struct Mac {
     adb: Adb,
     port: u16,
     avd_home: PathBuf,
+    console_token: Option<PathBuf>,
     started: Instant,
 }
 
@@ -41,8 +42,24 @@ impl Mac {
             avd_home: avds::home(host).ok_or_else(|| {
                 Refusal::new(Code::AdbQueryFailed, "This account has no home folder.")
             })?,
+            console_token: None,
             started: Instant::now(),
         })
+    }
+
+    /// Reads the console's password from here instead of where the emulator writes it.
+    #[doc(hidden)]
+    pub fn with_console_token(mut self, file: PathBuf) -> Self {
+        self.console_token = Some(file);
+        self
+    }
+
+    fn console(&self, port: u16, limit: Duration) -> Console<'static> {
+        let mut console = Console::new(port, within(limit), None);
+        if let Some(file) = &self.console_token {
+            console.token_file = Some(file.clone());
+        }
+        console
     }
 }
 
@@ -55,17 +72,20 @@ fn reason(error: impl std::fmt::Display) -> String {
 }
 
 impl World for Mac {
-    fn prepare(&self) -> Result<()> {
-        if wire::devices(self.port, within(LIST), None).is_ok() {
+    fn prepare(&self, cancel: Option<&Cancel>) -> Result<()> {
+        if wire::devices(self.port, within(LIST), cancel).is_ok() {
             return Ok(());
         }
-        let cancel = Cancel::new().map_err(|error| crate::Error::CannotTell(reason(error)))?;
+        if cancel.is_some_and(Cancel::is_requested) {
+            return Err(crate::Error::Canceled);
+        }
+        let never = Cancel::new().map_err(|error| crate::Error::CannotTell(reason(error)))?;
         let session = Session {
             deadline: within(START_SERVER),
-            cancel: &cancel,
+            cancel: cancel.unwrap_or(&never),
         };
         self.adb
-            .text(&["start-server"], session)
+            .text(&["-P", &self.port.to_string(), "start-server"], session)
             .map(drop)
             .map_err(|error| crate::Error::CannotTell(reason(error)))
     }
@@ -151,14 +171,12 @@ impl World for Mac {
     }
 
     fn avd_name(&self, port: u16) -> Answer<String> {
-        Console::new(port, within(CONSOLE), None)
-            .avd_name()
-            .map_err(reason)
+        self.console(port, CONSOLE).avd_name().map_err(reason)
     }
 
     fn kill_emulator(&self, port: u16) {
         // The console may close before it answers.
-        let _ = Console::new(port, within(KILL), None).kill();
+        let _ = self.console(port, KILL).kill();
     }
 
     fn shell(&self, serial: &str, command: &str) -> Answer<wire::ShellOutput> {
@@ -207,6 +225,26 @@ fn sha256(path: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let adb = Adb {
+            path: "/none".into(),
+            source: adbuddy_core::adb::AdbSource::AdbOption,
+        };
+        let mac = Mac::new(adb, &Host::default()).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let (closed, inside) = (folder.path().join("a"), folder.path().join("a/b"));
+        let is_missing = || mac.is_missing(inside.to_str().unwrap());
+        assert!(is_missing());
+        fs::create_dir_all(&inside).unwrap();
+        assert!(!is_missing());
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        let answer = is_missing();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!answer);
+    }
 
     #[test]
     fn hashes_files() {

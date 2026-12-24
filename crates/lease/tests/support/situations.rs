@@ -12,6 +12,8 @@ pub const LATER: &str = "2026-12-07T01:00:00.000Z";
 pub const QEMU: &str = "/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless";
 pub const LEASE: &str = "00aa00aa";
 /// The launcher ended and another process got its ID.
+pub const SHARED: &str = "an emulator that shares its port";
+pub const UNNAMED: &str = "an emulator that only adb knows by name";
 pub const STRANGER: &str = "an emulator in a stranger's group";
 /// As the Mac app starts emulators, so that each has its own name in the Dock.
 pub const REPLACED_LAUNCHER: &str = "a launcher that became the emulator";
@@ -310,6 +312,10 @@ pub fn devices() -> Vec<(String, Value)> {
         "/Applications/DroidSim",
         "/Applications/DroidSim",
     );
+    let mut unnamed = member.clone();
+    unnamed["args"] = QEMU.into();
+    let mut shared = emulator(LAUNCHED);
+    shared["sharedWith"] = 4000.into();
     let mut hidden = member.clone();
     hidden["path"] = "/elsewhere/qemu-system-aarch64".into();
     for (name, processes, emulators) in [
@@ -339,6 +345,12 @@ pub fn devices() -> Vec<(String, Value)> {
             json!([launcher, member, other]),
             json!([emulator(LAUNCHED), second]),
         ),
+        (
+            UNNAMED,
+            json!([quiet, unnamed]),
+            json!([emulator(LAUNCHED)]),
+        ),
+        (SHARED, json!([launcher, member, droidsim]), json!([shared])),
         (
             "a program that looks like an emulator",
             json!([droidsim]),
@@ -374,6 +386,9 @@ pub fn crowds() -> Vec<(String, Value)> {
     old_elsewhere["endpoint"] = "tcp:127.0.0.1:5038".into();
     let mut moved = ready.clone();
     moved["path"] = "/avds/Moved.avd".into();
+    let stopping = find("unconfirmed stopping lease, adopted");
+    let mut foreign = find("ready lease, adopted");
+    foreign["owner"]["host"] = "another-mac".into();
     let q = |record: &Value, replaces: Value| named(record.clone(), "Q", "00cc00cc", replaces);
     let idle_id = "idle-00aa00aa";
     vec![
@@ -395,6 +410,11 @@ pub fn crowds() -> Vec<(String, Value)> {
             "a lease that replaced an old one",
             json!({ "P": old, "Q": q(&ready, json!(LEASE)) }),
         ),
+        (
+            "a lease that replaced a stopping one",
+            json!({ "P": stopping, "Q": q(&ready, json!(LEASE)) }),
+        ),
+        ("a lease from another Mac", json!({ "P": foreign })),
         (
             "an old lease that replaced one",
             json!({ "P": ready, "Q": q(&old, json!(LEASE)) }),

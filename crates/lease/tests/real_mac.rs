@@ -102,7 +102,9 @@ fn mac(adb: &Path, adb_port: u16, avd_home: &Path) -> Mac {
         path: adb.into(),
         source: AdbSource::AdbOption,
     };
-    Mac::new(adb, &host).unwrap()
+    let token = avd_home.with_file_name("console-token");
+    std::fs::write(&token, "secret").unwrap();
+    Mac::new(adb, &host).unwrap().with_console_token(token)
 }
 
 #[test]
@@ -183,5 +185,5 @@ fn starts_the_adb_server_if_none_answers() {
     let error = engine.release(LEASE, true).unwrap_err();
     assert_eq!(error.code(), Code::LeaseNotFound);
     let asked = std::fs::read_to_string(asked).unwrap();
-    assert_eq!(asked, "start-server\n");
+    assert_eq!(asked, format!("-P {port} start-server\n"));
 }

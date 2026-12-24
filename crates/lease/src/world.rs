@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use adbuddy_core::process::Cancel;
 use adbuddy_core::wire;
 
 use crate::Result;
@@ -28,7 +29,7 @@ pub enum Signal {
 pub trait World {
     /// Called before the lock is taken. Starts the adb server if none runs: one started
     /// later would inherit the lock and keep it.
-    fn prepare(&self) -> Result<()>;
+    fn prepare(&self, cancel: Option<&Cancel>) -> Result<()>;
     /// The adb server, as records name it: `tcp:127.0.0.1:5037`.
     fn endpoint(&self) -> String;
 

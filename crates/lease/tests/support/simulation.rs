@@ -80,12 +80,16 @@ impl Simulation {
         }
     }
 
-    /// Whoever comes next has to find that this was being stopped, or they might give it
-    /// to someone. So this must be on disk, and the lock held, before anything is sent.
-    fn check_stop_is_on_record(&self, is_target: impl Fn(&Value) -> bool) {
+    fn check_lock_is_held(&self) {
         // Asked of the kernel, because `Store::lock` also finds out who holds it.
         let lock = File::open(self.store.root().join("fleet.lock")).unwrap();
         assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
+    }
+
+    /// Whoever comes next has to find that this was being stopped, or they might give it
+    /// to someone. So this must be on disk, and the lock held, before anything is sent.
+    fn check_stop_is_on_record(&self, is_target: impl Fn(&Value) -> bool) {
+        self.check_lock_is_held();
         let records = self.store.read().unwrap().valid;
         assert!(records.iter().any(|stored| {
             let record = stored.record.to_json();
@@ -158,8 +162,8 @@ fn is(value: &Value) -> bool {
 }
 
 impl World for Simulation {
-    fn prepare(&self) -> Result<()> {
-        Ok(())
+    fn prepare(&self, _: Option<&Cancel>) -> Result<()> {
+        self.check("server").map_err(Error::CannotTell)
     }
 
     fn endpoint(&self) -> String {
@@ -213,6 +217,7 @@ impl World for Simulation {
 
     fn avds(&self) -> Answer<Vec<Avd>> {
         self.step();
+        self.check_lock_is_held();
         self.check("avds")?;
         let avd = |avd: Value| Avd {
             name: text(&avd["name"]),
@@ -246,6 +251,9 @@ impl World for Simulation {
             .into_iter()
             .find(|process| process["pid"] == pid)
             .map_or(Lookup::Gone, |process| {
+                if process["hidden"] == true {
+                    return Lookup::Hidden;
+                }
                 Lookup::Running(Process {
                     identity: Identity {
                         pid,
@@ -263,7 +271,9 @@ impl World for Simulation {
         self.check("listeners")?;
         Ok([port, port - 1]
             .into_iter()
-            .filter_map(|port| Some(number(&self.emulator(port)?["pid"])))
+            .filter_map(|port| self.emulator(port))
+            .flat_map(|emulator| [emulator["pid"].as_u64(), emulator["sharedWith"].as_u64()])
+            .flatten()
             .collect())
     }
 

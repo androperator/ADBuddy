@@ -138,10 +138,10 @@ impl<'a> View<'a> {
                 Err(_) if self.is_other_program(port) => None,
                 // It could run any AVD, so nothing is known about any of them.
                 Err(error) => {
-                    return Err(CannotTell::Fleet(format!(
-                        "Cannot tell which AVD {} runs: {error}",
-                        device.serial
-                    )));
+                    return Err(CannotTell::Device {
+                        message: format!("Cannot tell which AVD {} runs: {error}", device.serial),
+                        serial: device.serial,
+                    });
                 }
             };
             let path = avd
@@ -230,7 +230,7 @@ impl<'a> View<'a> {
             serial: place.serial.clone(),
             message,
         };
-        let pids = self.world.listeners(place.port as u16).map_err(|error| {
+        let pids = self.world.listeners(console_port(place)).map_err(|error| {
             cannot(format!("Cannot tell what serves {}: {error}", place.serial))
         })?;
         let processes = self.processes()?;
@@ -243,7 +243,7 @@ impl<'a> View<'a> {
             })
             .ok_or_else(|| {
                 cannot(format!(
-                    "Cannot tell which process serves {}.",
+                    "Cannot tell which process serves {}. These listen on its port: {pids:?}.",
                     place.serial
                 ))
             })
@@ -353,9 +353,14 @@ impl<'a> View<'a> {
 impl Serving {
     fn on(place: &Place) -> Self {
         Self {
-            port: place.port as u16,
+            port: console_port(place),
         }
     }
+}
+
+/// Port 0, which nothing has, if the record does not name an emulator.
+fn console_port(place: &Place) -> u16 {
+    emulator_port(&place.serial).unwrap_or(0)
 }
 
 fn emulator_port(serial: &str) -> Option<u16> {

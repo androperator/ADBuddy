@@ -160,7 +160,8 @@ impl Engine<'_> {
 
     /// Also brings back an expired lease that nobody has taken over.
     pub fn renew(&self, lease: &str, time: Duration) -> Result<Renewed> {
-        let fleet = Fleet::open(self)?;
+        // A holder whose adb is broken should not lose the lease over that.
+        let fleet = Fleet::open_without_adb(self)?;
         let (held, _) = fleet.lease(lease)?;
         let until = fleet.now().after(time);
         let held = held.renew(until)?;

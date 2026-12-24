@@ -33,7 +33,7 @@ class Host {
     this.processes = this.processes.filter((it) => !gone(it));
     this.emulators = this.emulators.filter((it) => this.processes.some((process) => process.pid === it.pid));
   }
-  check(fault) { if (this.faults.includes(fault)) throw new Error(fault); }
+  check(fault) { if (this.faults.includes(fault)) throw Object.assign(new Error(fault), { code: "ADB_QUERY_FAILED" }); }
 
   now() { return this.clock; }
   async sleep(ms) {
@@ -96,7 +96,8 @@ class Host {
   async ps() { this.check("ps"); return this.processes; }
   async listeners(port) {
     this.check("listeners");
-    return this.emulators.filter((it) => it.serial === `emulator-${port}` || it.serial === `emulator-${port - 1}`).map((it) => it.pid);
+    return this.emulators.filter((it) => it.serial === `emulator-${port}` || it.serial === `emulator-${port - 1}`)
+      .flatMap((it) => [it.pid, it.sharedWith]).filter((pid) => pid);
   }
   async procinfo(pids) {
     return new Map(pids.map((pid) => [pid, this.processes.find((process) => process.pid === pid) ?? null]));

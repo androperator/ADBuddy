@@ -63,7 +63,16 @@ fn scenarios() -> Vec<Value> {
         ),
         ("the worktree is gone", json!({ "missing": ["/work"] })),
         ("the SDK files are whole", json!({ "sdkFilesWhole": true })),
+        ("the AVDs cannot be read", json!({ "faults": ["avds"] })),
         ("the AVD is gone", json!({ "avdList": [] })),
+        (
+            "the AVD is gone and signals are ignored",
+            json!({ "avdList": [], "ignored": ["SIGTERM", "SIGKILL"] }),
+        ),
+        (
+            "the AVD is gone and ps fails",
+            json!({ "avdList": [], "faults": ["ps"] }),
+        ),
         (
             "the AVD has a second name",
             json!({ "avdList": [
@@ -170,6 +179,21 @@ fn essence(outcome: &Value) -> Value {
     outcome
 }
 
+/// Fields of an error that callers may rely on, which the new one does not have.
+fn lost_details(scenario: &Value, old: &Value, new: &Value) -> Vec<String> {
+    // With two reasons for the same code, each may name another one.
+    let two_reasons = scenario["world"]["faults"][0] == "hostBoot";
+    if old["result"]["code"] != new["result"]["code"] || two_reasons {
+        return Vec::new();
+    }
+    let details = |outcome: &Value| outcome["result"]["details"].as_object().cloned();
+    let new = details(new).unwrap_or_default();
+    let mut lost: Vec<_> = details(old).unwrap_or_default().into_iter().collect();
+    // The message has the IDs of the processes.
+    lost.retain(|(name, _)| !new.contains_key(name) && name != "listeners");
+    lost.into_iter().map(|(name, _)| name).collect()
+}
+
 /// What differs, as `path: old -> new`.
 fn differences(path: &str, old: &Value, new: &Value, found: &mut Vec<String>) {
     match (old, new) {
@@ -195,6 +219,7 @@ fn differences(path: &str, old: &Value, new: &Value, found: &mut Vec<String>) {
 /// so that no other hides behind it.
 fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<&'static str> {
     let fault = |name: &str| scenario["world"]["faults"][0] == name;
+    let named = |part: &str| scenario["name"].as_str().unwrap().contains(part);
     let operation = &scenario["operation"];
     let stops = operation["stop"] == true;
     let recovers = operation["name"] == "recover";
@@ -232,20 +257,25 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
         };
         return (!kills(old)).then_some("0.4.0 does not know a launcher that became the emulator");
     }
+    let same_records = without_time(new)["records"] == without_time(old)["records"];
+    let is_cleared = new["records"] == json!({}) && !new["result"]["ok"].is_null();
+    let is_kept = new["records"]["P.json"]["state"] == "stopping"
+        && new["result"]["code"] == "LEASE_NOT_GONE";
     if stops
         && fault("clearMarker")
         && could_not_tell
         && idle_before
         && new["events"] == json!(["kill emulator-5554"])
+        && (is_cleared || is_kept)
     {
         return Some("a stop does not depend on the marker");
     }
     if stops
-        && fault("listeners")
+        && (fault("listeners") || fault("hostBoot") || named(SHARED))
         && could_not_tell
         && new["result"]["code"] == "LEASE_NOT_GONE"
         && new["events"] == old["events"]
-        && without_time(new)["records"] == without_time(old)["records"]
+        && same_records
     {
         return Some("an emulator that cannot be identified is waited for, and gets no stop");
     }
@@ -253,15 +283,24 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
         && scenario["world"]["avdList"] == json!([])
         && old["result"]["code"] == "LEASE_NOT_GONE"
         && new["events"] == old["events"]
-        && new["records"] == json!({})
+        && is_cleared
     {
         return Some("what a launch left in its group does not keep a deleted AVD's record");
+    }
+    if named(UNNAMED)
+        && scenario["world"]["avdList"] == json!([])
+        && !old["result"]["ok"].is_null()
+        && new["events"] == old["events"]
+        && is_kept
+    {
+        return Some("an emulator that adb still lists keeps a deleted AVD's record");
     }
     if recovers
         && fault("hostBoot")
         && could_not_tell
         && new["events"] == old["events"]
         && scenario["records"]["P"]["launch"]["phase"] == "intent"
+        && (is_cleared || same_records)
     {
         return Some("a launch that never started has no boot of the Mac to compare");
     }
@@ -302,7 +341,14 @@ fn does_what_the_published_versions_do() {
         let mut explained: BTreeMap<&str, usize> = BTreeMap::new();
         let mut unexplained: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for ((scenario, old), new) in scenarios.iter().zip(&old).zip(&new) {
+            let lost = lost_details(scenario, old, new);
             let (old, new) = (essence(old), essence(new));
+            if !lost.is_empty() {
+                unexplained
+                    .entry(format!("{} loses {lost:?}", old["result"]["code"]))
+                    .or_default()
+                    .push(scenario["name"].to_string());
+            }
             if old == new {
                 continue;
             }
@@ -332,7 +378,7 @@ fn does_what_the_published_versions_do() {
             );
         }
         // A reason that no longer occurs has to go. A share may lack a rare one.
-        let reasons = if version == "0.4.0" { 7 } else { 4 };
+        let reasons = if version == "0.4.0" { 8 } else { 5 };
         if everything() && explained.len() != reasons {
             failures += &format!("\n{version} has other reasons: {explained:?}\n");
         }

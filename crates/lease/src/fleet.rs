@@ -84,7 +84,12 @@ enum Barrier {
 
 impl<'a> Fleet<'a> {
     pub(crate) fn open(engine: &'a Engine<'a>) -> Result<Self> {
-        engine.world.prepare()?;
+        engine.world.prepare(engine.cancel)?;
+        Self::open_without_adb(engine)
+    }
+
+    /// As [`Fleet::open`], but does not make sure that adb answers.
+    pub(crate) fn open_without_adb(engine: &'a Engine<'a>) -> Result<Self> {
         let lock = engine.store.lock(LOCK_WAIT, engine.cancel)?;
         Ok(Self {
             // They justify what the section decides, so they are read under the lock.
@@ -166,6 +171,14 @@ impl<'a> Fleet<'a> {
             .collect()
     }
 
+    fn first_name_of(&self, path: &str) -> Option<String> {
+        let (ids, corrupt) = self.records_of(path);
+        let record = ids.first().and_then(|id| self.hold(id));
+        record
+            .map(|held| held.avd.clone())
+            .or_else(|| Some(corrupt.first()?.name.clone()))
+    }
+
     /// Refuses a folder with a corrupt record, or with more than one.
     pub(crate) fn check_conflict(&self, path: &str) -> Result<()> {
         let files = self.files_of(path);
@@ -174,6 +187,7 @@ impl<'a> Fleet<'a> {
                 Code::LeaseConflictingRecords,
                 "There is more than one record for this AVD.",
             )
+            .with("avd", self.first_name_of(path))
             .with("files", texts(&files))
             .into());
         }

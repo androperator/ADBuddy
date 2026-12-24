@@ -88,8 +88,9 @@ The record stays, and says what was going on.
 
 ## Differences from version 0.4
 
-These are on purpose. `tests/agreement.rs` puts both in the same situations and accepts
-nothing else.
+These are on purpose. `tests/agreement.rs` puts both in the same situations and accepts no
+other difference in records, actions, results, error codes or the names of error details.
+New details and other wording are fine.
 
 - `release` with stop does not need the marker to be cleared. The emulator goes away.
 - `release` with stop still waits for a stop already on record when the process that serves
@@ -98,7 +99,12 @@ nothing else.
   cannot be read.
 - `recover` clears a deleted AVD's record once the launcher has ended, even if something
   remains in its process group. It already did so for other AVDs.
-- `recover` does not use signals after it is canceled.
+- The record of a deleted AVD also stays while adb still lists an emulator with its name.
+- `recover` does not use signals after it is canceled, and signals a process group only if
+  the launch leads it.
+- A worktree counts as deleted only if its folder is not there, not if it cannot be read.
+- If several processes listen on an emulator's port, their IDs are in the message, not in
+  `listeners`.
 
 Version 0.4.0 also lacks three fixes from 0.4.1: it does not know a launcher that became the
 emulator, it trusts a process ID that was reused, and it waits for what waiting cannot

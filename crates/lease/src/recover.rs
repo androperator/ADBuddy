@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::Result;
 use crate::avds;
 use crate::engine::Engine;
 use crate::error::{Code, Refusal};
@@ -15,6 +14,7 @@ use crate::records::{Kind, OrdinaryState, name_key};
 use crate::store::Corrupt;
 use crate::view::CannotTell;
 use crate::world::Signal;
+use crate::{Error, Result};
 
 /// How long an emulator gets to end after each thing done to end it.
 const STEP_WAIT: Duration = Duration::from_secs(20);
@@ -118,7 +118,11 @@ impl Engine<'_> {
     /// Stops what the AVD's records say is running, as firmly as needed, and removes them.
     /// Leases in force are left alone. Fails unless every record is cleared.
     pub fn recover(&self, avd: &str) -> Result<Vec<Entry>> {
-        let fleet = Fleet::open(self)?;
+        // A launch on record can be ended without adb.
+        if let Err(Error::Canceled) = self.world.prepare(self.cancel) {
+            return Err(Error::Canceled);
+        }
+        let fleet = Fleet::open_without_adb(self)?;
         let filed: Vec<(String, String)> = fleet
             .records()
             .valid

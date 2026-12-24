@@ -235,3 +235,67 @@ fn differs_from_the_older_tool_on_purpose() {
     assert_eq!(it.run(&recover())["ok"]["recovered"], true);
     assert_eq!(it.records(), json!({}));
 }
+
+/// Someone else may have changed anything while an operation waited for its turn.
+#[test]
+fn reads_the_records_only_once_it_has_the_lock() {
+    let it = situation("ready lease, adopted", "other emulator", json!({}));
+    let store = it.store.clone();
+    let (locked, is_locked) = std::sync::mpsc::channel();
+    let other = std::thread::spawn(move || {
+        let section = store.lock(std::time::Duration::ZERO, None).unwrap();
+        locked.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let lease = &store.read().unwrap().valid[0];
+        section.remove(lease).unwrap();
+    });
+    is_locked.recv().unwrap();
+    assert_eq!(it.run(&release(true))["code"], "LEASE_NOT_FOUND");
+    assert_eq!(it.world.events(), [""; 0]);
+    other.join().unwrap();
+}
+
+#[test]
+fn a_lease_can_be_kept_and_cleared_while_adb_is_broken() {
+    let broken = || json!({ "faults": ["server", "adb"] });
+    let lease = "expired unconfirmed failed lease, unseen launch";
+    let it = situation(lease, "only the launcher", broken());
+    let check = json!({ "name": "check", "lease": LEASE });
+    assert_eq!(it.run(&check)["code"], "ADB_QUERY_FAILED");
+    assert_eq!(it.run(&release(true))["code"], "ADB_QUERY_FAILED");
+    let renew = json!({ "name": "renew", "lease": LEASE });
+    assert_eq!(it.run(&renew)["ok"]["expiresInSeconds"], 600);
+    // Its launch is ended, but without adb nothing shows that the emulator is gone.
+    assert_eq!(it.run(&recover())["code"], "LEASE_NOT_GONE");
+    assert_eq!(it.world.events(), ["SIGTERM 2000"]);
+}
+
+/// A group that the launch does not lead has other processes in it. Group 1 means all.
+#[test]
+fn signals_go_only_to_a_group_that_the_launch_leads() {
+    for (recorded, actual) in [(1, 1), (1999, 1999), (2000, 1999)] {
+        let mut lease = record("failed lease, unseen launch");
+        lease["launch"]["pgid"] = recorded.into();
+        let mut launcher = device("only the launcher");
+        launcher["processes"][0]["pgid"] = actual.into();
+        let it = Situation::new(&json!({
+            "records": { "P": lease }, "world": world(&launcher, json!({})),
+        }));
+        assert_eq!(it.run(&recover())["code"], "LEASE_NOT_GONE");
+        assert_eq!(it.world.events(), [""; 0], "{recorded} {actual}");
+        assert_eq!(it.records()["P.json"]["state"], "stopping");
+    }
+}
+
+/// A launcher's ID that belongs to someone else's process now says nothing about its group.
+#[test]
+fn a_process_that_cannot_be_seen_is_not_taken_for_one_that_ended() {
+    let mut device = device("launched emulator");
+    device["processes"][0]["hidden"] = true.into();
+    let it = Situation::new(&json!({
+        "records": { "P": record("unconfirmed failed lease, unseen launch") },
+        "world": world(&device, json!({})),
+    }));
+    assert_eq!(it.run(&release(true))["code"], "LEASE_NOT_GONE");
+    assert_eq!(it.world.events(), [""; 0]);
+}
