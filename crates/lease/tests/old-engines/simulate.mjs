@@ -66,6 +66,10 @@ class Host {
         if (emulator.lingers === 0) await this.sleep(0);
         return { ok: true, stdout: "", exitCode: 0 };
       },
+      heldShell: async (serial, command) => {
+        const result = await this.shell(serial, command);
+        return { ok: true, ...result };
+      },
       launch: async ({ program, args }, progress) => this.launch(program, args, progress),
     });
   }
@@ -137,6 +141,13 @@ class Host {
     if (command === "cat /proc/sys/kernel/random/boot_id") return ok(`${emulator.bootId}\n`);
     if (command === `cat ${marker} 2>/dev/null`) return ok(`${emulator.marker}\n`);
     if (command === "getprop sys.boot_completed") return ok(this.clock >= (emulator.bootedAt ?? 0) ? "1\n" : "\n");
+    if (command.startsWith("settings put global ")) {
+      this.check("settings");
+      // One event for both settings, which the new version sends together.
+      const event = `settings ${serial}`;
+      if (this.events.at(-1) !== event) this.events.push(event);
+      return ok("");
+    }
     const write = /^echo (\w+) > (\S+) && cat (\S+)$/.exec(command);
     if (write && write[2] === marker && write[3] === marker) {
       this.check("writeMarker");
@@ -167,7 +178,27 @@ class Host {
   }
 }
 
+// As Androperator does it.
+async function start(engine, { avd, mode, headless, lease, developerOptions }) {
+  const started = await engine.startOrdinary({ name: avd, mode, headless, lease });
+  if (developerOptions) {
+    const { serial, handle } = started;
+    const target = await engine.pinTarget(lease ? { lease } : handle ? { handle } : { serial });
+    for (const key of ["development_settings_enabled", "adb_enabled"]) {
+      await engine.writeDeviceSetting(target, { namespace: "global", key, value: "1" });
+    }
+  }
+  return { avd: started.avdName, serial: started.serial, started: started.started };
+}
+
+async function stop(engine, { serial }) {
+  const { avdName, stopped } = await engine.stopOrdinary({ serial });
+  return { avd: avdName, serial, stopped };
+}
+
 const operations = {
+  start,
+  stop,
   check: (engine, { lease }) => engine.check({ lease }),
   renew: (engine, { lease }) => engine.renew({ lease, ttlSeconds: 600 }),
   release: (engine, { lease, stop }) => engine.release({ lease, stop }),

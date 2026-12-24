@@ -15,12 +15,12 @@ use crate::fleet::{
     DeviceState, Fleet, GONE_WAIT, Held, MARKER, Started, Waivers, name_lease, not_found,
 };
 use crate::records::{Binary, Kind, Launch, Phase, Place, Session};
-use crate::view::{CannotTell, View};
+use crate::view::{CannotTell, Seen, Serving, View};
 use crate::{Code, Error, Result};
 
-const POLL: Duration = Duration::from_secs(3);
+pub(crate) const POLL: Duration = Duration::from_secs(3);
 /// How long someone who canceled still waits, to note that on the record.
-const LAST_LOCK_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const LAST_LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// How to start an emulator.
 #[derive(Clone, Debug)]
@@ -146,28 +146,38 @@ impl Ready {
     }
 }
 
-/// One launch of one lease, to wait for.
+/// What an emulator is started for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    NewLease,
+    /// The lease was there before, so it outlives a failure.
+    Restart,
+    /// The record only reserves the AVD. Once adb lists the emulator, anyone may remove it.
+    Unleased,
+}
+
+/// One launch of one record, to wait for.
 pub(crate) struct Boot {
-    lease: String,
-    path: String,
-    place: Place,
-    launch: Launch,
-    /// Whether the lease was there before, so that it outlives a failure.
-    is_restart: bool,
+    /// The record's ID.
+    pub(crate) id: String,
+    pub(crate) path: String,
+    pub(crate) place: Place,
+    pub(crate) launch: Launch,
+    purpose: Purpose,
 }
 
 impl Boot {
     /// Starts the emulator of a record that plans a launch.
-    pub(crate) fn begin(held: Held, is_restart: bool) -> Result<Self> {
+    pub(crate) fn begin(held: Held, purpose: Purpose) -> Result<Self> {
         let (Some(place), Some(launch)) = (held.place(), held.launch()) else {
             return Err(not_found(&held.id).into());
         };
         let mut boot = Self {
-            lease: held.id.clone(),
+            id: held.id.clone(),
             path: held.path.clone(),
             place: place.clone(),
             launch: launch.clone(),
-            is_restart,
+            purpose,
         };
         // Even if noting it on the record fails, the emulator may run.
         match held.start().map_err(|error| boot.name_lease(error))? {
@@ -178,7 +188,7 @@ impl Boot {
                 Ok(boot)
             }
             Started::Refused(held, gone, error) => {
-                let is_kept = if is_restart {
+                let is_kept = if purpose == Purpose::Restart {
                     let _ = held.mark_failed("its launch failed");
                     true
                 } else {
@@ -194,30 +204,57 @@ impl Boot {
     }
 
     fn name_lease(&self, error: Error) -> Error {
-        name_lease(error, &self.lease, Some(&self.launch.log))
+        if self.purpose == Purpose::Unleased {
+            // Its reservation is of no use to the caller, but the emulator may run.
+            return Refusal::from(error)
+                .with("serial", self.place.serial.clone())
+                .with("log", self.launch.log.clone())
+                .into();
+        }
+        name_lease(error, &self.id, Some(&self.launch.log))
     }
 
     /// The record, if it is still about this launch.
-    fn hold<'s>(&self, fleet: &'s Fleet<'s>) -> Result<Held<'s>> {
+    pub(crate) fn find<'s>(&self, fleet: &'s Fleet<'s>) -> Option<Held<'s>> {
         fleet
-            .hold(&self.lease)
+            .hold(&self.id)
             .filter(|held| held.launch().is_some_and(|it| it.id == self.launch.id))
-            .ok_or_else(|| {
-                Refusal::new(
-                    Code::LeaseNotFound,
-                    format!(
-                        "Someone else ended or restarted lease {} during its boot.",
-                        self.lease
-                    ),
-                )
-                .with("lease", self.lease.clone())
-                .into()
-            })
+    }
+
+    fn hold<'s>(&self, fleet: &'s Fleet<'s>) -> Result<Held<'s>> {
+        self.find(fleet).ok_or_else(|| {
+            Refusal::new(
+                Code::LeaseNotFound,
+                format!(
+                    "Someone else ended or restarted lease {} during its boot.",
+                    self.id
+                ),
+            )
+            .with("lease", self.id.clone())
+            .into()
+        })
+    }
+
+    /// The emulator of this launch, if adb lists it. This needs no record.
+    pub(crate) fn serving(&self, fleet: &Fleet) -> Seen<Option<Serving>> {
+        let names = fleet.names(&self.path);
+        fleet
+            .view
+            .launched_as(&self.path, &self.place, &self.launch, &names)
+    }
+
+    fn is_registered(&self, fleet: &Fleet) -> Result<bool> {
+        if self.purpose == Purpose::Unleased && self.find(fleet).is_none() {
+            return Ok(self.serving(fleet)?.is_some());
+        }
+        // This also notes it on the record.
+        let (held, _) = self.hold(fleet)?.classify()?;
+        Ok(held.launch().is_some_and(|launch| launch.registered))
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Waited {
+pub(crate) enum Waited {
     Booted,
     TimedOut,
     Exited,
@@ -227,25 +264,29 @@ impl Engine<'_> {
     /// Stops the lease's emulator and boots it again. The way out when Android on it hangs.
     pub fn restart(&self, lease: &str, start: &Start) -> Result<Ready> {
         let options = start.emulator_options()?;
-        let boot = self.start_again(lease, &options)?;
+        let boot = self.start_again(&Fleet::open_unless_paused(self)?, lease, &options)?;
         self.finish_boot(&boot, start.boot_limit)
     }
 
-    fn start_again(&self, lease: &str, options: &[String]) -> Result<Boot> {
-        let fleet = Fleet::open_unless_paused(self)?;
+    pub(crate) fn start_again(
+        &self,
+        fleet: &Fleet,
+        lease: &str,
+        options: &[String],
+    ) -> Result<Boot> {
         let (held, terms) = fleet.lease(lease)?;
         if terms.expires_at <= fleet.now()
             && let Some(place) = held.place()
         {
             return Err(expired(lease, place).into());
         }
-        check_endpoint(&fleet, &held)?;
+        check_endpoint(fleet, &held)?;
         let path = held.path.clone();
         fleet.reconcile(&path)?;
         fleet.check_conflict(&path)?;
         // Before anything is stopped: a launch that cannot be planned must cost nothing.
         let (held, _) = fleet.lease(lease)?;
-        let launch = self.plan_launch(&fleet, &held.avd, options)?;
+        let launch = self.plan_launch(fleet, &held.avd, "lease", options)?;
         let (held, state) = held.classify()?;
         let (held, gone) = match end_emulator(held, state)? {
             Ended::Stopped(held, gone) | Ended::WasGone(held, gone) => (held, gone),
@@ -267,13 +308,14 @@ impl Engine<'_> {
             let busy = port_busy(last.filter(|_| terms.pinned));
             return Err(busy.with("lease", lease).with("retryable", true).into());
         };
-        Boot::begin(held.plan_again(gone, port, launch)?, true)
+        Boot::begin(held.plan_again(gone, port, launch)?, Purpose::Restart)
     }
 
     pub(crate) fn plan_launch(
         &self,
         fleet: &Fleet,
         avd: &str,
+        mode: &str,
         options: &[String],
     ) -> Result<Launch> {
         let (launcher, qemu) = self.world.emulator_programs(options)?;
@@ -283,7 +325,7 @@ impl Engine<'_> {
         };
         let id = fleet.random_hex()?;
         let launch = Launch {
-            mode: "lease".into(),
+            mode: mode.into(),
             process: None,
             host_boot: fleet.view.host_boot()?,
             launcher: binary(launcher)?,
@@ -316,7 +358,7 @@ impl Engine<'_> {
         }
     }
 
-    fn wait_for_boot(&self, boot: &Boot, limit: Duration) -> Result<Waited> {
+    pub(crate) fn wait_for_boot(&self, boot: &Boot, limit: Duration) -> Result<Waited> {
         let end = self.world.elapsed().saturating_add(limit);
         let mut is_registered = false;
         let mut missed = 0;
@@ -354,16 +396,14 @@ impl Engine<'_> {
             Err(cannot) => return Err(cannot.into()),
         }
         if !*is_registered {
-            let fleet = Fleet::open(self)?;
-            // This also notes it on the record.
-            let (held, _) = boot.hold(&fleet)?.classify()?;
-            *is_registered = held.launch().is_some_and(|launch| launch.registered);
+            *is_registered = boot.is_registered(&Fleet::open(self)?)?;
         }
-        let booted = || {
-            let output = self.world.shell(serial, "getprop sys.boot_completed");
-            output.is_ok_and(|output| output.exit_code == 0 && output.stdout.trim_ascii() == b"1")
-        };
-        Ok(*is_registered && booted())
+        Ok(*is_registered && self.is_android_up(serial))
+    }
+
+    pub(crate) fn is_android_up(&self, serial: &str) -> bool {
+        let output = self.world.shell(serial, "getprop sys.boot_completed");
+        output.is_ok_and(|output| output.exit_code == 0 && output.stdout.trim_ascii() == b"1")
     }
 
     fn has_exited(&self, boot: &Boot) -> Result<bool> {
@@ -385,17 +425,15 @@ impl Engine<'_> {
             }
             return Err(Refusal::new(
                 Code::LeaseNotReady,
-                format!("Lease {} is {state} since its boot.", boot.lease),
+                format!("Lease {} is {state} since its boot.", boot.id),
             )
-            .with("lease", boot.lease.clone())
+            .with("lease", boot.id.clone())
             .with("state", state)
             .into());
         }
         let (held, state) = held.classify()?;
         let session = match state {
-            Ok(DeviceState::OwnRegistered(_)) => {
-                fleet.confirm(&boot.path, &boot.place, &boot.lease)
-            }
+            Ok(DeviceState::OwnRegistered(_)) => fleet.confirm(&boot.path, &boot.place, &boot.id),
             Ok(_) => Err(Refusal::new(
                 Code::LeaseBootUnconfirmed,
                 format!("{} is not this lease's emulator.", boot.place.serial),
@@ -409,7 +447,7 @@ impl Engine<'_> {
             Ok(session) => Ready::of(&fleet, &held.mark_ready(session)?),
             Err(refusal) => {
                 held.mark_failed(&refusal.message)?;
-                Err(refusal.with("lease", boot.lease.clone()).into())
+                Err(refusal.with("lease", boot.id.clone()).into())
             }
         }
     }
@@ -430,9 +468,9 @@ impl Engine<'_> {
         };
         let failed = |may_be_left: bool| {
             let mut refusal = Refusal::new(code, &message)
-                .with("lease", boot.lease.clone())
+                .with("lease", boot.id.clone())
                 .with("avd", avd.clone())
-                .with("leaseKept", fleet.hold(&boot.lease).is_some())
+                .with("leaseKept", fleet.hold(&boot.id).is_some())
                 .with("log", boot.launch.log.clone());
             if exited {
                 refusal = refusal.with("exited", true);
@@ -476,7 +514,7 @@ impl Engine<'_> {
                         Code::LeaseNotGone,
                         format!("{message} It was told to stop, but may still be running."),
                     )
-                    .with("lease", boot.lease.clone())
+                    .with("lease", boot.id.clone())
                     .with("avd", avd.clone())
                     .with("log", boot.launch.log.clone())
                     .with("recover", true)
@@ -499,7 +537,7 @@ impl Engine<'_> {
         };
         match ended {
             Ended::Stopped(held, _) | Ended::WasGone(held, _) | Ended::NotOurs(held, _)
-                if boot.is_restart =>
+                if boot.purpose == Purpose::Restart =>
             {
                 held.mark_failed(note)?;
             }
@@ -533,10 +571,10 @@ impl Engine<'_> {
             Code::Canceled,
             format!(
                 "Canceled, but the emulator may go on. Lease {} {state}. Release it with a stop.",
-                boot.lease
+                boot.id
             ),
         )
-        .with("lease", boot.lease.clone())
+        .with("lease", boot.id.clone())
         .with("leaseKept", true)
         .into()
     }
