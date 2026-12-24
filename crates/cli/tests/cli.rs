@@ -2890,7 +2890,7 @@ fn what_the_sdk_offers_matches_the_contract() {
     let fixture = Fixture::new("");
     let tool = |name: &str, answer: &str| {
         let file = format!("sdk/cmdline-tools/latest/bin/{name}");
-        fixture.write(&file, &format!("#!/bin/sh\ncat <<'END'\n{answer}\nEND\n"));
+        fixture.write(&file, format!("#!/bin/sh\ncat <<'END'\n{answer}\nEND\n"));
         let program = fs::Permissions::from_mode(0o755);
         fs::set_permissions(fixture.path(&file), program).unwrap();
     };
