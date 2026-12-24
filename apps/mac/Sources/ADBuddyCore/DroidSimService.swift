@@ -95,7 +95,7 @@ public struct DroidSimService: Sendable {
                 arguments: ["dump", "badging", archive.fileURL.path]
             )
             if result.succeeded {
-                packageID = AndroidAPKLaunchTargetParser.packageID(
+                packageID = AndroidPackageParser.packageID(
                     in: String(decoding: result.standardOutput, as: UTF8.self)
                 )
             }
@@ -183,17 +183,6 @@ public struct DroidSimService: Sendable {
         return processIdentifiers.map(terminate).allSatisfy { $0 }
     }
 
-    /// The app's live display. ADB reports a phone for every profile.
-    func screen(of instance: String) async -> AndroidDeviceScreen? {
-        let result = await run(["ctl", instance, "display"])
-        guard result.succeeded,
-              let display = try? JSONDecoder().decode(DroidSimDisplay.self, from: result.standardOutput),
-              let size = AndroidDisplaySize(width: display.width, height: display.height) else {
-            return nil
-        }
-        return AndroidDeviceScreen(physicalPixelSize: size, logicalDensityDPI: display.densityDpi)
-    }
-
     private func run(_ arguments: [String]) async -> ProcessResult {
         await processRunner.run(executablePath: commandLinePath, arguments: ["apksim", "--"] + arguments)
     }
@@ -245,10 +234,14 @@ public struct DroidSimService: Sendable {
     }
 }
 
-private struct DroidSimDisplay: Decodable {
-    let width: Int
-    let height: Int
-    let densityDpi: Int
+enum AndroidPackageParser {
+    /// Reads what `aapt2 dump badging` says about an APK.
+    static func packageID(in output: String) -> String? {
+        output.split(whereSeparator: \.isNewline)
+            .first { $0.hasPrefix("package:") }?
+            .firstMatch(of: /name='([^']+)'/)
+            .map { String($0.1) }
+    }
 }
 
 enum DroidSimInstanceName {

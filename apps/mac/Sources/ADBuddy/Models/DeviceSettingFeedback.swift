@@ -1,7 +1,7 @@
 import ADBuddyCore
 
 enum DeviceSettingFeedback: Equatable {
-    case success(AndroidDeviceSettingOutcome, deviceName: String)
+    case success(AndroidDeviceSettingAction, deviceName: String)
     case failure(String)
 
     var isSuccess: Bool {
@@ -22,8 +22,8 @@ enum DeviceSettingFeedback: Equatable {
 
     var detail: String {
         switch self {
-        case .success(let outcome, let deviceName):
-            "\(outcome.action.completedDescription) on \(deviceName)."
+        case .success(let action, let deviceName):
+            "\(action.completedDescription) on \(deviceName)."
         case .failure(let message):
             message
         }

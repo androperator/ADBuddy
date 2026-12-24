@@ -1,7 +1,7 @@
 import ADBuddyCore
 
 enum DeepLinkLaunchFeedback: Equatable {
-    case success(AndroidDeepLinkLaunchOutcome, deviceName: String)
+    case success(AndroidDeepLink, deviceName: String)
     case failure(String)
 
     var isSuccess: Bool {
@@ -22,8 +22,8 @@ enum DeepLinkLaunchFeedback: Equatable {
 
     var detail: String {
         switch self {
-        case .success(let outcome, let deviceName):
-            "\(outcome.deepLink.uri) opened on \(deviceName)."
+        case .success(let link, let deviceName):
+            "\(link.uri) opened on \(deviceName)."
         case .failure(let message):
             message
         }

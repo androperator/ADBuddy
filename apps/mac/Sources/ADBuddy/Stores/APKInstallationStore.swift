@@ -4,8 +4,8 @@ import Observation
 @MainActor
 @Observable
 final class APKInstallationStore {
-    private let processRunner: any ProcessRunning
-    private let buildToolsLocator: AndroidBuildToolsLocator
+    private let backend: any DeviceControlling
+    private let leaseQuestion: LeaseQuestion
     private var activeDeviceSerials = Set<String>()
 
     private(set) var archive: AndroidPackageArchive?
@@ -16,11 +16,11 @@ final class APKInstallationStore {
     private(set) var feedback: APKInstallationFeedback?
 
     init(
-        processRunner: any ProcessRunning = ProcessRunner(),
-        buildToolsLocator: AndroidBuildToolsLocator = AndroidBuildToolsLocator()
+        backend: any DeviceControlling = CommandLineTool(),
+        leaseQuestion: LeaseQuestion = LeaseQuestion(harm: "Installing an app could disturb that work.")
     ) {
-        self.processRunner = processRunner
-        self.buildToolsLocator = buildToolsLocator
+        self.backend = backend
+        self.leaseQuestion = leaseQuestion
     }
 
     var isInstalling: Bool {
@@ -100,7 +100,6 @@ final class APKInstallationStore {
             return
         }
 
-        let aapt2Path = buildToolsLocator.aapt2Path(for: sdk)
         deviceStates = Dictionary(
             uniqueKeysWithValues: devices.map { ($0.serial, .installing) }
         )
@@ -109,20 +108,12 @@ final class APKInstallationStore {
         feedback = nil
 
         for device in devices {
-            let service = APKInstallationService(
-                adbPath: sdk.adbPath,
-                aapt2Path: aapt2Path,
-                processRunner: processRunner
-            )
-
-            Task { [weak self] in
-                let result = await service.install(
-                    archive,
-                    on: device.serial,
-                    openAfterInstall: openAfterInstall
-                )
-                guard let self, !Task.isCancelled else {
-                    return
+            Task {
+                // Each leased device has its own holder, so each is asked about.
+                let result = await leaseQuestion.asking(about: device, sdk: sdk) { [backend] despiteLease in
+                    await backend.install(
+                        archive, on: device.serial, sdk: sdk, opensApp: openAfterInstall, despiteLease: despiteLease
+                    )
                 }
                 finishInstallation(result, for: device)
             }
@@ -137,15 +128,18 @@ final class APKInstallationStore {
     }
 
     private func finishInstallation(
-        _ result: APKInstallationServiceResult,
+        _ result: Result<InstalledPackage, CommandLineToolError>?,
         for device: AndroidDevice
     ) {
         activeDeviceSerials.remove(device.serial)
         switch result {
         case .success(let outcome):
             deviceStates[device.serial] = .succeeded(outcome)
-        case .failure(let failure):
-            deviceStates[device.serial] = .failed(failure.message)
+        case .failure(let error):
+            AppLogger.apkInstallation.error("APK installation failed: \(error.code ?? error.message, privacy: .public)")
+            deviceStates[device.serial] = .failed(error.message)
+        case nil:
+            deviceStates[device.serial] = .failed("Not installed, because the device may be in use.")
         }
 
         guard !isInstalling, let archive else {

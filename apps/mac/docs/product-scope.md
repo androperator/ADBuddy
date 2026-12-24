@@ -288,13 +288,12 @@ current product contract; they are not an outstanding implementation plan.
   taking over the user's preferred default application.
 - Present one native install sheet that lets users select one or more usable
   devices, DroidSim, or both, and optionally open the app after installation.
-- Install each selected device with `adb -s <serial> install -r <path>` using
-  a fixed argument array. Do not allow downgrades or uninstall existing apps
-  implicitly.
-- For optional opening, read the APK's package and launcher activity through
-  the newest available Android SDK `aapt2`, then use an explicit ADB activity
-  launch. A missing `aapt2` or non-launchable APK must not turn a successful
-  installation into a failure.
+- Install on each selected device with the bundled `adbuddy install`. Do not
+  allow downgrades or uninstall existing apps implicitly.
+- Optional opening needs `aapt2` from the Android SDK's build tools. A missing
+  `aapt2` or non-launchable APK must not turn a successful installation into a
+  failure.
+- Ask before changing a device that somebody else has leased.
 - Installation supports one ordinary APK at a time. Defer split APKs,
   `.apks` archives, and Android App Bundles until their install behavior can be
   presented clearly.

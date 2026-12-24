@@ -39,6 +39,12 @@ public struct AndroidDevice: Equatable, Identifiable, Sendable {
         self.droidSimInstance = droidSimInstance
     }
 
+    /// Whether adb means the same device by the serial, which another emulator can take over.
+    public func isSameConnection(as other: AndroidDevice) -> Bool {
+        // An emulator says which AVD it runs only after a moment.
+        serial == other.serial && transportID == other.transportID && (avd == nil || other.avd == nil || avd == other.avd)
+    }
+
     public var id: String {
         serial
     }

@@ -134,36 +134,6 @@ final class DroidSimServiceTests: XCTestCase {
         XCTAssertEqual(fallback, ["phone"])
     }
 
-    // MARK: Device list and actions
-
-    func testDetailsUseDroidSimsLiveScreenInsteadOfADBs() async {
-        let runner = DroidSimProcessRunner([
-            "ctl": .output(#"{"width": 2560, "height": 1600, "rotation": 0, "densityDpi": 320, "scale": null}"#),
-        ])
-        let adb = DroidSimProcessRunner(["-s": .output("17\n")])
-
-        let details = await AndroidDeviceDetailsService(
-            adbPath: "/adb", processRunner: adb, droidSim: service(runner: runner)
-        ).details(for: unit(instance: instance), includesExtendedDetails: true)
-
-        XCTAssertEqual(details?.screen?.displayText, "2560 × 1600 px · 1280 × 800 dp")
-        XCTAssertNil(details?.languageIdentifier)
-        let calls = await runner.calls
-        XCTAssertEqual(calls, [[cli, "apksim", "--", "ctl", instance, "display"]])
-        let adbCalls = await adb.calls
-        XCTAssertEqual(adbCalls.map(\.last), ["ro.build.version.release", "ro.build.version.sdk"])
-    }
-
-    func testDetailsStillShowTheVersionBeforeTheAppHasAScreen() async {
-        let details = await AndroidDeviceDetailsService(
-            adbPath: "/adb", processRunner: DroidSimProcessRunner(["-s": .output("17\n")]),
-            droidSim: service(runner: DroidSimProcessRunner(["ctl": .status(3)]))
-        ).details(for: unit(instance: instance), includesExtendedDetails: true)
-
-        XCTAssertEqual(details?.androidVersion, "17")
-        XCTAssertNil(details?.screen)
-    }
-
     // MARK: Store
 
     @MainActor

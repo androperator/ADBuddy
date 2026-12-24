@@ -254,12 +254,12 @@ struct APKInstallationSheet: View {
         case .installing:
             "Installing"
         case .succeeded(let outcome):
-            switch outcome.launchResult {
-            case .notRequested:
+            switch outcome {
+            case .installed:
                 "Installed"
-            case .launched:
+            case .opened:
                 "Installed and opened"
-            case .unavailable(let message), .failed(let message):
+            case .notOpened(let message):
                 message
             }
         case .failed(let message):

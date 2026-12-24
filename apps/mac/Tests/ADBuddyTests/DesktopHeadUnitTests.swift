@@ -9,7 +9,7 @@ final class DesktopHeadUnitTests: XCTestCase {
     private var questions: [String] = []
 
     private func store(continuing: Bool? = nil) -> DesktopHeadUnitStore {
-        DesktopHeadUnitStore(backend: backend, continueDespiteLease: { [unowned self] name, reason in
+        DesktopHeadUnitStore(backend: backend, leaseQuestion: LeaseQuestion(deviceList: TestDeviceList([device()])) { [unowned self] name, reason in
             questions.append("\(name): \(reason)")
             if continuing == nil { XCTFail("Nobody should be asked") }
             return continuing ?? false
