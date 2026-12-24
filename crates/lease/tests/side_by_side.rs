@@ -112,6 +112,10 @@ fn settle(sdk: &Sdk, others: &[Tool]) {
     let files = files.count();
     assert!(files <= 1);
     assert!(sdk.android.emulator().is_none() || files == 1, "nobody's");
+    agree(sdk, others);
+}
+
+fn agree(sdk: &Sdk, others: &[Tool]) -> Value {
     let brief = |tool: &Tool| {
         let status = tool.run(sdk, "status", &Value::Null)["ok"].clone();
         let avds = status["avds"].as_array().unwrap().iter();
@@ -143,6 +147,7 @@ fn settle(sdk: &Sdk, others: &[Tool]) {
     for other in others {
         assert_eq!(brief(other), mine, "{other:?}");
     }
+    mine
 }
 
 #[test]
@@ -233,8 +238,9 @@ fn a_lease_whose_maker_died_before_it_was_ready_never_looks_ready() {
         let mut half_made = a.acquire(&sdk);
         hears.recv_timeout(LONG).expect("it writes a marker");
         // It holds the lock, and the other one waits for that.
-        assert!(is_locked(&sdk.store));
         let mut waits = b.acquire(&sdk);
+        waits.waits();
+        assert!(is_locked(&sdk.store));
         half_made.kill();
         let refused = waits.json();
         assert_eq!(refused["code"], "LEASE_HELD", "{b:?}: {refused}");
@@ -283,6 +289,8 @@ fn an_emulator_goes_from_one_to_the_other() {
 
 #[test]
 fn a_start_without_a_lease_keeps_the_other_away() {
+    // Such a start takes the first port that is free, so for a moment this uses a port that
+    // real emulators use too.
     for (a, b) in PAIRS {
         let sdk = Sdk::new(BECOMES);
         sdk.android.is_booted.store(false, Ordering::SeqCst);
@@ -304,6 +312,7 @@ fn a_start_without_a_lease_keeps_the_other_away() {
         assert!(started["code"].is_null(), "{a:?}: {started}");
         assert_eq!(sdk.android.emulator(), running);
         assert_eq!(launches(&sdk), 1);
+        assert_eq!(agree(&sdk, &[a, b])[0][0][1], "unleased-running");
     }
 }
 
@@ -329,10 +338,14 @@ fn a_phone_is_leased_and_held_between_them() {
         settle(&sdk, &[a, b]);
         let back = a.run(&sdk, "unholdPhone", &json!({ "phone": PHONE }));
         assert!(back["code"].is_null(), "{back}");
+        // Both have found the phone before either can take it.
+        let section = sdk.store.lock(LONG, None).unwrap();
         let mut both = [
             a.begin(&sdk, "acquirePhone", &wanted),
             b.begin(&sdk, "acquirePhone", &wanted),
         ];
+        both.iter_mut().for_each(Running::waits);
+        drop(section);
         let results = both.each_mut().map(Running::json);
         let won = results.iter().filter(|it| it["code"].is_null()).count();
         let lost = results.iter().filter(|it| it["code"] == "LEASE_HELD");
@@ -342,19 +355,39 @@ fn a_phone_is_leased_and_held_between_them() {
 }
 
 #[test]
-fn maintenance_stops_this_one_from_beginning_but_not_from_ending() {
-    // Only the old one can turn it on.
-    for old in [Tool::Old("0.4.0"), Tool::Old("0.4.1")] {
+fn maintenance_stops_the_other_from_beginning_but_not_from_ending() {
+    for (a, b) in PAIRS {
         let sdk = Sdk::new(BECOMES);
-        let lease = lease_of(&Tool::New.run(&sdk, "acquire", &wanted(&sdk)));
-        old.run(&sdk, "maintenance", &json!("on"));
-        settle(&sdk, &[old]);
-        let refused = Tool::New.run(&sdk, "acquire", &wanted(&sdk));
+        let lease = lease_of(&b.run(&sdk, "acquire", &wanted(&sdk)));
+        a.run(&sdk, "maintenance", &json!("on"));
+        settle(&sdk, &[a, b]);
+        let refused = b.run(&sdk, "acquire", &wanted(&sdk));
         assert_eq!(refused["code"], "LEASE_MAINTENANCE", "{refused}");
-        let released = Tool::New.run(&sdk, "release", &and_stop(&lease));
+        let released = b.run(&sdk, "release", &and_stop(&lease));
         assert!(released["code"].is_null(), "{released}");
-        old.run(&sdk, "maintenance", &json!("off"));
-        lease_of(&Tool::New.run(&sdk, "acquire", &wanted(&sdk)));
+        b.run(&sdk, "maintenance", &json!("off"));
+        lease_of(&a.run(&sdk, "acquire", &wanted(&sdk)));
+    }
+}
+
+#[test]
+fn a_lease_that_the_other_renews_during_its_boot_stays_renewed() {
+    for (a, b) in PAIRS {
+        let sdk = Sdk::new(BECOMES);
+        sdk.android.is_booted.store(false, Ordering::SeqCst);
+        let mut boots = a.acquire(&sdk);
+        wait_until("it runs", || sdk.android.emulator().is_some());
+        let lease = sdk.record().unwrap()["id"].clone();
+        let request = json!({ "lease": lease, "ttlSeconds": 7200 });
+        let renewed = b.run(&sdk, "renew", &request);
+        assert!(renewed["code"].is_null(), "{renewed}");
+        sdk.android.is_booted.store(true, Ordering::SeqCst);
+        let acquired = boots.json();
+        assert_eq!(lease_of(&acquired)["lease"], lease);
+        // It was made for ten minutes.
+        let left = acquired["ok"]["expiresInSeconds"].as_i64().unwrap();
+        assert!(left > 3600, "{acquired}");
+        settle(&sdk, &[a, b]);
     }
 }
 

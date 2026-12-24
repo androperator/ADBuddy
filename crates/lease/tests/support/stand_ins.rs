@@ -1,11 +1,12 @@
 //! Stands in for adb, Android and an SDK with an emulator, for tests with real processes.
 
+use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adbuddy_core::adb::{Adb, AdbSource};
@@ -152,15 +153,20 @@ fn reply(stream: &mut TcpStream, output: &str) {
     let _ = stream.write_all(&reply.concat());
 }
 
-/// Emulators on this Mac share these ports, so only one test at a time looks for one.
-pub static PORTS: Mutex<()> = Mutex::new(());
-
-pub fn free_port() -> u16 {
-    let is_free = |port: &u16| TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok();
-    [5578, 5580, 5582, 5584]
-        .into_iter()
-        .find(is_free)
-        .expect("emulators use every port this test could take")
+/// A console port that no other test has while the file is open, also none that runs in
+/// another copy of this repository.
+pub fn take_port() -> (File, u16) {
+    loop {
+        for port in [5578, 5580, 5582, 5584] {
+            let file = std::env::temp_dir().join(format!("adbuddy-test-port-{port}"));
+            let file = File::create(file).unwrap();
+            // A real emulator may have it.
+            if file.try_lock().is_ok() && TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+                return (file, port);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 pub fn mac(adb: &Path, emulator: &Path, adb_port: u16, avd_home: &Path) -> Mac {
@@ -202,7 +208,7 @@ pub struct Sdk {
     pub cancel: Cancel,
     pub root: PathBuf,
     _folder: tempfile::TempDir,
-    _turn: MutexGuard<'static, ()>,
+    _turn: File,
 }
 
 /// The emulator's launcher becomes the program that is the emulator.
@@ -210,7 +216,7 @@ pub const BECOMES: &str = r#"exec "$emulator" "$@""#;
 
 impl Sdk {
     pub fn new(launcher: &str) -> Self {
-        let turn = PORTS.lock().unwrap_or_else(|error| error.into_inner());
+        let (turn, port) = take_port();
         let (folder, root) = folder();
         let avd = format!("adbuddy-test-{}", root.file_name().unwrap().display());
         let avd = avd.replace("-.", "-");
@@ -231,7 +237,7 @@ impl Sdk {
             world: mac(Path::new("/none"), &start, adb_port, &root.join("avd")),
             store: Store::new(root.join("devices")),
             avd,
-            port: free_port(),
+            port,
             cancel: Cancel::new().unwrap(),
             root,
             _folder: folder,
@@ -284,6 +290,9 @@ impl Sdk {
 
 impl Drop for Sdk {
     fn drop(&mut self) {
+        if std::thread::panicking() && self.root.join("devices/logs").exists() {
+            eprintln!("the emulator's log: {}", self.log());
+        }
         if let Some((_, pid, _)) = self.android.emulator() {
             signal(pid, libc::SIGKILL);
         }

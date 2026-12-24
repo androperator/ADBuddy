@@ -152,18 +152,6 @@ const commands = {
   },
 
   // Does one operation as the published program would, on stand-ins for adb and the emulator.
-  operate: async (root, emulatorPath, name) => {
-    const { createLeaseEngine } = await load("factory");
-    const engine = createLeaseEngine({ root, emulatorPath, env: process.env });
-    try {
-      print({ ok: (await engine[name](input())) ?? null });
-    } catch (error) {
-      if (typeof error.code !== "string") throw error;
-      print({ code: error.code, message: error.message, details: error.details ?? null });
-    }
-  },
-
-  // Does one operation as the published program would, on stand-ins for adb and the emulator.
   operate: async (root, emulatorPath, name, request) => {
     const { createLeaseEngine } = await load("factory");
     const engine = createLeaseEngine({ root, emulatorPath, env: process.env });

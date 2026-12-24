@@ -30,8 +30,7 @@ fn a_lease_is_checked_and_released_on_a_running_emulator() {
     let content = create_avd(&root, &avd);
     let (android, adb_port) = Android::serve(&root);
 
-    let _turn = PORTS.lock().unwrap_or_else(|error| error.into_inner());
-    let port = free_port();
+    let (_turn, port) = take_port();
     let mut emulator = Running::start(
         driver()
             .args(["-avd", &avd, "-port", &port.to_string()])

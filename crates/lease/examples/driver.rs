@@ -63,6 +63,11 @@ mod mac {
     /// Has only what the lease code needs of an emulator: a console that gives the AVD's
     /// name and ends the process. A file beside the AVDs tells the tests' adb server of it.
     fn emulator(name: &str, port: u16) {
+        // A test that is killed cannot end this, and there are few ports.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(300));
+            std::process::exit(1);
+        });
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
         if let Some(avds) = std::env::var_os("ANDROID_AVD_HOME") {
             let adb = std::env::var("ANDROID_ADB_SERVER_PORT").unwrap();
@@ -133,6 +138,8 @@ mod mac {
                 start: Start::default(),
             })),
             "check" => json(engine.check(lease, None, &[])),
+            "renew" => json(engine.renew(lease, time)),
+            "maintenance" => json(engine.set_maintenance(request == "on")),
             "release" => json(engine.release(lease, request["stop"] == true)),
             "restart" => json(engine.restart(lease, &Start::default())),
             "recover" => json(engine.recover(text("avd"))),
