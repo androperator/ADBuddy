@@ -5,15 +5,15 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 
 use crate::adb::{self, Adb, Session};
 use crate::devices::{self, Device};
+use crate::droidsim;
 use crate::host::Host;
-use crate::process::{self, Ending, Limits, Output};
+use crate::process::{Ending, Output};
 use crate::{Code, Error, Result};
 
 const IMAGE_LIMIT: usize = 64 * 1024 * 1024;
@@ -159,31 +159,16 @@ pub fn capture_droidsim(
         error,
         partial: Vec::new(),
     };
-    let Some(droidsim) = &device.droidsim else {
+    let Some(unit) = &device.droidsim else {
         let error = Error::new(
             Code::DeviceNotReady,
             format!("{} did not say which DroidSim unit it is.", device.serial),
         );
         return Err(refuse(error));
     };
-    let Some(program) = droidsim_program(host) else {
-        let error = Error::new(Code::UnsupportedDevice, "DroidSim is not set up here.");
-        return Err(refuse(error));
-    };
-    let mut command = Command::new(&program);
-    command
-        .args(["apksim", "--", "screenshot", "--instance"])
-        .args([&droidsim.instance, "-"])
-        .env("ANDROID_CLI_APKSIM", "1");
-    let limits = Limits {
-        deadline: session.deadline,
-        stdout: IMAGE_LIMIT,
-        cancel: session.cancel,
-    };
-    let output = process::run(&mut command, limits).map_err(|error| {
-        let message = format!("Could not run DroidSim: {error}");
-        refuse(Error::new(Code::CaptureFailed, message))
-    })?;
+    let args = ["screenshot", "--instance", &unit.instance, "-"];
+    let output =
+        droidsim::run(&args, host, IMAGE_LIMIT, Code::CaptureFailed, session).map_err(refuse)?;
     check(output, |output| match output.ending {
         // It says so with this status.
         Ending::Exited(3) => Error::new(
@@ -193,7 +178,7 @@ pub fn capture_droidsim(
         Ending::Canceled => adb::failure(output.ending, Code::CaptureFailed),
         Ending::TimedOut => Error::new(Code::Timeout, "DroidSim did not finish in time."),
         ending => {
-            let message = droidsim_message(&output.stderr)
+            let message = droidsim::message(&output.stderr)
                 .unwrap_or_else(|| "DroidSim could not capture the window.".into());
             let error = Error::new(Code::CaptureFailed, message);
             match ending {
@@ -202,26 +187,6 @@ pub fn capture_droidsim(
             }
         }
     })
-}
-
-/// What DroidSim itself said. Other lines are from the app that runs in it, and can be private.
-fn droidsim_message(stderr: &[u8]) -> Option<String> {
-    let starts = ["droidsim: ", "droidsim adbd: ", "droidsim ctl: "];
-    String::from_utf8_lossy(stderr)
-        .lines()
-        .find_map(|line| starts.iter().find_map(|start| line.strip_prefix(start)))
-        .map(str::to_owned)
-}
-
-/// Without a pack that is there already, `android-cli` could start to download one.
-fn droidsim_program(host: &Host) -> Option<PathBuf> {
-    let android = host.home.as_ref()?.join(".android");
-    let program = android.join("bin/android-cli");
-    let has_pack = fs::read_dir(android.join("cli/packs"))
-        .ok()?
-        .filter_map(std::result::Result::ok)
-        .any(|pack| adb::is_program(&pack.path().join("apksim/bin/apksim")));
-    (has_pack && adb::is_program(&program)).then_some(program)
 }
 
 fn check(

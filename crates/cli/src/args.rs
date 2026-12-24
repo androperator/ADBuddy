@@ -45,6 +45,9 @@ pub enum Command {
     App(App),
     /// Open a link in the app that takes it
     OpenLink(OpenLinkArgs),
+    /// Show a device's Android version and screen, or change its settings
+    #[command(subcommand)]
+    Device(DeviceCommand),
     /// Start, stop, create and delete emulators
     #[command(subcommand)]
     Emulator(Emulator),
@@ -198,6 +201,66 @@ pub struct OpenLinkArgs {
     pub package: Option<String>,
     #[command(flatten)]
     pub target: ChangeOptions,
+}
+
+#[derive(Subcommand)]
+pub enum DeviceCommand {
+    /// Show the Android version, the language and the screens
+    Show {
+        /// The device's serial. Default: ANDROID_SERIAL, or the only device that is ready
+        #[arg(long, value_name = "SERIAL")]
+        device: Option<String>,
+        #[command(flatten)]
+        adb: AdbOptions,
+    },
+    /// Change a setting
+    #[command(subcommand)]
+    Set(DeviceSetting),
+    /// Open Android's Settings on the device
+    OpenSettings(ChangeOptions),
+}
+
+#[derive(Subcommand)]
+pub enum DeviceSetting {
+    /// Android's dark theme
+    DarkTheme {
+        value: OnOffToggle,
+        #[command(flatten)]
+        target: ChangeOptions,
+    },
+    /// How people go back and home
+    Navigation {
+        value: NavigationKind,
+        #[command(flatten)]
+        target: ChangeOptions,
+    },
+    /// Outlines around everything on the screen
+    LayoutBounds {
+        value: Switch,
+        #[command(flatten)]
+        target: ChangeOptions,
+    },
+    /// Bars that show how long each frame took to draw
+    GpuBars {
+        value: Switch,
+        #[command(flatten)]
+        target: ChangeOptions,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum OnOffToggle {
+    On,
+    Off,
+    /// Whichever it is not now
+    Toggle,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum NavigationKind {
+    Gestures,
+    /// Three buttons
+    Buttons,
 }
 
 #[derive(Subcommand)]

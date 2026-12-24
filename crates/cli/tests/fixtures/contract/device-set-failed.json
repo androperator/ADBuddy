@@ -1,0 +1,1 @@
+{"protocolVersion":1,"ok":false,"error":{"code":"DEVICE_SETTING_FAILED","message":"The setting is saved, but running apps were not told. Restart an app to see it there.","hint":"The setting is on the device. Restart the app you look at, such as with `adbuddy app restart PACKAGE`.","details":{"changed":true,"setting":"layout-bounds","step":"refresh"}}}

@@ -23,7 +23,7 @@ install) echo "${ADB_INSTALL_DEFAULT_INCREMENTAL-unset}" >>"$folder/incremental"
 esac
 "#;
 
-fn phone_with(more: &str, device: &str) -> Fixture {
+pub fn phone_with(more: &str, device: &str) -> Fixture {
     phones_with(&[PHONE], more, device)
 }
 
@@ -48,18 +48,18 @@ const BADGING: &str = "echo \"package: name='com.example' versionCode='1'\"
 echo \"launchable-activity: name='com.example.A\\$B'  label='x'\"";
 
 impl Fixture {
-    fn using(&self, args: &[&str]) -> Command {
+    pub fn using(&self, args: &[&str]) -> Command {
         let mut command = self.in_app(args);
         command.env("ANDROID_HOME", self.path("sdk"));
         command
     }
 
-    fn does(&self, args: &[&str]) -> Reply {
+    pub fn does(&self, args: &[&str]) -> Reply {
         Reply::from(self.using(args).output().unwrap())
     }
 
     /// The commands that change the device. Each in its shell has to say how it ended.
-    fn changes(&self) -> Vec<String> {
+    pub fn changes(&self) -> Vec<String> {
         let calls = self.lines("calls").into_iter();
         calls
             .filter(|call| {
@@ -70,6 +70,8 @@ impl Fixture {
             .map(|call| match call.strip_suffix("; echo adbuddy:ended:$?") {
                 Some(command) => command.into(),
                 None if call.contains(" install ") => call,
+                // Only looking.
+                None if call.contains(" cmd overlay l") => call,
                 None => panic!("{call} does not say how it ended"),
             })
             .collect()
@@ -77,7 +79,7 @@ impl Fixture {
 }
 
 /// Replaces the fixture's folder, which is another one each time.
-fn matches(fixture: &Fixture, name: &str, command: &mut Command) {
+pub fn matches(fixture: &Fixture, name: &str, command: &mut Command) {
     let output = command.output().unwrap();
     let answer = String::from_utf8(output.stdout).unwrap();
     let answer = answer.replace(fixture.root.to_str().unwrap(), "/work");
@@ -262,7 +264,7 @@ exit 1; }";
 }
 
 /// Stops the command with SIGTERM once the file is there.
-fn stopped_at(fixture: &Fixture, args: &[&str], file: &str) -> Reply {
+pub fn stopped_at(fixture: &Fixture, args: &[&str], file: &str) -> Reply {
     let child = fixture
         .using(args)
         .stdout(Stdio::piped())

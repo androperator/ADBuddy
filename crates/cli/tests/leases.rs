@@ -892,7 +892,8 @@ esac; done\n",
         &format!(
             "#!/bin/sh\ncase \"$*\" in
 *dumpsys*) echo ' mFocusedApp=A{{1 u0 com.front/.Main t1}}'; exit;;
-*install*|*shell*) echo changed >>'{}'
+*uimode*) echo changed >>'{0}'; echo 'Night mode: yes'; echo adbuddy:ended:0; exit;;
+*install*|*shell*) echo changed >>'{0}'
   echo com.a/.A; echo Success; case \"$*\" in *shell*) echo adbuddy:ended:0;; esac; exit;;
 esac
 printf 'List of devices attached\\nPHONE1 device model:M transport_id:1\\n\\n'\n",
@@ -901,7 +902,7 @@ printf 'List of devices attached\\nPHONE1 device model:M transport_id:1\\n\\n'\n
     );
     write("a.apk", "");
     let apk = folder.join("a.apk");
-    let changes: [&[&str]; 7] = [
+    let changes: [&[&str]; 9] = [
         &["install", apk.to_str().unwrap()],
         &["app", "start", "com.a"],
         &["app", "stop", "com.a"],
@@ -909,6 +910,8 @@ printf 'List of devices attached\\nPHONE1 device model:M transport_id:1\\n\\n'\n
         &["app", "clear", "--foreground"],
         &["app", "uninstall", "com.a"],
         &["open-link", "app:x"],
+        &["device", "set", "dark-theme", "on"],
+        &["device", "open-settings"],
     ];
     for change in changes {
         // `run` makes sure that a refused one changed nothing.

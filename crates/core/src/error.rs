@@ -33,6 +33,8 @@ pub enum Code {
     AppActionFailed,
     /// Android opened nothing.
     OpenFailed,
+    /// `details.step` of the change did not work, and `details.changed` says what is left.
+    DeviceSettingFailed,
     CaptureFailed,
     InvalidImage,
     OutputExists,

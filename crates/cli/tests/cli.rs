@@ -1,6 +1,7 @@
 //! Runs the real program against a stand-in for adb.
 
 mod apps;
+mod device;
 mod mcp;
 
 use std::fs::{self, File, OpenOptions};
@@ -373,6 +374,7 @@ fn describes_itself() {
             "install",
             "app",
             "open-link",
+            "device",
             "emulator",
             "head-unit",
             "lease",
