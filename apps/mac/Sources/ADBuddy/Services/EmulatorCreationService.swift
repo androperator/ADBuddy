@@ -8,7 +8,7 @@ struct EmulatorCreationService: Sendable {
     private var client: EmulatorHelperClient { EmulatorHelperClient(invocation: invocation, execute: execute) }
 
     init(invocation: EmulatorHelperInvocation, execute: @escaping Execute = { executable, arguments, environment in
-        await ProcessRunner().run(executablePath: executable, arguments: arguments, identifier: UUID().uuidString, environment: environment, onStarted: nil)
+        await ProcessRunner().run(executablePath: executable, arguments: arguments, environment: environment)
     }) {
         self.invocation = invocation
         self.execute = execute

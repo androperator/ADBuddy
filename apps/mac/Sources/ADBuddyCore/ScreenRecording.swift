@@ -21,15 +21,24 @@ public struct ScreenRecordingOptions: Equatable, Sendable {
         self.showsTaps = showsTaps
     }
 
-    public var bitRateBitsPerSecond: Int {
-        bitRateMegabitsPerSecond * 1_000_000
-    }
-
     public var validationMessage: String? {
         guard (1...200).contains(bitRateMegabitsPerSecond) else {
             return "Use a bit rate between 1 and 200 Mbps."
         }
         return nil
+    }
+}
+
+public struct ScreenRecordingFramingOptions: Equatable, Sendable {
+    public static let disabled = ScreenRecordingFramingOptions(addsFrame: false)
+
+    public let addsFrame: Bool
+    /// Only on the framed copy.
+    public let overlaysDeviceDetails: Bool
+
+    public init(addsFrame: Bool, overlaysDeviceDetails: Bool = false) {
+        self.addsFrame = addsFrame
+        self.overlaysDeviceDetails = overlaysDeviceDetails
     }
 }
 
@@ -52,19 +61,17 @@ public struct ScreenRecordingClip: Equatable, Sendable {
 }
 
 public struct ScreenRecordingCaptureOutput: Equatable, Sendable {
+    /// In the order they were recorded. There is always one.
     public let clips: [ScreenRecordingClip]
+    /// What went wrong although there is a recording.
+    public let warning: String?
 
-    public init(clips: [ScreenRecordingClip]) {
+    public init(clips: [ScreenRecordingClip], warning: String? = nil) {
         precondition(!clips.isEmpty)
         self.clips = clips
+        self.warning = warning
     }
 
-    public init(primaryFileURL: URL, originalFileURL: URL?) {
-        self.init(clips: [ScreenRecordingClip(primaryFileURL: primaryFileURL, originalFileURL: originalFileURL)])
-    }
-
-    public var primaryFileURL: URL { clips[0].primaryFileURL }
-    public var originalFileURL: URL? { clips[0].originalFileURL }
     public var primaryFileURLs: [URL] { clips.map(\.primaryFileURL) }
     public var savedFileURLs: [URL] { clips.flatMap(\.savedFileURLs) }
 }
@@ -82,91 +89,13 @@ public enum ScreenRecordingResolution: Int, CaseIterable, Equatable, Identifiabl
     public var displayName: String {
         "\(rawValue)"
     }
-
-    public func outputSize(for nativeSize: AndroidDisplaySize) -> AndroidDisplaySize? {
-        guard self != .native else {
-            return nil
-        }
-        return nativeSize.scaled(to: rawValue)
-    }
-}
-
-public struct AndroidDisplaySize: Equatable, Sendable {
-    public let width: Int
-    public let height: Int
-
-    public init?(width: Int, height: Int) {
-        guard width > 1, height > 1 else {
-            return nil
-        }
-        self.width = width
-        self.height = height
-    }
-
-    public var adbArgument: String {
-        "\(width)x\(height)"
-    }
-
-    public func scaled(to percentage: Int) -> AndroidDisplaySize {
-        let factor = Double(percentage) / 100
-        return AndroidDisplaySize(
-            width: roundedToEvenDimension(Double(width) * factor),
-            height: roundedToEvenDimension(Double(height) * factor)
-        )!
-    }
-
-    private func roundedToEvenDimension(_ value: Double) -> Int {
-        let roundedValue = max(2, Int(value.rounded()))
-        return roundedValue.isMultiple(of: 2) ? roundedValue : roundedValue + 1
-    }
-}
-
-public enum AndroidDisplaySizeParser {
-    public static func parse(_ output: String) -> AndroidDisplaySize? {
-        parse(output, prefix: "Physical size:")
-    }
-
-    public static func parseOverride(_ output: String) -> AndroidDisplaySize? {
-        parse(output, prefix: "Override size:")
-    }
-
-    private static func parse(_ output: String, prefix: String) -> AndroidDisplaySize? {
-        for line in output.split(whereSeparator: \.isNewline) {
-            let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmedLine.hasPrefix(prefix) else {
-                continue
-            }
-
-            let dimensions = trimmedLine.dropFirst(prefix.count)
-                .trimmingCharacters(in: .whitespaces)
-                .split(separator: "x", maxSplits: 1)
-            guard dimensions.count == 2,
-                  let width = Int(dimensions[0]),
-                  let height = Int(dimensions[1]) else {
-                return nil
-            }
-            return AndroidDisplaySize(width: width, height: height)
-        }
-
-        return nil
-    }
-}
-
-public struct ScreenRecordingSession: Equatable, Sendable {
-    public let device: AndroidDevice
-    public let identifier: String
-
-    public init(device: AndroidDevice, identifier: String? = nil) {
-        self.device = device
-        self.identifier = identifier
-            ?? UUID().uuidString
-    }
 }
 
 public enum ScreenRecordingActivity: Equatable {
-    case preparing(ScreenRecordingSession)
-    case recording(ScreenRecordingSession)
-    case stopping(ScreenRecordingSession)
+    case preparing(AndroidDevice)
+    case recording(AndroidDevice)
+    /// The clips are being saved, or framed.
+    case stopping(AndroidDevice)
 }
 
 public enum ScreenRecordingFeedback: Equatable {
@@ -178,6 +107,14 @@ public enum ScreenRecordingFeedback: Equatable {
             return true
         }
         return false
+    }
+
+    /// Whether it says something that the user has to know, such as that taps are still shown.
+    public var needsAttention: Bool {
+        if case .success(_, warning: nil, _, _) = self {
+            return false
+        }
+        return true
     }
 
     public var title: String {

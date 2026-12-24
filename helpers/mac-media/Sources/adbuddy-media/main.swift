@@ -1,11 +1,11 @@
-// Draws on images for the `adbuddy` command, which is the only one to run this. It reads and
-// writes only where it is told to, and answers with one line of JSON.
+// Draws on images and videos for the `adbuddy` command, which is the only one to run this. It
+// reads and writes only where it is told to, and answers with one line of JSON.
 
 import Foundation
 import MediaFraming
 
 private struct Answer: Encodable {
-    var version = ImageJob.version
+    var version = Job.version
     var ok = true
     var frame: String?
     var step: String?
@@ -14,11 +14,16 @@ private struct Answer: Encodable {
 
 private let arguments = CommandLine.arguments
 private var answer = Answer()
-do throws(ImageJob.Failure) {
-    guard arguments.count == 3, arguments[1] == "image" else {
-        throw ImageJob.Failure(step: "helper", message: "This program is a part of adbuddy.")
+do throws(Job.Failure) {
+    let job = arguments.count == 3 ? arguments[1] : ""
+    switch job {
+    case "image":
+        answer.frame = try await ImageJob(json: Data(arguments[2].utf8)).run()
+    case "video":
+        answer.frame = try await VideoJob(json: Data(arguments[2].utf8)).run()
+    default:
+        throw Job.Failure(step: "helper", message: "This program is a part of adbuddy.")
     }
-    answer.frame = try await ImageJob(json: Data(arguments[2].utf8)).run()
 } catch {
     answer.ok = false
     answer.step = error.step

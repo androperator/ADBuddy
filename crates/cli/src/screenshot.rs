@@ -163,14 +163,14 @@ fn capture(
 }
 
 /// Only an emulator has a skin that belongs to it.
-fn frame_for(device: &Device, adb: &Adb) -> Frame {
+pub fn frame_for(device: &Device, adb: &Adb) -> Frame {
     Frame {
         avd: device.avd.as_ref().map(|avd| avd.path.clone()),
         skins: adb.sdk().map(|sdk| sdk.join("skins")),
     }
 }
 
-fn label(adb: &Adb, device: &Device, session: Session) -> Result<String> {
+pub fn label(adb: &Adb, device: &Device, session: Session) -> Result<String> {
     let property = |name: &str| {
         let target = adb::target(device.transport_id.as_deref(), &device.serial);
         let value = adb.text(

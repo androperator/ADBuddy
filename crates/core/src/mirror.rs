@@ -14,7 +14,7 @@ use crate::{Code, Error, Result};
 const EXIT_CHECK: Duration = Duration::from_millis(250);
 /// What scrcpy exits with once the device is gone: `SCRCPY_EXIT_DISCONNECTED` in its
 /// `scrcpy.h`.
-const DISCONNECTED: i32 = 2;
+pub(crate) const DISCONNECTED: i32 = 2;
 
 /// The scrcpy in the app that this program is a part of. One from elsewhere is never used.
 pub struct Scrcpy {
@@ -49,12 +49,12 @@ impl Scrcpy {
             .ok_or_else(|| {
                 Error::new(
                     Code::RecorderMissing,
-                    "This adbuddy cannot show screens: only the one inside ADBuddy.app can.",
+                    "This adbuddy cannot show or record screens: only the one inside ADBuddy.app can.",
                 )
             })
     }
 
-    fn command(&self, adb: &Adb, device: &Device) -> Command {
+    pub(crate) fn command(&self, adb: &Adb, device: &Device) -> Command {
         let mut command = Command::new(&self.program);
         command
             .arg(format!("--serial={}", device.serial))

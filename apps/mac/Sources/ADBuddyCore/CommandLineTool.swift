@@ -2,6 +2,7 @@
 
 public typealias DeviceListResult = Result<[AndroidDevice], CommandLineToolError>
 public typealias ScreenshotResult = Result<ScreenshotCaptureOutput, CommandLineToolError>
+public typealias ScreenRecordingResult = Result<ScreenRecordingCaptureOutput, CommandLineToolError>
 
 /// Where the app and the MCP server learn which devices are connected.
 public protocol DeviceListing: Sendable {
@@ -23,11 +24,11 @@ public protocol ScreenshotTaking: Sendable {
     ) async -> ScreenshotResult
 }
 
-/// What a mirror may do with a device that somebody else may be using.
-public enum MirrorAccess: Sendable {
+/// What a mirror or a recording may do with a device that somebody else may be using.
+public enum DeviceAccess: Sendable {
     /// Refused if somebody else has the device.
     case control
-    /// Shows the screen and sends nothing.
+    /// Shows or records the screen, and changes nothing.
     case viewOnly
     /// Only after the person at this Mac was asked.
     case controlDespiteLease
@@ -41,12 +42,58 @@ public protocol DeviceMirroring: Sendable {
     func mirror(
         device serial: String,
         sdk: AndroidSDK,
-        access: MirrorAccess,
+        access: DeviceAccess,
         onStarted: @escaping @MainActor @Sendable (Int32) -> Void
     ) async -> MirrorResult
 }
 
-public struct CommandLineToolError: Error, Equatable, Sendable {
+public struct ScreenRecordingRequest: Sendable {
+    public let serial: String
+    public let sdk: AndroidSDK
+    public let folder: URL
+    public let options: ScreenRecordingOptions
+    public let framing: ScreenRecordingFramingOptions
+    /// Matters only for Show taps, which changes a setting of the device.
+    public var access: DeviceAccess
+    /// The caller's own lease on the device.
+    public let lease: String?
+
+    public init(
+        serial: String,
+        sdk: AndroidSDK,
+        folder: URL,
+        options: ScreenRecordingOptions,
+        framing: ScreenRecordingFramingOptions,
+        access: DeviceAccess = .control,
+        lease: String? = nil
+    ) {
+        self.serial = serial
+        self.sdk = sdk
+        self.folder = folder
+        self.options = options
+        self.framing = framing
+        self.access = access
+        self.lease = lease
+    }
+}
+
+public enum ScreenRecordingStage: Equatable, Sendable {
+    case started
+    /// Every clip has its final name. Only the frames are missing, and they are drawn even if this
+    /// program quits. The warning is for whoever does not wait for them.
+    case saved(warning: String?)
+}
+
+public protocol ScreenRecording: Sendable {
+    /// Returns once everything is done. Cancel the task to stop recording; what was recorded is
+    /// still saved, framed and returned.
+    func record(
+        _ request: ScreenRecordingRequest,
+        onStage: @escaping @MainActor @Sendable (ScreenRecordingStage) -> Void
+    ) async -> ScreenRecordingResult
+}
+
+public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
     /// The command's own code, if it gave one.
     public let code: String?
     public let message: String
@@ -55,6 +102,8 @@ public struct CommandLineToolError: Error, Equatable, Sendable {
         self.code = code
         self.message = message
     }
+
+    public var errorDescription: String? { message }
 
     /// Somebody else has the device, or may have it.
     public var isAboutLease: Bool {
@@ -68,11 +117,12 @@ public struct CommandLineToolError: Error, Equatable, Sendable {
     static let unreadable = Self(message: "ADBuddy could not read its device list.")
     static let stopped = Self(message: "ADBuddy's device list stopped unexpectedly.")
     static let mirrorStopped = Self(message: "The mirror stopped unexpectedly.")
+    static let recordingStopped = Self(message: "The recording stopped unexpectedly.")
     static let noScreenshot = Self(message: "The screenshot stopped unexpectedly.")
 }
 
 /// The `adbuddy` command inside the app. See `docs/cli.md` in the repository for what it answers.
-public struct CommandLineTool: DeviceListing, ScreenshotTaking, DeviceMirroring {
+public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording, DeviceMirroring {
     private let executablePath: String
     private let runner = ProcessRunner()
 
@@ -131,7 +181,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, DeviceMirroring 
     public func mirror(
         device serial: String,
         sdk: AndroidSDK,
-        access: MirrorAccess,
+        access: DeviceAccess,
         onStarted: @escaping @MainActor @Sendable (Int32) -> Void
     ) async -> MirrorResult {
         guard !Task.isCancelled else { return .success(()) }
@@ -141,30 +191,79 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, DeviceMirroring 
         case .viewOnly: arguments.append("--view-only")
         case .controlDespiteLease: arguments.append("--ignore-lease")
         }
+        return await lastReply(to: arguments, orElse: .mirrorStopped) { reply in
+            if let pid = reply.windowProcess { onStarted(pid) }
+        }.flatMap(\.success)
+    }
+
+    public func record(
+        _ request: ScreenRecordingRequest,
+        onStage: @escaping @MainActor @Sendable (ScreenRecordingStage) -> Void
+    ) async -> ScreenRecordingResult {
+        var arguments = [
+            "record", "--sdk=\(request.sdk.rootPath)", "--device=\(request.serial)",
+            "--folder=\(request.folder.path)",
+            "--bit-rate=\(request.options.bitRateMegabitsPerSecond)",
+            "--scale=\(request.options.resolution.rawValue)",
+        ]
+        if request.framing.addsFrame {
+            arguments.append("--frame")
+            if request.framing.overlaysDeviceDetails { arguments.append("--label") }
+        }
+        if request.options.showsTaps, request.access != .viewOnly {
+            arguments.append("--show-taps")
+            if request.access == .controlDespiteLease {
+                arguments.append("--ignore-lease")
+            } else if let lease = request.lease {
+                arguments.append("--lease=\(lease)")
+            }
+        }
+        let last = await lastReply(to: arguments, orElse: .recordingStopped) { reply in
+            if let stage = reply.recordingStage { onStage(stage) }
+        }
+        return last.flatMap { $0.recording ?? .failure(.recordingStopped) }.map { saved in
+            // Without a last answer, this is what was safe before.
+            guard request.framing.addsFrame, case let .success(reply) = last, !reply.isLast else { return saved }
+            let warning = [saved.warning, "The device frame could not be finished."].compactMap(\.self)
+            return .init(clips: saved.clips, warning: warning.joined(separator: " "))
+        }
+    }
+
+    /// Runs a command until it ends. Canceling the task asks it to end, and still waits for that.
+    ///
+    /// If it dies after it said that a recording is safe, that is its last reply.
+    private func lastReply(
+        to arguments: [String],
+        orElse stopped: CommandLineToolError,
+        onEvent: @escaping @MainActor @Sendable (CommandLineReply) -> Void
+    ) async -> Result<CommandLineReply, CommandLineToolError> {
         enum News {
-            case started(Int32)
-            case ended(MirrorResult)
+            case event(CommandLineReply)
+            case ended(Result<CommandLineReply, CommandLineToolError>)
         }
         let (news, continuation) = AsyncStream.makeStream(of: News.self)
         let end = follow(arguments) { reply in
-            if let pid = reply.windowProcess { continuation.yield(.started(pid)) }
-            if reply.isLast { continuation.yield(.ended(reply.success)) }
+            continuation.yield(reply.isLast ? .ended(.success(reply)) : .event(reply))
         } onEnd: { failure in
             if let failure {
-                continuation.yield(.ended(.failure(failure == .stopped ? .mirrorStopped : failure)))
+                continuation.yield(.ended(.failure(failure == .stopped ? stopped : failure)))
             }
             continuation.finish()
         }
         return await withTaskCancellationHandler {
-            // Not canceled itself, so that this returns only once the window is closed.
+            // Not canceled itself, so that this returns only once the command has ended.
             await Task {
-                var result = MirrorResult.failure(.mirrorStopped)
+                var result = Result<CommandLineReply, CommandLineToolError>.failure(stopped)
+                var saved: CommandLineReply?
                 for await item in news {
                     switch item {
-                    case let .started(pid): await onStarted(pid)
+                    case let .event(reply):
+                        if reply.recording != nil { saved = reply }
+                        await onEvent(reply)
                     case let .ended(how): result = how
                     }
                 }
+                if case .failure(stopped) = result, let saved { return .success(saved) }
                 return result
             }.value
         } onCancel: {
@@ -242,7 +341,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, DeviceMirroring 
 }
 
 /// One line from `adbuddy`.
-struct CommandLineReply {
+struct CommandLineReply: Sendable {
     let isLast: Bool
     private let line: Data
     private let event: String?
@@ -272,9 +371,9 @@ struct CommandLineReply {
             // An alert has no room for more.
             let more = output.map { String($0.suffix(4_000)) }
                 ?? (owner?.label ?? owner?.worktree).map { "In use by: \($0)" } ?? ""
-            let trimmed = more.trimmingCharacters(in: .whitespacesAndNewlines)
-            let message = trimmed.isEmpty ? error.message : "\(error.message)\n\n\(trimmed)"
-            return .init(code: error.code, message: message)
+            let parts = [error.message, error.details?.showTaps ?? "", more]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            return .init(code: error.code, message: parts.filter { !$0.isEmpty }.joined(separator: "\n\n"))
         }
     }
 
@@ -296,6 +395,51 @@ struct CommandLineReply {
             originalFileURL: saved.original.map { URL(fileURLWithPath: $0) },
             fiftyPercentFileURL: saved.halfSize.map { URL(fileURLWithPath: $0) }
         ))
+    }
+
+    /// Nil if the line is about something else.
+    var recordingStage: ScreenRecordingStage? {
+        switch event {
+        case "ready": .started
+        case "stopped": .saved(warning: decoded(StoppedRecording.self).flatMap { Self.text(of: $0.warnings) })
+        default: nil
+        }
+    }
+
+    /// Nil if the line does not say what was recorded.
+    var recording: ScreenRecordingResult? {
+        if let failure { return .failure(failure) }
+        if event == "stopped", let stopped = decoded(StoppedRecording.self), !stopped.clips.isEmpty {
+            return .success(ScreenRecordingCaptureOutput(
+                clips: stopped.clips.map { .init(primaryFileURL: URL(fileURLWithPath: $0), originalFileURL: nil) },
+                warning: Self.text(of: stopped.warnings)
+            ))
+        }
+        guard let saved = decoded(SavedRecording.self), !saved.clips.isEmpty else { return nil }
+        return .success(ScreenRecordingCaptureOutput(
+            clips: saved.clips.map { clip in
+                ScreenRecordingClip(
+                    primaryFileURL: URL(fileURLWithPath: clip.output),
+                    originalFileURL: clip.original.map { URL(fileURLWithPath: $0) }
+                )
+            },
+            warning: Self.text(of: saved.warnings)
+        ))
+    }
+
+    private static func text(of warnings: [RecordingWarning]) -> String? {
+        let texts = warnings.map { warning in
+            let name = warning.file.map { path in
+                // This one is still in a hidden folder.
+                warning.code == "CLIP_NOT_MOVED" ? path : URL(fileURLWithPath: path).lastPathComponent
+            }
+            return name.map { "\($0): \(warning.message)" } ?? warning.message
+        }
+        return texts.isEmpty ? nil : texts.joined(separator: " ")
+    }
+
+    private func decoded<Content: Decodable>(_ content: Content.Type) -> Content? {
+        try? JSONDecoder().decode(Body<Content>.self, from: line).data
     }
 
     /// The process that has a mirror's window. Nil if the line is about something else.
@@ -322,6 +466,8 @@ struct CommandLineReply {
                 }
                 let adbOutput: String?
                 let recorderOutput: String?
+                /// The setting may still be on.
+                let showTaps: String?
                 let holder: Holder?
             }
             let code: String
@@ -338,6 +484,26 @@ struct CommandLineReply {
     private struct DeviceList: Decodable { let devices: [ListedDevice] }
 
     private struct Window: Decodable { let pid: Int32 }
+
+    private struct SavedRecording: Decodable {
+        struct Clip: Decodable {
+            let output: String
+            let original: String?
+        }
+        let clips: [Clip]
+        let warnings: [RecordingWarning]
+    }
+
+    private struct StoppedRecording: Decodable {
+        let clips: [String]
+        let warnings: [RecordingWarning]
+    }
+
+    private struct RecordingWarning: Decodable {
+        let code: String
+        let message: String
+        let file: String?
+    }
 
     private struct SavedScreenshot: Decodable {
         let output: String

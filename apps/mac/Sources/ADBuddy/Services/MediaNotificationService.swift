@@ -4,14 +4,14 @@ import Foundation
 
 enum SavedMediaNotificationKind: Sendable {
     case screenshot(copiedToClipboard: Bool)
-    case recording(copiedToClipboard: Bool, clipCount: Int = 1)
+    case recording(copiedToClipboard: Bool, clipCount: Int = 1, warning: String? = nil)
 
     var title: String {
         switch self {
         case .screenshot:
             "Screenshot Saved"
-        case .recording(_, let clipCount):
-            clipCount > 1 ? "Recording Clips Saved" : "Recording Saved"
+        case .recording(_, let clipCount, let warning):
+            (clipCount > 1 ? "Recording Clips Saved" : "Recording Saved") + (warning == nil ? "" : " with Warning")
         }
     }
 
@@ -21,7 +21,10 @@ enum SavedMediaNotificationKind: Sendable {
             copiedToClipboard
                 ? "\(fileURL.lastPathComponent) was copied to the clipboard."
                 : fileURL.lastPathComponent
-        case .recording(let copiedToClipboard, let clipCount):
+        // The app may have no window open that shows it.
+        case .recording(_, _, .some(let warning)):
+            warning
+        case .recording(let copiedToClipboard, let clipCount, nil):
             if clipCount > 1 {
                 copiedToClipboard
                     ? "Saved \(clipCount) recording clips and copied them to the clipboard."
@@ -37,6 +40,7 @@ enum SavedMediaNotificationKind: Sendable {
 
 protocol SavedMediaNotifying: Sendable {
     func notifyAboutSavedMedia(at fileURLs: [URL], kind: SavedMediaNotificationKind) async
+    func notifyAboutFailedRecording(_ message: String) async
 }
 
 enum MediaNotificationIdentifier {
@@ -72,6 +76,15 @@ final class MediaNotificationService: NSObject, SavedMediaNotifying, @unchecked 
 
     func notifyAboutSavedMedia(at fileURLs: [URL], kind: SavedMediaNotificationKind) async {
         guard let fileURL = fileURLs.first else { return }
+        await post(Self.makeNotificationRequest(for: fileURL, kind: kind, relatedFileURLs: fileURLs))
+    }
+
+    /// A recording can be stopped from the menu bar, with no window that says how it ended.
+    func notifyAboutFailedRecording(_ message: String) async {
+        await post(Self.makeFailureRequest(message))
+    }
+
+    private func post(_ request: UNNotificationRequest) async {
         AppLogger.notifications.info("Preparing saved media notification")
         guard await isAuthorizedToPostNotifications() else {
             AppLogger.notifications.info("Saved media notification was not authorized")
@@ -79,11 +92,19 @@ final class MediaNotificationService: NSObject, SavedMediaNotifying, @unchecked 
         }
 
         do {
-            try await notificationCenter.add(Self.makeNotificationRequest(for: fileURL, kind: kind, relatedFileURLs: fileURLs))
+            try await notificationCenter.add(request)
             AppLogger.notifications.info("Posted saved media notification")
         } catch {
             AppLogger.notifications.error("Could not post saved media notification: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    static func makeFailureRequest(_ message: String) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = "Recording Failed"
+        content.body = message
+        content.sound = nil
+        return UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
     }
 
     static func makeNotificationRequest(

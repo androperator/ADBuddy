@@ -9,9 +9,10 @@ The bundled recorder locks the capture canvas to the device's natural orientatio
 Display content can rotate within that canvas without shrinking into a portrait
 letterbox. The device's own rotation settings are not changed.
 
-For recording, the helper runs without a window, audio, device control, or
-clipboard access.
-It uses ADBuddy's resolved Android SDK ADB and writes local H.264 MP4 clips.
+The [`adbuddy record`](../../../docs/cli.md#record) command starts the helper without a window,
+audio, or clipboard access. Device control is off too, except that Show taps needs its
+connection; no input is sent. It uses ADBuddy's resolved Android SDK ADB and writes local
+H.264 MP4 clips.
 The extension reads encoded frame dimensions with FFmpeg's H.264 parser. When
 those dimensions change, it finishes the previous MP4 and opens the next at the
 new keyframe, with fresh codec headers and timestamps starting at zero. It does
@@ -20,11 +21,12 @@ encoder restarts that retain the same dimensions do not create another clip.
 Each finalized clip is exposed through a numbered temporary filename; unfinished
 files are excluded. This works on disks without hard links, such as exFAT, and also
 after the program that started the recorder is gone. The recorder says when the
-first clip has started. Swift preserves completed clips on a later failure, names
+first clip has started. The command preserves completed clips on a later failure, names
 and frames them separately, and reports the session once.
 The existing three-minute limit remains. The selected percentage limits the
 longest dimension; the encoder may round dimensions to its required alignment.
-Show taps, file naming, framing, and success notifications remain owned by ADBuddy.
+scrcpy turns Show taps on, and its part on the device turns it off again, even if the Mac
+side is gone. File naming and framing belong to `adbuddy`, notifications to the app.
 
 ## Device mirroring
 
@@ -133,7 +135,11 @@ and disabled where applicable:
   confirm an emulator capture uses its configured AVD name rather than a
   system-image model such as `sdk-gphone64-arm64` in the saved filename;
 - a successful recording notification offering **Reveal in Finder**;
-- Show taps returning to its original Android setting after recording.
+- Show taps returning to its original Android setting after recording;
+- quitting ADBuddy while it records and while it draws frames: the clips are saved, and the
+  frames follow;
+- the question before showing taps on a device that somebody else has leased;
+- rotation and folding.
   Start a recording in portrait, enter fullscreen landscape playback, then
   return to portrait. Confirm content rotates within the same video canvas
   without shrinking into a portrait letterbox, with and without framing.

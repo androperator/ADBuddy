@@ -6,7 +6,9 @@ mod hints;
 mod input;
 mod lease;
 mod mirror;
+mod record;
 mod reply;
+mod scrcpy;
 mod screenshot;
 mod signals;
 mod watch;
@@ -60,6 +62,7 @@ fn main() -> ExitCode {
             }
         }
         Command::Mirror(args) => answer(mirror::run(&args)),
+        Command::Record(args) => answer(record::run(&args)),
         Command::Lease(command) => answer_with(lease::run(&command), |data| {
             hints::for_lease(&command, data)
         }),
@@ -157,5 +160,6 @@ fn capabilities() -> Value {
         // Frames, labels and copies of half the size.
         "framing": availability(Helper::locate(&host)),
         "mirroring": availability(Scrcpy::locate(&host)),
+        "recording": availability(Scrcpy::locate(&host)),
     })
 }

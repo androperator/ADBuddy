@@ -68,7 +68,7 @@ final class DeviceMirrorStoreTests: XCTestCase {
 
     func testSomebodyElsesDeviceIsMirroredOnlyAsChosen() async {
         for (choice, expected) in [
-            (LeasedMirrorChoice.viewOnly, [MirrorAccess.control, .viewOnly]),
+            (LeasedDeviceChoice.viewOnly, [DeviceAccess.control, .viewOnly]),
             (.continueAnyway, [.control, .controlDespiteLease]),
             (.cancel, [.control]),
         ] {
@@ -137,12 +137,12 @@ final class DeviceMirrorStoreTests: XCTestCase {
 private final class FakeMirrorBackend: DeviceMirroring {
     var starts: [String] = []
     var finished: Set<String> = []
-    var accesses: [MirrorAccess] = []
+    var accesses: [DeviceAccess] = []
     /// What anyone who wants control is told.
     var leaseRefusal: CommandLineToolError?
     var failure: CommandLineToolError?
 
-    func mirror(device serial: String, sdk: AndroidSDK, access: MirrorAccess,
+    func mirror(device serial: String, sdk: AndroidSDK, access: DeviceAccess,
                 onStarted: @escaping @MainActor @Sendable (Int32) -> Void) async -> MirrorResult {
         starts.append(serial)
         accesses.append(access)

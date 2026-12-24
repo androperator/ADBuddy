@@ -366,6 +366,7 @@ fn describes_itself() {
             "avds",
             "screenshot",
             "mirror",
+            "record",
             "emulator",
             "lease",
             "guard",
@@ -1660,7 +1661,11 @@ fn app(devices: &[&str], scenario: &str) -> Fixture {
 
 impl Fixture {
     fn mirror(&self, args: &[&str]) -> Command {
-        let mut command = self.command(&[&["mirror"], args].concat());
+        self.in_app(&[&["mirror"], args].concat())
+    }
+
+    fn in_app(&self, args: &[&str]) -> Command {
+        let mut command = self.command(args);
         command
             .env("ADBUDDY_TEST_LEASE_ROOT", self.path("leases"))
             .env("ANDROID_AVD_HOME", self.path("avd"))
@@ -1776,10 +1781,7 @@ fn mirror_closes_its_window_if_nobody_reads() {
     let output = fixture.mirror(&[]).stdout(writer).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     // It may have been too early to say its ID.
-    // Not those of another test, whose folder only starts the same.
-    let root = format!("{}/", fixture.root.display());
-    let left = Command::new("pgrep").args(["-f", &root]).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&left.stdout), "");
+    fixture.has_ended();
 }
 
 #[test]
@@ -1861,8 +1863,10 @@ fn says_whether_it_can_mirror() {
     let able = app(&[], "").run(&["capabilities"]);
     let yes = json!({ "available": true, "reason": null });
     assert_eq!(able.data()["mirroring"], yes);
+    assert_eq!(able.data()["recording"], yes);
     let unable = Fixture::new("").run(&["capabilities"]);
     assert_eq!(unable.data()["mirroring"]["available"], false);
+    assert_eq!(unable.data()["recording"]["available"], false);
     assert!(unable.data()["mirroring"]["reason"].is_string());
 }
 
@@ -1874,6 +1878,663 @@ fn a_mirror_matches_the_contract() {
     let answer = String::from_utf8(output.stdout).unwrap();
     let answer = answer.replace(&pid, "\"pid\":4711");
     matches_contract(&fixture, "mirror.jsonl", &answer);
+}
+
+// Recording
+
+/// What scrcpy does with our `segments.c`, and what it says then. `begin` starts a clip, and
+/// `clip` finishes it. SIGTERM finishes the one that is open.
+const RECORDER_WORDS: &str = r#"
+for argument; do case "$argument" in --record=*) base=${argument#--record=};; esac; done
+number=0
+begin() {
+  number=$((number + 1)); name=$(printf '%s.%04d.mp4' "$base" $number)
+  echo "footage $number" >"$name.inprogress"
+  [ $number -gt 1 ] || echo "INFO: ADBuddy recording started"
+}
+clip() { mv "$name.inprogress" "$name"; echo "INFO: ADBuddy clip saved: $name (1x1)"; }
+finish() { clip; echo "INFO: Recording complete to mp4 file: $base"; exit 0; }
+wait_here() { echo $$ >"$folder/recording"; while :; do sleep 0.05; done; }
+"#;
+
+/// An app whose recorder runs `scenario`, and whose device answers for Show taps with what
+/// is in the file `taps`.
+fn recorder(scenario: &str) -> Fixture {
+    recorder_of(PHONE, scenario)
+}
+
+fn recorder_of(device: &str, scenario: &str) -> Fixture {
+    let fixture = app(&[device], &format!("{RECORDER_WORDS}\n{scenario}"));
+    let answers = r#"case "$*" in
+        *5554*name) printf 'Tablet\nOK\n' ;;
+        *5554*path) printf '/avds/Tablet.avd\nOK\n' ;;
+        *"settings get system show_touches") cat "$folder/taps" ;;
+        *version.release) echo 16 ;;
+        *version.sdk) echo 36 ;;
+        *"wm size") echo 'Physical size: 1080x2424'; echo 'Override size: 540x1212' ;;
+        *) echo "unexpected: $*" >&2; exit 1 ;;
+    esac"#;
+    let list = fs::read_to_string(fixture.path("scenario")).unwrap();
+    let list = list.replace(CONTRACT_IDENTITIES, answers);
+    fixture.write("scenario", list);
+    fixture.write("taps", "null");
+    fixture
+}
+
+impl Fixture {
+    fn record(&self, args: &[&str]) -> Command {
+        let folder = self.path("out");
+        let folder = ["record", "--folder", folder.to_str().unwrap()];
+        self.in_app(&[&folder[..], args].concat())
+    }
+
+    /// Records until the recorder says where it is, then closes the input.
+    fn record_and_stop(&self, args: &[&str]) -> (Option<i32>, Vec<Value>) {
+        let mut child = start(&mut self.record(args));
+        self.wait_for("recording");
+        drop(child.stdin.take());
+        said(child.wait_with_output().unwrap())
+    }
+
+    /// What is in the output folder, hidden files too, with the time taken out of the names.
+    /// Nothing of the recorder may still run.
+    #[track_caller]
+    fn recorded(&self) -> Vec<(String, String)> {
+        self.has_ended();
+        let entries = fs::read_dir(self.path("out")).unwrap();
+        let mut files: Vec<_> = entries
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.file_name().into_string().unwrap();
+                assert!(entry.path().is_file(), "{name} is left");
+                let ending = name.strip_prefix("Pixel-9_").unwrap()[21..].to_owned();
+                let content = fs::read_to_string(entry.path()).unwrap();
+                (ending, content.trim().to_owned())
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    #[track_caller]
+    fn has_ended(&self) {
+        // Not those of another test, whose folder only starts the same.
+        let root = format!("{}/", self.root.display());
+        let left = Command::new("pgrep").args(["-f", &root]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&left.stdout), "");
+    }
+}
+
+fn start(command: &mut Command) -> Child {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn files(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    let owned = |(name, content): &(&str, &str)| (name.to_string(), content.to_string());
+    expected.iter().map(owned).collect()
+}
+
+fn codes(last: &Value) -> Vec<&str> {
+    let warnings = last["data"]["warnings"].as_array().unwrap();
+    let codes = warnings.iter().map(|warning| warning["code"].as_str());
+    codes.map(Option::unwrap).collect()
+}
+
+#[test]
+fn records_until_it_is_asked_to_stop() {
+    for how in ["input", "SIGTERM", "SIGINT", "SIGHUP"] {
+        let fixture = recorder("trap finish TERM; begin; wait_here");
+        let mut child = start(&mut fixture.record(&[]));
+        fixture.wait_for("recording");
+        match how {
+            "SIGTERM" => signal(&child, libc::SIGTERM),
+            "SIGINT" => signal(&child, libc::SIGINT),
+            "SIGHUP" => signal(&child, libc::SIGHUP),
+            _ => drop(child.stdin.take()),
+        }
+        let input = child.stdin.take();
+        let (exit, lines) = said(child.wait_with_output().unwrap());
+        drop(input);
+        assert_eq!((exit, lines.len()), (Some(0), 3), "{how}: {lines:?}");
+        let device = json!({ "serial": "PHONE1", "kind": "physical" });
+        assert_eq!(lines[0]["event"], "ready");
+        assert_eq!(
+            lines[0]["data"],
+            json!({ "device": device, "timeLimitSeconds": 180 })
+        );
+        assert_eq!(lines[1]["event"], "stopped");
+        assert_eq!(lines[1]["data"]["ended"], "requested");
+        let clip = &lines[1]["data"]["clips"][0];
+        assert_eq!(fs::read(clip.as_str().unwrap()).unwrap(), b"footage 1\n");
+        let clips = [json!({ "output": clip, "original": null, "frame": null })];
+        assert_eq!(
+            lines[2]["data"],
+            json!({ "device": device, "ended": "requested", "clips": clips, "warnings": [] })
+        );
+        assert_eq!(fixture.recorded(), files(&[(".mp4", "footage 1")]));
+    }
+}
+
+#[test]
+fn records_as_the_options_say() {
+    let fixture = recorder("begin; clip; echo 'INFO: Time limit reached'");
+    let args = "--bit-rate 12 --scale 50 --time-limit 1m";
+    let args: Vec<_> = args.split(' ').collect();
+    let (exit, lines) = said(fixture.record(&args).output().unwrap());
+    assert_eq!(exit, Some(0));
+    assert_eq!(lines[2]["data"]["ended"], "timeLimit");
+    let mut shown = fixture.lines("shown");
+    let record = shown.iter().position(|it| it.starts_with("--record="));
+    let record = shown.remove(record.unwrap());
+    let hidden = Path::new(record.strip_prefix("--record=").unwrap());
+    assert_eq!(
+        hidden.parent().unwrap().parent(),
+        Some(&*fixture.path("out"))
+    );
+    assert_eq!(
+        shown,
+        [
+            "--serial=PHONE1",
+            "--no-window",
+            "--no-audio",
+            "--capture-orientation=@0",
+            "--video-codec=h264",
+            "--record-format=mp4",
+            "--video-bit-rate=12000000",
+            "--time-limit=60",
+            "--max-size=1212",
+            "--no-control",
+        ]
+    );
+    assert!(fixture.lines("environment")[0].ends_with("|unset|1"));
+    // Nothing on the device was even asked about taps.
+    let calls = fixture.lines("calls").join("\n");
+    assert!(!calls.contains("show_touches"), "{calls}");
+
+    for wrong in [
+        "--bit-rate 0",
+        "--bit-rate 201",
+        "--scale 60",
+        "--time-limit 4m",
+        "--time-limit 0s",
+    ] {
+        let args: Vec<_> = wrong.split(' ').collect();
+        let output = fixture.record(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{wrong}");
+    }
+}
+
+#[test]
+fn a_recording_goes_on_without_any_input() {
+    let fixture = recorder("begin; sleep 1; clip; echo 'INFO: Time limit reached'");
+    let (_, lines) = said(fixture.record(&[]).output().unwrap());
+    assert_eq!(lines[2]["data"]["ended"], "timeLimit");
+}
+
+#[test]
+fn every_clip_of_a_recording_is_saved_in_order() {
+    let fixture = recorder("trap finish TERM; begin; clip; begin; clip; begin; wait_here");
+    let (_, lines) = fixture.record_and_stop(&[]);
+    let expected = [
+        ("_01.mp4", "footage 1"),
+        ("_02.mp4", "footage 2"),
+        ("_03.mp4", "footage 3"),
+    ];
+    assert_eq!(fixture.recorded(), files(&expected));
+    let clips = lines[1]["data"]["clips"].as_array().unwrap();
+    let clips = clips.iter().map(|clip| clip.as_str().unwrap());
+    let read: Vec<_> = clips
+        .map(|clip| fs::read_to_string(clip).unwrap())
+        .collect();
+    assert_eq!(read, ["footage 1\n", "footage 2\n", "footage 3\n"]);
+}
+
+#[test]
+fn canceling_before_the_first_picture_leaves_nothing() {
+    // It has opened the file, but not said so yet.
+    let opened = "echo footage >\"$base.0001.mp4.inprogress\"; wait_here";
+    let ignores = format!("trap '' TERM; {opened}");
+    for scenario in [opened, &ignores] {
+        let fixture = recorder(scenario);
+        let mut child = start(&mut fixture.record(&[]));
+        fixture.wait_for("recording");
+        drop(child.stdin.take());
+        Reply::from(child.wait_with_output().unwrap()).error("CANCELED");
+        assert_eq!(fixture.recorded(), []);
+    }
+}
+
+#[test]
+fn a_clip_that_starts_while_it_is_canceled_is_kept() {
+    let fixture = recorder("trap 'begin; finish' TERM; wait_here");
+    let (exit, lines) = fixture.record_and_stop(&[]);
+    assert_eq!(exit, Some(0));
+    assert_eq!(lines[0]["event"], "ready");
+    assert_eq!(lines[2]["data"]["ended"], "requested");
+    assert_eq!(fixture.recorded(), files(&[(".mp4", "footage 1")]));
+}
+
+#[test]
+fn asking_twice_does_not_cut_the_recording_short() {
+    let fixture = recorder("trap 'sleep 1; finish' TERM; begin; wait_here");
+    let child = start(&mut fixture.record(&[]));
+    fixture.wait_for("recording");
+    signal(&child, libc::SIGINT);
+    std::thread::sleep(Duration::from_millis(300));
+    signal(&child, libc::SIGINT);
+    let (exit, lines) = said(child.wait_with_output().unwrap());
+    assert_eq!((exit, codes(&lines[2])), (Some(0), vec![]));
+    assert_eq!(fixture.recorded(), files(&[(".mp4", "footage 1")]));
+}
+
+#[test]
+fn says_where_a_clip_is_that_could_not_be_moved() {
+    let fixture = recorder("begin; chmod 500 \"$folder/out\"; clip");
+    let (exit, lines) = said(fixture.record(&[]).output().unwrap());
+    fs::set_permissions(fixture.path("out"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(exit, Some(0));
+    assert_eq!(codes(&lines[2]), ["ENDED_EARLY", "CLIP_NOT_MOVED"]);
+    let clip = &lines[2]["data"]["clips"][0]["output"];
+    assert_eq!(&lines[2]["data"]["warnings"][1]["file"], clip);
+    assert_eq!(fs::read(clip.as_str().unwrap()).unwrap(), b"footage 1\n");
+}
+
+#[test]
+fn a_recorder_that_shows_no_picture_is_ended() {
+    let fixture = recorder("trap '' TERM; echo 'WARN: Waiting' >&2; wait_here");
+    let reply = Reply::from(fixture.record(&[]).output().unwrap());
+    reply.error("TIMEOUT");
+    let said = &reply.json["error"]["details"]["recorderOutput"];
+    assert_eq!(said, "WARN: Waiting");
+    assert_eq!(fixture.recorded(), []);
+}
+
+#[test]
+fn a_recorder_that_does_not_finish_loses_only_the_last_clip() {
+    let fixture = recorder("trap '' TERM; begin; clip; begin; wait_here");
+    let (exit, lines) = fixture.record_and_stop(&[]);
+    assert_eq!(exit, Some(0));
+    assert_eq!(lines[2]["data"]["ended"], "requested");
+    assert_eq!(codes(&lines[2]), ["CLIP_LOST"]);
+    assert_eq!(fixture.recorded(), files(&[(".mp4", "footage 1")]));
+}
+
+#[test]
+fn a_recorder_that_misses_its_time_limit_is_asked_to_stop() {
+    let fixture = recorder("trap finish TERM; begin; wait_here");
+    let (exit, lines) = said(fixture.record(&["--time-limit", "1s"]).output().unwrap());
+    assert_eq!(exit, Some(0));
+    assert_eq!(lines[2]["data"]["ended"], "timeLimit");
+    assert_eq!(codes(&lines[2]), [""; 0]);
+    assert_eq!(fixture.recorded(), files(&[(".mp4", "footage 1")]));
+}
+
+#[test]
+fn what_was_recorded_before_a_failure_is_kept() {
+    // The words and the statuses are from scrcpy 4.1's `scrcpy.c` and `recorder.c`.
+    let unplugged = "echo 'WARN: Device disconnected' >&2; exit 2";
+    let failed = "rm \"$name.inprogress\"; echo \"ERROR: Recording failed to $base\" >&2
+        echo 'ERROR: Recorder error' >&2; exit 1";
+    for (end, warnings, words) in [
+        (unplugged, &["ENDED_EARLY"][..], "PHONE1 was disconnected"),
+        (
+            failed,
+            &["ENDED_EARLY", "CLIP_LOST"],
+            "ERROR: Recorder error",
+        ),
+    ] {
+        let finished = if end == unplugged { "clip;" } else { "" };
+        let fixture = recorder(&format!("begin; clip; begin; {finished} {end}"));
+        let (exit, lines) = said(fixture.record(&[]).output().unwrap());
+        assert_eq!(exit, Some(0), "{lines:?}");
+        assert_eq!(lines[2]["data"]["ended"], "interrupted");
+        assert_eq!(codes(&lines[2]), warnings);
+        let message = lines[2]["data"]["warnings"][0]["message"].as_str();
+        assert!(message.unwrap().contains(words), "{message:?}");
+        let expected = if end == unplugged { 2 } else { 1 };
+        assert_eq!(fixture.recorded().len(), expected);
+    }
+}
+
+#[test]
+fn a_clip_that_only_lacks_its_name_is_kept() {
+    // From our `segments.c`. The status can be 0 if this was the last clip.
+    let scenario = "begin
+        echo \"ERROR: Could not name the clip $name.inprogress: Permission denied\" >&2
+        echo \"ERROR: Recording failed to $base\" >&2
+        echo 'INFO: Time limit reached'";
+    let fixture = recorder(scenario);
+    let (exit, lines) = said(fixture.record(&[]).output().unwrap());
+    assert_eq!(exit, Some(0));
+    assert_eq!(codes(&lines[2]), [""; 0]);
+    assert_eq!(fixture.recorded(), files(&[(".mp4", "footage 1")]));
+}
+
+#[test]
+fn says_why_nothing_was_recorded() {
+    for (scenario, code, words) in [
+        (
+            "echo 'WARN: Device disconnected' >&2; exit 2",
+            "DEVICE_NOT_READY",
+            json!("WARN: Device disconnected"),
+        ),
+        (
+            "echo 'ERROR: Server connection failed' >&2; exit 1",
+            "RECORDING_FAILED",
+            json!("ERROR: Server connection failed"),
+        ),
+        ("begin; kill -9 $$", "RECORDING_FAILED", Value::Null),
+    ] {
+        let fixture = recorder(scenario);
+        let (exit, lines) = said(fixture.record(&[]).output().unwrap());
+        assert_eq!(exit, Some(1));
+        let error = &lines.last().unwrap()["error"];
+        assert_eq!(error["code"], code);
+        assert_eq!(error["details"]["recorderOutput"], words);
+        assert!(lines.iter().all(|line| line["event"] != "stopped"));
+        assert_eq!(fixture.recorded(), []);
+    }
+}
+
+#[test]
+fn a_recording_that_nobody_reads_is_saved() {
+    let fixture = recorder("trap finish TERM; begin; wait_here");
+    let (reader, writer) = std::io::pipe().unwrap();
+    let mut command = fixture.record(&[]);
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(writer)
+        .spawn()
+        .unwrap();
+    drop(command);
+    drop(reader);
+    fixture.wait_for("recording");
+    drop(child.stdin.take());
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert_eq!(fixture.recorded(), files(&[(".mp4", "footage 1")]));
+}
+
+/// The part of scrcpy on the device turns taps on, and off again when scrcpy is gone.
+const TAPS: &str = "echo 1 >\"$folder/taps\"; trap 'echo 0 >\"$folder/taps\"; finish' TERM
+begin; wait_here";
+
+#[test]
+fn show_taps_is_left_to_the_device() {
+    let fixture = recorder(TAPS);
+    let (exit, lines) = fixture.record_and_stop(&["--show-taps"]);
+    assert_eq!((exit, codes(&lines[2])), (Some(0), vec![]));
+    let shown = fixture.lines("shown");
+    let taps = ["--show-touches", "--no-power-on", "--no-clipboard-autosync"];
+    assert_eq!(shown[shown.len() - 3..], taps);
+    assert!(!shown.contains(&"--no-control".into()));
+    // We only ever read the setting.
+    let calls = fixture.lines("calls").join("\n");
+    assert!(calls.contains("settings get system show_touches"));
+    assert!(!calls.contains("settings put") && !calls.contains("settings delete"));
+
+    // Whoever has them on already keeps them.
+    let fixture = recorder("trap finish TERM; begin; wait_here");
+    fixture.write("taps", "1");
+    let (_, lines) = fixture.record_and_stop(&["--show-taps"]);
+    assert_eq!(codes(&lines[2]), [""; 0]);
+    assert!(fixture.lines("shown").contains(&"--no-control".into()));
+}
+
+#[test]
+fn says_if_show_taps_did_not_work() {
+    let still_on = TAPS.replace("echo 0 ", "echo 1 ");
+    let unknown = TAPS.replace("echo 0 >", "rm ");
+    let never_on = "trap finish TERM; begin; wait_here";
+    for (scenario, warning, words) in [
+        (never_on, "SHOW_TAPS_NOT_SET", "did not turn on"),
+        (&still_on, "SHOW_TAPS_NOT_RESTORED", "still on"),
+        (&unknown, "SHOW_TAPS_NOT_RESTORED", "could not be checked"),
+    ] {
+        let fixture = recorder(scenario);
+        let mut child = start(&mut fixture.record(&["--show-taps"]));
+        fixture.wait_for("recording");
+        // The setting is read after `ready`, which a cancel would cut short.
+        std::thread::sleep(Duration::from_millis(500));
+        drop(child.stdin.take());
+        let (exit, lines) = said(child.wait_with_output().unwrap());
+        assert_eq!((exit, codes(&lines[2])), (Some(0), vec![warning]));
+        let message = lines[2]["data"]["warnings"][0]["message"].as_str().unwrap();
+        assert!(message.contains(words), "{message}");
+        assert_eq!(fixture.recorded().len(), 1);
+    }
+
+    // The error is all there is to say it with.
+    let fixture = recorder("echo 1 >\"$folder/taps\"; exit 1");
+    let (_, lines) = said(fixture.record(&["--show-taps"]).output().unwrap());
+    let problem = lines[0]["error"]["details"]["showTaps"].as_str();
+    assert!(problem.unwrap().contains("still on"), "{lines:?}");
+
+    // The device can turn them on after the recorder has been told to end.
+    let fixture = recorder("trap 'exit 0' TERM; wait_here");
+    let mut child = start(&mut fixture.record(&["--show-taps"]));
+    fixture.wait_for("recording");
+    drop(child.stdin.take());
+    std::thread::sleep(Duration::from_secs(1));
+    fixture.write("taps", "1");
+    let (_, lines) = said(child.wait_with_output().unwrap());
+    assert_eq!(lines[0]["error"]["code"], "CANCELED");
+    let problem = lines[0]["error"]["details"]["showTaps"].as_str();
+    assert!(problem.unwrap().contains("still on"), "{lines:?}");
+
+    let fixture = recorder("begin");
+    fs::remove_file(fixture.path("taps")).unwrap();
+    Reply::from(fixture.record(&["--show-taps"]).output().unwrap()).error("ADB_FAILED");
+    fixture.never_showed();
+}
+
+#[test]
+fn refuses_to_record_before_it_starts() {
+    let fixture = recorder("begin");
+    fixture.write("file", "");
+    let file = fixture.path("file/inside");
+    let into_file = ["record", "--folder", file.to_str().unwrap()];
+    Reply::from(fixture.in_app(&into_file).output().unwrap()).error("OUTPUT_FAILED");
+    fixture.never_showed();
+
+    let fixture = app(&CONTRACT_DEVICES, "");
+    let droidsim = ["--device", "emulator-5560"];
+    Reply::from(fixture.record(&droidsim).output().unwrap()).error("UNSUPPORTED_DEVICE");
+    let missing = Fixture::listing(&[PHONE], "");
+    Reply::from(missing.record(&[]).output().unwrap()).error("RECORDER_MISSING");
+}
+
+/// Draws on a video, which is the text of the clip with something in front.
+const DRAW_VIDEO: &str = r#"
+part() { printf %s "$request" | sed 's/.*"'$1'":"\([^"]*\)".*/\1/'; }
+request=$2
+[ "$1" = video ] || exit 1
+draw() { sed 's/^/framed /' "$(part input)" >"$(part output)"; }
+answer() { echo '{"version":1,"ok":true,"frame":"skin"}'; }
+"#;
+
+/// A recorder with a program beside it that draws on videos.
+fn film_studio(scenario: &str, media: &str) -> Fixture {
+    film_studio_of(PHONE, scenario, media)
+}
+
+fn film_studio_of(device: &str, scenario: &str, media: &str) -> Fixture {
+    let fixture = recorder_of(device, scenario);
+    fixture.link("media", "bin/adbuddy-media");
+    fixture.write("media", format!("{DRAW_VIDEO}\n{media}"));
+    fixture
+}
+
+const TWO_CLIPS: &str = "begin; clip; begin; clip; echo 'INFO: Time limit reached'";
+
+#[test]
+fn every_clip_gets_a_framed_copy() {
+    let fixture = film_studio(TWO_CLIPS, "draw; answer");
+    let (exit, lines) = said(fixture.record(&["--frame", "--label"]).output().unwrap());
+    assert_eq!((exit, codes(&lines[2])), (Some(0), vec![]), "{lines:?}");
+    let expected = [
+        ("_01.mp4", "footage 1"),
+        ("_01_framed.mp4", "framed footage 1"),
+        ("_02.mp4", "footage 2"),
+        ("_02_framed.mp4", "framed footage 2"),
+    ];
+    assert_eq!(fixture.recorded(), files(&expected));
+    let requests = fixture.lines("requests");
+    for at in 0..2 {
+        let clip = &lines[2]["data"]["clips"][at];
+        let original = lines[1]["data"]["clips"][at].as_str().unwrap();
+        let framed = original.replace(".mp4", "_framed.mp4");
+        assert_eq!(
+            *clip,
+            json!({ "output": framed, "original": original, "frame": "skin" })
+        );
+        let request: Value = serde_json::from_str(&requests[at]).unwrap();
+        assert_eq!(request["input"], original);
+        assert_eq!(request["label"], "Android 16 / API 36");
+        // A phone has no skin of its own.
+        assert_eq!(request["frame"], json!({ "skins": null, "avd": null }));
+    }
+}
+
+#[test]
+fn an_emulator_is_framed_with_its_own_skin() {
+    let fixture = film_studio_of(EMULATOR, TWO_CLIPS, "draw; answer");
+    let sdk = fixture.path("sdk");
+    fixture.add_adb("sdk/platform-tools/adb");
+    let scenario = fixture.path("scenario");
+    fs::copy(scenario, sdk.join("platform-tools/scenario")).unwrap();
+    let args = ["--frame", "--sdk", sdk.to_str().unwrap()];
+    let (exit, lines) = said(fixture.record(&args).output().unwrap());
+    assert_eq!(exit, Some(0), "{lines:?}");
+    let requests = fixture.lines("requests");
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        let request: Value = serde_json::from_str(&request).unwrap();
+        let frame = json!({ "skins": sdk.join("skins"), "avd": "/avds/Tablet.avd" });
+        assert_eq!(request["frame"], frame);
+        assert_eq!(request["label"], Value::Null);
+    }
+}
+
+#[test]
+fn a_clip_without_its_frame_is_kept() {
+    let refuses =
+        "echo '{\"version\":1,\"ok\":false,\"step\":\"frame\",\"message\":\"No track.\"}'; exit 1";
+    for (media, words) in [
+        (refuses, "No track."),
+        ("draw", "without an answer"),
+        ("draw; echo nonsense", "without an answer"),
+        ("draw; kill -9 $$", "without an answer"),
+        ("answer", "did not make a video"),
+        (": >\"$(part output)\"; answer", "did not make a video"),
+    ] {
+        // Only the first one fails.
+        let media = format!("case \"$2\" in *_01.mp4*) {media};; *) draw; answer;; esac");
+        let fixture = film_studio(TWO_CLIPS, &media);
+        let (exit, lines) = said(fixture.record(&["--frame"]).output().unwrap());
+        assert_eq!((exit, codes(&lines[2])), (Some(0), vec!["FRAME_FAILED"]));
+        let warning = &lines[2]["data"]["warnings"][0];
+        let clips = &lines[2]["data"]["clips"];
+        assert!(warning["message"].as_str().unwrap().contains(words));
+        assert_eq!(warning["file"], clips[0]["output"]);
+        assert_eq!(clips[0]["original"], Value::Null);
+        assert_eq!(clips[1]["frame"], "skin");
+        let expected = [
+            ("_01.mp4", "footage 1"),
+            ("_02.mp4", "footage 2"),
+            ("_02_framed.mp4", "framed footage 2"),
+        ];
+        assert_eq!(fixture.recorded(), files(&expected), "{media}");
+    }
+}
+
+#[test]
+fn only_a_second_request_leaves_out_the_frames() {
+    let film = "trap finish TERM; begin; wait_here";
+    // Drawing goes on until this test has read that the clips are saved.
+    let media = "draw; echo $$ >\"$folder/drawing\"
+        for i in $(seq 100); do [ -e \"$folder/seen\" ] && answer && exit; sleep 0.1; done; exit 1";
+    for (first, second, framed) in [
+        ("signal", None, true),
+        ("signal", Some("signal"), false),
+        ("input", Some("signal"), false),
+        // The app is gone, and the frames are still wanted.
+        ("signal", Some("input"), true),
+    ] {
+        let fixture = film_studio(film, media);
+        let mut child = start(&mut fixture.record(&["--frame"]));
+        fixture.wait_for("recording");
+        let mut input = child.stdin.take();
+        let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut ask = |how| match how {
+            "input" => drop(input.take()),
+            _ => signal(&child, libc::SIGTERM),
+        };
+        ask(first);
+        let mut next = || one_object(format!("{}\n", output.next().unwrap().unwrap()).as_bytes());
+        let mut lines = vec![next(), next()];
+        fixture.wait_for("drawing");
+        if let Some(second) = second {
+            ask(second);
+        }
+        if framed {
+            fs::write(fixture.path("seen"), "").unwrap();
+        }
+        lines.push(next());
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+        assert_eq!(lines[1]["event"], "stopped");
+        let last = &lines[2]["data"];
+        assert_eq!(last["ended"], "requested");
+        if framed {
+            assert_eq!(codes(&lines[2]), [""; 0], "{first} {second:?}");
+            assert_eq!(fixture.recorded().len(), 2);
+        } else {
+            assert_eq!(codes(&lines[2]), ["FRAME_CANCELED"], "{first} {second:?}");
+            assert_eq!(last["clips"][0]["output"], lines[1]["data"]["clips"][0]);
+            assert_eq!(fixture.recorded(), files(&[(".mp4", "footage 1")]));
+        }
+    }
+}
+
+#[test]
+fn says_before_it_records_that_it_cannot_draw() {
+    let fixture = recorder("begin");
+    Reply::from(fixture.record(&["--frame"]).output().unwrap()).error("MEDIA_HELPER_MISSING");
+    assert!(fixture.lines("calls").is_empty());
+    let output = fixture.record(&["--label"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+
+    let fixture = film_studio("begin", "");
+    let scenario = fs::read_to_string(fixture.path("scenario")).unwrap();
+    fixture.write("scenario", scenario.replace("echo 36", "echo"));
+    let reply = Reply::from(fixture.record(&["--frame", "--label"]).output().unwrap());
+    let error = reply.error("IMAGE_PROCESSING_FAILED");
+    assert_eq!(error["details"]["step"], "label");
+    fixture.never_showed();
+}
+
+#[test]
+fn a_recording_matches_the_contract() {
+    let scenario = "begin; clip; begin; clip; echo 'WARN: Device disconnected' >&2; exit 2";
+    for (scenario, name) in [
+        (scenario, "record.jsonl"),
+        ("begin; kill -9 $$", "record-failed.jsonl"),
+    ] {
+        let media = "case \"$2\" in *_01.mp4*) draw; answer;; esac";
+        let fixture = film_studio(scenario, media);
+        let output = fixture.record(&["--frame"]).output().unwrap();
+        let mut answer = String::from_utf8(output.stdout).unwrap();
+        answer = answer.replace(fixture.path("out").to_str().unwrap(), "/shots");
+        if let Some(name) = fixture.outputs().first() {
+            let time = time_in(name, "Pixel-9_", "_01.mp4").to_owned();
+            answer = answer.replace(&time, "2026-12-25_093005_042");
+        }
+        matches_contract(&fixture, name, &answer);
+    }
 }
 
 // Documentation

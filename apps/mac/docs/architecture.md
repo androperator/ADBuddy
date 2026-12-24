@@ -57,7 +57,7 @@ remains isolated from the shared device-discovery store.
 Sources/
   ADBuddyCore/
     typed Android models, SDK discovery, process execution, emulator,
-    screenshot, recording, filenames, logging, and shared preferences
+    screenshot, recording, logging, and shared preferences
   ADBuddy/
     App/, Stores/, Views/, and GUI-only services
   ADBuddyMCP/
@@ -78,17 +78,14 @@ SwiftUI scene
             -> bundled adbuddy devices --watch
                 -> adb executable
 
-ADBuddyMCP -> CommandLineTool -> bundled adbuddy devices and screenshot
+ADBuddyMCP -> CommandLineTool -> bundled adbuddy devices, screenshot and record
 AndroidSDKLocator -> SDK folder -> CommandLineTool
 AppPreferences -> screenshot destination and options -> CommandLineTool -> bundled adbuddy screenshot -> adbuddy-media
-AppPreferences -> device-details overlay -> ScreenRecordingService -> Android device properties
 AppPreferences -> clipboard preference -> MediaClipboardService
 AppPreferences -> Finder reveal preference -> MediaFinderRevealService
 DeviceStore -> MediaNotificationService -> macOS notification center
-AppPreferences -> recording options -> ScreenRecordingService
-DeviceStore -> ScreenRecordingService -> bundled scrcpy capture -> local MP4
+AppPreferences -> recording destination and options -> CommandLineTool -> bundled adbuddy record -> scrcpy and adbuddy-media
 DeviceStore -> DeviceMirrorStore -> CommandLineTool -> bundled adbuddy mirror -> standalone scrcpy window
-ScreenRecordingService -> AVFoundation -> framed MP4 export
 DeviceStore discovery by serial -> LogcatWindowView -> LogcatStore
 DeviceStore changes -> EmulatorStore -> AndroidEmulatorService
 EmulatorStore -> AndroidEmulatorService -> Emulator executable -> standalone Emulator window
@@ -106,7 +103,7 @@ ADBuddyMCP stdio transport -> ADBuddyCore -> Android SDK services -> adb and Emu
 ```
 
 `ADBuddyCore` contains the typed SDK discovery, ADB device, emulator, screenshot,
-recording, process, filename, logging, and shared-preferences behavior used by
+recording, process, logging, and shared-preferences behavior used by
 both the SwiftUI app and the standalone `adbuddy-mcp` executable. The MCP
 transport is deliberately headless and owns only JSON-RPC request handling plus
 the lifetime of MCP-started recordings. It never reaches into SwiftUI stores or
@@ -306,17 +303,14 @@ and saves; the app and `ADBuddyMCP` only show the result. They decide by the err
 and never by its text. [The command's guide](../../../docs/cli.md#screenshot) describes the
 names, frames, labels and failures. DroidSim windows work the same way.
 
-The command draws with `adbuddy-media`, which sits beside it. Its library, `MediaFraming` in
-[`helpers/mac-media`](../../../helpers/mac-media), is also linked into the app, because the
-recording framer uses the same skins and labels. For a skin it reads the AVD's `config.ini`
+The command draws with `adbuddy-media` from
+[`helpers/mac-media`](../../../helpers/mac-media), which sits beside it and also draws on
+recordings. The app does not link it; only the app's tests use its library. For a skin it reads the AVD's `config.ini`
 and matches the configured skin against an index built from `<sdk>/skins/*/layout`. It uses the
 skin's declared display rectangle and frame layers instead of a bundled device-to-resolution
 map. A missing, custom, incompatible, or ambiguous skin falls back to a generic black device
 frame. The label, such as `Android 16 / API 36`, goes in the top left, over the frame rather
 than inside the device display.
-
-When the device-details overlay preference is enabled, the recording framer uses fixed ADB
-`getprop` arguments to read `ro.build.version.release` and `ro.build.version.sdk`.
 
 After a successful screenshot or recording save, `DeviceStore` can copy media
 to the macOS pasteboard through `MediaClipboardService`. Screenshots and
@@ -379,47 +373,33 @@ standard defaults instead of opening their own domain as a suite.
 
 ## Screen recording
 
-`ScreenRecordingService` uses a bundled headless scrcpy capture helper through
-`ProcessRunner`, with a fixed argument array and the resolved SDK ADB path.
-The capture canvas stays in the device's natural orientation while screen
-content rotates within it, preserving fullscreen content through portrait and
-landscape transitions. It does not lock the device's own orientation.
-For native resolution it leaves out the size limit; reduced percentages scale
-the physical dimensions reported by `wm size` and limit the longest dimension.
-The encoder may round dimensions to its supported alignment.
+`CommandLineTool.record` runs the bundled `adbuddy record` with the SDK, the device's serial,
+the destination and the user's options. The command records with the bundled scrcpy, turns
+Show taps on and off, names the clips and draws the frames.
+[Its guide](../../../docs/cli.md#record) describes all of that, and
+[recording-backend.md](recording-backend.md) the recorder itself. `ADBuddyMCP` uses the same
+function.
 
-The helper streams into numbered temporary local MP4 clips in the shared media
-folder, with a three-minute session limit. Stop sends SIGINT to the registered
-process for that session so the muxer can finish the file. The recorder inspects
-H.264 frame dimensions and finalizes a separate MP4 at an incoming keyframe
-whenever those dimensions change. It retains one process
-and session across fold transitions. Each clip has its own dimensions, codec
-configuration, and timestamp origin. Ordinary rotation within the locked canvas
-does not split a clip. Only finalized clips are handed to Swift; a later failure
-returns completed clips with a warning. The service moves these to
-collision-resistant final names, adding ordered suffixes for multi-clip sessions.
-The clipboard receives all primary clips and one silent notification summarizes
-the session. Its Finder action selects all primary clips. Both GUI and MCP use the same backend. Missing backend resources
-produce a visible failure; there is no fallback to the rotation-broken recorder.
-See [recording-backend.md](recording-backend.md) for dependency rationale,
-packaging, matching sources, and third-party notices.
+- **Stages:** `DeviceStore` shows a recording as active once the command says that it has
+  started, and as stopping once the clips are saved, because frames can take a minute more.
+- **Stopping** closes the command's input. A recording cannot be thrown away: what was recorded
+  is still saved, framed and shown.
+- **If the command dies** after its `stopped` event, the clips named there are the result, with a
+  warning if they were to get a frame.
+- **Quitting** stops the recording and waits up to 20 seconds until its clips are saved.
+  If something went wrong with it, an alert says so before the app closes. The command then draws
+  the frames without the app, and nothing says when they are done. If the app
+  crashes, the command's input closes too, with the same result. The MCP server does the same
+  when its own input closes.
+- **Show taps** changes a setting of the device. If somebody else has leased the device,
+  `DeviceStore` asks first, as for a mirror. The other choices record without taps, or not at
+  all. The MCP server does not ask; an agent can name its own lease.
+- **Warnings** come with a saved recording, for example if a clip has no frame. The banner and
+  the notification have them, even if success banners are off. A failure has both too, because
+  a recording can be stopped from the menu bar with no window open.
 
-When recording framing is enabled, the original MP4 is retained. The service
-reserves collision-safe names for each finalized clip and uses
-AVFoundation and Core Animation to export the framed sibling without external
-executables. It preserves the video timing, preferred orientation, and source
-audio tracks. An emulator recording uses the same locally discovered SDK skin
-layout as screenshots; an unavailable, incompatible, or ambiguous skin uses
-the generic black frame. When the device-details preference is enabled, the
-same Android-version and API-level label is rendered above the frame. Export
-work writes to a temporary MP4, supports task cancellation, and only moves the
-completed export into its reserved final name. If framing fails, the original
-recording remains and the user receives a warning.
-
-Show taps is implemented through Android's `show_touches` system setting. The
-service reads the prior setting, enables it for the recording, and restores the
-saved value after the recorder exits. If restoration fails, the saved recording
-is retained and the user receives a warning.
+After a successful recording the clipboard receives all primary clips and one silent
+notification summarizes the session. Its Finder action selects all primary clips.
 
 ## Logging and tests
 
@@ -431,12 +411,10 @@ Test pure behavior without a device:
 
 - the bundled command's answers, from samples that its own tests check too;
 - SDK candidate precedence and error classification;
-- filename sanitization and collision handling;
 - SDK skin layout matching, generic-frame fallback, and PNG composition;
 - process result to user-facing error mapping.
-- display-size parsing, recording argument construction, Show taps restoration,
-  non-overwriting MP4 finalization, recording-frame filename pairs, frame geometry,
-  and video-composition transforms.
+- display-size parsing, the options and stages of a recording, stopping and quitting,
+  frame geometry, and video-composition transforms.
 - incremental Logcat parsing, filtering, retention, process cancellation,
   reconnect policy, preferences, and window-scoped inspection controls.
 - installed-AVD parsing, emulator launch and lifecycle argument construction,

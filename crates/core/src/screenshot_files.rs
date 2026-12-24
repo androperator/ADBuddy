@@ -16,6 +16,24 @@ pub struct Part<'a> {
 /// Saves all parts or, if one of the names is taken, tries the next name for all of them. The
 /// folder is made if it is not there. Returns the paths in the order of `parts`.
 pub fn save(folder: &Path, device: &str, time: SystemTime, parts: &[Part]) -> Result<Vec<PathBuf>> {
+    let folder = make_folder(folder)?;
+    let mut number = 1;
+    loop {
+        let base = base_name(device, time, number);
+        let paths: Vec<_> = parts
+            .iter()
+            .map(|part| folder.join(format!("{base}{}.png", part.suffix)))
+            .collect();
+        match save_all(&paths, parts) {
+            Ok(()) => return Ok(paths),
+            Err(error) if error.code == Code::OutputExists => number += 1,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Makes the folder if it is not there, and returns its whole path.
+pub(crate) fn make_folder(folder: &Path) -> Result<PathBuf> {
     let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_owned());
     fs::create_dir_all(&folder).map_err(|error| {
         Error::new(
@@ -24,23 +42,16 @@ pub fn save(folder: &Path, device: &str, time: SystemTime, parts: &[Part]) -> Re
         )
         .with("output", folder.to_string_lossy())
     })?;
+    Ok(folder)
+}
+
+/// What the names of all files start with that belong together. `number` is above 1 if the
+/// names before it are taken.
+pub(crate) fn base_name(device: &str, time: SystemTime, number: u32) -> String {
     let base = format!("{}_{}", name_part(device), timestamp(time));
-    let mut number = 1;
-    loop {
-        let again = if number == 1 {
-            String::new()
-        } else {
-            format!("-{number}")
-        };
-        let paths: Vec<_> = parts
-            .iter()
-            .map(|part| folder.join(format!("{base}{again}{}.png", part.suffix)))
-            .collect();
-        match save_all(&paths, parts) {
-            Ok(()) => return Ok(paths),
-            Err(error) if error.code == Code::OutputExists => number += 1,
-            Err(error) => return Err(error),
-        }
+    match number {
+        1 => base,
+        _ => format!("{base}-{number}"),
     }
 }
 

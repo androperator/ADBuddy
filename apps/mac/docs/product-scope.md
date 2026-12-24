@@ -104,8 +104,8 @@ current product contract; they are not an outstanding implementation plan.
 - Name multi-clip sessions with one shared timestamp and ordered `_01`, `_02`
   suffixes. A session without a dimension change keeps its ordinary filename.
 - Limit each recording session to three minutes.
-- Stop the selected recording with a targeted interrupt and finalize its local
-  MP4 clips. Preserve completed clips if recording fails later.
+- Stop the selected recording and finalize its MP4 clips. Preserve completed clips if
+  recording fails later. Quitting ADBuddy saves a running recording first.
 - Save MP4s into the same configured destination as screenshots. Do not create
   a separate recording directory or a per-recording destination picker.
 - Offer an opt-in Settings preference to add a device frame to saved screen
@@ -117,8 +117,9 @@ current product contract; they are not an outstanding implementation plan.
   including the clip count when split, a first-frame preview, and a **Reveal in
   Finder** action that selects all primary clips. Copy all primary clips together
   when clipboard copying is enabled. Frame each clip using its own dimensions.
-- When Show taps is enabled, preserve the existing Android setting and restore
-  it when the recording finishes.
+- When Show taps is enabled, turn the Android setting off again when the recording finishes,
+  unless it was on before. If an agent or another tool has leased the device, say who has it
+  first, and offer **Record Without Taps**, **Continue Anyway**, and **Cancel**.
 
 ### Android Auto
 

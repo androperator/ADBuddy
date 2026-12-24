@@ -56,7 +56,7 @@ final class ImageJobTests: XCTestCase {
                 _ = try await run(request)
                 XCTFail("Expected \(step) to fail")
             } catch {
-                XCTAssertEqual((error as? ImageJob.Failure)?.step, step)
+                XCTAssertEqual((error as? Job.Failure)?.step, step)
             }
         }
     }

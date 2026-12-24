@@ -111,12 +111,13 @@ final class ADBuddyMCPServer: @unchecked Sendable {
                 try requireOnly(arguments, keys: ["serial"])
                 payload = try decodedPayload(await service.takeScreenshot(serial: requiredString(arguments, key: "serial")))
             case "start_screen_recording":
-                try requireOnly(arguments, keys: ["serial", "bitRateMegabitsPerSecond", "resolutionPercentage", "showsTaps"])
+                try requireOnly(arguments, keys: ["serial", "bitRateMegabitsPerSecond", "resolutionPercentage", "showsTaps", "lease"])
                 payload = try decodedPayload(await service.startScreenRecording(
                     serial: requiredString(arguments, key: "serial"),
                     bitRateMegabitsPerSecond: optionalInteger(arguments, key: "bitRateMegabitsPerSecond"),
                     resolutionPercentage: optionalInteger(arguments, key: "resolutionPercentage"),
-                    showsTaps: optionalBoolean(arguments, key: "showsTaps")
+                    showsTaps: optionalBoolean(arguments, key: "showsTaps"),
+                    lease: optionalString(arguments, key: "lease")
                 ))
             case "stop_screen_recording":
                 try requireOnly(arguments, keys: ["recordingId"])
@@ -127,7 +128,7 @@ final class ADBuddyMCPServer: @unchecked Sendable {
             return toolSuccess(payload)
         } catch {
             let failure = error as? EmulatorCreationError
-            return toolError(failure?.agentMessage ?? error.localizedDescription, code: failure?.code)
+            return toolError(failure?.agentMessage ?? error.localizedDescription, code: failure?.code ?? (error as? CommandLineToolError)?.code)
         }
     }
 
@@ -205,13 +206,17 @@ private extension ADBuddyMCPServer {
                     "bitRateMegabitsPerSecond": ["type": "integer", "minimum": 1, "maximum": 200],
                     "resolutionPercentage": ["type": "integer", "enum": [100, 75, 50, 25]],
                     "showsTaps": ["type": "boolean"],
+                    "lease": [
+                        "type": "string", "minLength": 1,
+                        "description": "Your lease on the device. Only showsTaps needs it, and only if the device is leased.",
+                    ],
                 ],
                 required: ["serial"]
             ),
         ],
         [
             "name": "stop_screen_recording",
-            "description": "Stop an active Android screen recording and save its MP4 clips to ADBuddy's shared media folder. Returns clips in capture order; path remains the first clip.",
+            "description": "Stop an Android screen recording, or get one that ended by itself, and save its MP4 clips to ADBuddy's shared media folder. Returns clips in capture order; path remains the first clip.",
             "inputSchema": objectSchema(properties: ["recordingId": stringSchema], required: ["recordingId"]),
         ],
     ] }
@@ -275,6 +280,10 @@ private func requiredString(_ arguments: [String: Any], key: String) throws -> S
         throw MCPArgumentError.invalidString(key)
     }
     return trimmed
+}
+
+private func optionalString(_ arguments: [String: Any], key: String) throws -> String? {
+    arguments[key] == nil ? nil : try requiredString(arguments, key: key)
 }
 
 private func optionalInteger(_ arguments: [String: Any], key: String) throws -> Int? {

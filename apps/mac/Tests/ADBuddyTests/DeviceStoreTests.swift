@@ -309,11 +309,11 @@ final class DeviceStoreTests: XCTestCase {
         let store = DeviceStore(
             preferences: preferences,
             sdkLocator: sdkLocator,
-            processRunner: RecordingDeviceStoreProcessRunner(),
+            processRunner: ScriptedDeviceStoreProcessRunner(results: []),
             deviceList: TestDeviceList([.phone()]),
             mediaClipboard: mediaClipboard,
             mediaNotifier: TestMediaNotifier(),
-            recordingCapture: TestScreenRecordingCapture(writesFile: true)
+            recorder: TestRecorder([TestRecorder.clips("a.mp4")])
         )
         store.start()
         await waitForDeviceRefresh(in: store)
@@ -357,11 +357,11 @@ final class DeviceStoreTests: XCTestCase {
         let store = DeviceStore(
             preferences: preferences,
             sdkLocator: sdkLocator,
-            processRunner: RecordingDeviceStoreProcessRunner(),
+            processRunner: ScriptedDeviceStoreProcessRunner(results: []),
             deviceList: TestDeviceList([.phone()]),
             mediaClipboard: mediaClipboard,
             mediaNotifier: notifier,
-            recordingCapture: TestScreenRecordingCapture(writesFile: true, clipCount: 3)
+            recorder: TestRecorder([TestRecorder.clips("a_01.mp4", "a_02.mp4", "a_03.mp4")])
         )
         store.start()
         await waitForDeviceRefresh(in: store)
@@ -385,6 +385,189 @@ final class DeviceStoreTests: XCTestCase {
         let groups = await notifier.fileGroups
         XCTAssertEqual(groups, [mediaClipboard.recordingURLs])
         XCTAssertNil(store.screenRecordingActivity)
+    }
+
+    private func makeRecordingStore(
+        _ recorder: TestRecorder,
+        notifier: any SavedMediaNotifying = TestMediaNotifier(),
+        askAboutLease: @escaping (String, String) -> LeasedDeviceChoice = { _, _ in
+            XCTFail("There is nothing to ask")
+            return .cancel
+        }
+    ) async throws -> (DeviceStore, AndroidDevice) {
+        let suiteName = "DeviceStoreTests.\(UUID().uuidString)"
+        let userDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+        let preferences = AppPreferences(
+            userDefaults: userDefaults,
+            defaultScreenshotDirectory: URL(fileURLWithPath: "/shots", isDirectory: true)
+        )
+        preferences.screenRecordingAddsFrame = true
+        preferences.screenshotOverlaysDeviceDetails = true
+        let store = DeviceStore(
+            preferences: preferences,
+            sdkLocator: sdkLocator,
+            processRunner: ScriptedDeviceStoreProcessRunner(results: []),
+            deviceList: TestDeviceList([.phone()]),
+            mediaClipboard: TestMediaClipboard(),
+            mediaNotifier: notifier,
+            recorder: recorder,
+            askAboutLease: askAboutLease
+        )
+        store.start()
+        await waitForDeviceRefresh(in: store)
+        return (store, try XCTUnwrap(store.devices.first))
+    }
+
+    private let taps = ScreenRecordingOptions(bitRateMegabitsPerSecond: 12, resolution: .fiftyPercent, showsTaps: true)
+
+    func testARecordingGoesFromPreparingToSaved() async throws {
+        let recorder = TestRecorder([TestRecorder.clips("a.mp4", warning: "It ended early.")])
+        recorder.endsByItself = false
+        recorder.finishes = false
+        let notifier = RecordingSessionNotifier()
+        let (store, device) = try await makeRecordingStore(recorder, notifier: notifier)
+
+        store.startScreenRecording(of: device, options: taps)
+        XCTAssertTrue(store.isPreparingScreenRecording(for: device))
+        XCTAssertFalse(store.canStartScreenRecording(for: device))
+        await wait(for: "the recording") { store.hasActiveScreenRecording }
+        XCTAssertEqual(store.activeScreenRecordingDevice, device)
+        let request = try XCTUnwrap(recorder.requests.first)
+        XCTAssertEqual(request.serial, device.serial)
+        XCTAssertEqual(request.folder.path, "/shots")
+        XCTAssertEqual(request.options, taps)
+        XCTAssertEqual(request.framing, .init(addsFrame: true, overlaysDeviceDetails: true))
+        XCTAssertEqual(request.access, .control)
+
+        store.stopScreenRecording(for: device)
+        store.stopScreenRecording(for: device)
+        XCTAssertTrue(store.isStoppingScreenRecording(for: device))
+        await wait(for: "the request to stop") { recorder.stopped == 1 }
+        XCTAssertNil(store.screenRecordingFeedback)
+        recorder.finishes = true
+        await waitForScreenRecordingFeedback(in: store)
+        XCTAssertEqual(store.screenRecordingFeedback, .success(
+            URL(fileURLWithPath: "/shots/a.mp4"), warning: "It ended early.", copiedToClipboard: true
+        ))
+        await wait(for: "the notification") { await notifier.bodies == ["It ended early."] }
+        XCTAssertNil(store.screenRecordingActivity)
+        XCTAssertTrue(store.canStartScreenRecording(for: device))
+    }
+
+    /// At the time limit there is nothing left to stop, but frames can take a minute.
+    func testARecordingThatEndsByItselfIsNoLongerShownAsRecording() async throws {
+        let recorder = TestRecorder([TestRecorder.clips("a.mp4")])
+        recorder.finishes = false
+        let (store, device) = try await makeRecordingStore(recorder)
+        store.startScreenRecording(of: device, options: .default)
+        await wait(for: "the frames") { store.isStoppingScreenRecording(for: device) }
+        XCTAssertFalse(store.hasActiveScreenRecording)
+        recorder.finishes = true
+        await waitForScreenRecordingFeedback(in: store)
+    }
+
+    func testAFailedRecordingSaysWhyAndAllowsAnother() async throws {
+        let recorder = TestRecorder([.failure(.init(code: "RECORDING_FAILED", message: "No picture.")), TestRecorder.clips("a.mp4")])
+        let notifier = RecordingSessionNotifier()
+        let (store, device) = try await makeRecordingStore(recorder, notifier: notifier)
+        store.startScreenRecording(of: device, options: .default)
+        await waitForScreenRecordingFeedback(in: store)
+        XCTAssertEqual(store.screenRecordingFeedback, .failure("No picture."))
+        await wait(for: "the notification") { await notifier.bodies == ["No picture."] }
+        store.startScreenRecording(of: device, options: .default)
+        await wait(for: "the second recording") { store.screenRecordingFeedback?.isSuccess == true }
+    }
+
+    func testShowsTapsOnSomebodyElsesDeviceOnlyAsChosen() async throws {
+        let refusal = ScreenRecordingResult.failure(.init(code: "LEASE_HELD", message: "It is leased for tests."))
+        for (choice, expected) in [
+            (LeasedDeviceChoice.viewOnly, [DeviceAccess.control, .viewOnly]),
+            (.continueAnyway, [.control, .controlDespiteLease]),
+            (.cancel, [.control]),
+        ] {
+            let recorder = TestRecorder([refusal, TestRecorder.clips("a.mp4")])
+            var questions: [String] = []
+            let (store, device) = try await makeRecordingStore(recorder) { name, reason in
+                questions.append("\(name): \(reason)")
+                return choice
+            }
+            store.startScreenRecording(of: device, options: taps)
+            await wait(for: "the end") { !questions.isEmpty && store.screenRecordingActivity == nil }
+            XCTAssertEqual(questions, ["Pixel 9: It is leased for tests."])
+            XCTAssertEqual(recorder.requests.map(\.access), expected)
+            XCTAssertEqual(store.screenRecordingFeedback?.isSuccess, choice == .cancel ? nil : true)
+        }
+        // The answer to a second refusal is not another question.
+        let recorder = TestRecorder([refusal, refusal])
+        var questions = 0
+        let (store, device) = try await makeRecordingStore(recorder) { _, _ in
+            questions += 1
+            return .continueAnyway
+        }
+        store.startScreenRecording(of: device, options: taps)
+        await waitForScreenRecordingFeedback(in: store)
+        XCTAssertEqual(store.screenRecordingFeedback, .failure("It is leased for tests."))
+        XCTAssertEqual(questions, 1)
+    }
+
+    func testQuittingWaitsForTheClipsButNotForTheFrames() async throws {
+        let recorder = TestRecorder([TestRecorder.clips("a.mp4", warning: "Taps are still shown.")])
+        recorder.endsByItself = false
+        recorder.saves = false
+        recorder.finishes = false
+        let (store, device) = try await makeRecordingStore(recorder)
+        let nothing = await store.stopScreenRecordingToQuit()
+        XCTAssertNil(nothing)
+        store.startScreenRecording(of: device, options: .default)
+        await wait(for: "the recording") { store.hasActiveScreenRecording }
+
+        var hasQuit = false
+        let quitting = Task {
+            let problem = await store.stopScreenRecordingToQuit()
+            hasQuit = true
+            return problem
+        }
+        await wait(for: "the request to stop") { recorder.stopped == 1 }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(hasQuit)
+        recorder.saves = true
+        // The frames are not done, so nothing else has said it.
+        let problem = await quitting.value
+        XCTAssertEqual(problem, "Taps are still shown.")
+        XCTAssertNil(store.screenRecordingFeedback)
+        recorder.finishes = true
+        await waitForScreenRecordingFeedback(in: store)
+    }
+
+    func testQuittingWhileNothingIsRecordedYetSaysWhyAtOnce() async throws {
+        let recorder = TestRecorder([.failure(.init(code: "RECORDING_FAILED", message: "Taps are still shown."))])
+        let (store, device) = try await makeRecordingStore(recorder)
+        store.startScreenRecording(of: device, options: .default)
+        let start = ContinuousClock.now
+        let problem = await store.stopScreenRecordingToQuit()
+        XCTAssertEqual(problem, "Taps are still shown.")
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
+    }
+
+    func testQuittingWhilePreparingSaysThatThereIsNoRecording() async throws {
+        let recorder = TestRecorder([.failure(.init(code: "CANCELED", message: "Canceled.\n\nTaps are still shown."))])
+        let (store, device) = try await makeRecordingStore(recorder)
+        store.startScreenRecording(of: device, options: .default)
+        let problem = await store.stopScreenRecordingToQuit()
+        XCTAssertEqual(problem, "It was stopped before anything was recorded.\n\nTaps are still shown.")
+    }
+
+    func testQuittingGivesUpOnClipsThatNeverCome() async throws {
+        let recorder = TestRecorder([TestRecorder.clips("a.mp4")])
+        recorder.saves = false
+        let (store, device) = try await makeRecordingStore(recorder)
+        store.startScreenRecording(of: device, options: .default)
+        await wait(for: "the recording") { store.hasActiveScreenRecording }
+        let problem = await store.stopScreenRecordingToQuit(atMost: .milliseconds(20))
+        XCTAssertTrue(try XCTUnwrap(problem).contains("may be missing"))
+        recorder.saves = true
+        await waitForScreenRecordingFeedback(in: store)
     }
 
     func testTakesAScreenshotAsThePreferencesSay() async throws {
@@ -477,7 +660,7 @@ final class DeviceStoreTests: XCTestCase {
         let store = DeviceStore(
             preferences: preferences,
             sdkLocator: sdkLocator,
-            processRunner: RecordingDeviceStoreProcessRunner(),
+            processRunner: ScriptedDeviceStoreProcessRunner(results: []),
             deviceList: TestDeviceList([.phone()]),
             screenshots: TestScreenshots([
                 .success(.init(primaryFileURL: mediaDirectory.appendingPathComponent("a.png"), originalFileURL: nil)),
@@ -485,7 +668,7 @@ final class DeviceStoreTests: XCTestCase {
             mediaClipboard: TestMediaClipboard(),
             mediaFinderRevealer: finderRevealer,
             mediaNotifier: TestMediaNotifier(),
-            recordingCapture: TestScreenRecordingCapture(writesFile: true)
+            recorder: TestRecorder([TestRecorder.clips("a.mp4")])
         )
         store.start()
         await waitForDeviceRefresh(in: store)
@@ -646,54 +829,20 @@ private final class RecordingMediaFinderRevealer: MediaFinderRevealing {
     }
 }
 
-private actor RecordingDeviceStoreProcessRunner: ProcessRunning {
-    func run(executablePath: String, arguments: [String]) async -> ProcessResult {
-        if arguments.contains("pull"), let temporaryPath = arguments.last {
-            let temporaryURL = URL(fileURLWithPath: temporaryPath)
-            do {
-                try FileManager.default.createDirectory(
-                    at: temporaryURL.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
-                try Data([0x00, 0x01]).write(to: temporaryURL)
-            } catch {
-                return failedResult(error.localizedDescription)
-            }
-        }
-
-        return successfulResult()
-    }
-
-    private func successfulResult(standardOutput: String = "") -> ProcessResult {
-        ProcessResult(
-            standardOutput: Data(standardOutput.utf8),
-            standardError: Data(),
-            exitStatus: 0,
-            durationMilliseconds: 1,
-            failureDescription: nil,
-            wasCancelled: false
-        )
-    }
-
-    private func failedResult(_ message: String) -> ProcessResult {
-        ProcessResult(
-            standardOutput: Data(),
-            standardError: Data(message.utf8),
-            exitStatus: 1,
-            durationMilliseconds: 1,
-            failureDescription: message,
-            wasCancelled: false
-        )
-    }
-}
-
 private struct TestMediaNotifier: SavedMediaNotifying {
     func notifyAboutSavedMedia(at fileURLs: [URL], kind: SavedMediaNotificationKind) async {}
+    func notifyAboutFailedRecording(_ message: String) async {}
 }
 
 private actor RecordingSessionNotifier: SavedMediaNotifying {
     private(set) var fileGroups: [[URL]] = []
+    private(set) var bodies: [String] = []
     func notifyAboutSavedMedia(at fileURLs: [URL], kind: SavedMediaNotificationKind) async {
         fileGroups.append(fileURLs)
+        bodies.append(kind.body(for: fileURLs[0]))
+    }
+
+    func notifyAboutFailedRecording(_ message: String) async {
+        bodies.append(message)
     }
 }

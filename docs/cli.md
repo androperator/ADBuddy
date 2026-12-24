@@ -11,14 +11,15 @@ It is under development. Its commands can still change between development build
 | `adbuddy avds` | Lists configured Android Virtual Devices |
 | `adbuddy screenshot --output FILE` | Saves one screen as a PNG. With `--folder` it picks the name, and can add a frame and a label |
 | `adbuddy mirror` | Shows a device in a window, and controls it from there. Only in the Mac app's `adbuddy` |
+| `adbuddy record --folder FOLDER` | Records a screen as video, for up to three minutes. Only in the Mac app's `adbuddy` |
 | `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. Other `emulator` commands stop, create and delete AVDs and download system images |
 | `adbuddy lease …` | Keeps a phone or emulator for you while you use it. Needs a Mac with Apple silicon |
 | `adbuddy guard …` | Makes `adb` refuse devices that you have not leased. Needs a Mac with Apple silicon |
 | `adbuddy version` | Shows which `adbuddy` this is |
 | `adbuddy capabilities` | Shows what this `adbuddy` can do |
 
-Only `emulator`, `lease` and `mirror` change anything on a device or an AVD, and what you do with the
-`adb` of `guard`. Run a command with `--help` for its options.
+Only `emulator`, `lease`, `mirror` and `record --show-taps` change anything on a device or an
+AVD, and what you do with the `adb` of `guard`. Run a command with `--help` for its options.
 
 ## Installing
 
@@ -52,8 +53,8 @@ with `curl`: macOS blocks a copy that a browser downloaded.
 
 ## Results
 
-Every command prints one JSON object on one line. Only [`devices --watch`](#devices---watch)
-and [`mirror`](#mirror) print lines before that.
+Every command prints one JSON object on one line. Only [`devices --watch`](#devices---watch),
+[`mirror`](#mirror) and [`record`](#record) print lines before that.
 
 ```json
 {"protocolVersion":1,"ok":true,"data":{}}
@@ -252,6 +253,76 @@ anything is shown. Name your own lease with `--lease ID` or `ADBUDDY_LEASE`. `--
 sends nothing to the device, so it needs no lease. `--ignore-lease` is for an app that has
 asked a person. A lease that somebody gets later does not close a window that is open.
 
+## `record`
+
+```sh
+adbuddy record --folder ./shots --time-limit 20s
+adbuddy record --folder ./shots --scale 50 --show-taps
+```
+
+Records the screen as H.264 video, without sound. The device is chosen as for `screenshot`.
+Like `mirror`, it needs the scrcpy inside ADBuddy.app. DroidSim cannot be recorded.
+
+| Option | What it does |
+| --- | --- |
+| `--folder FOLDER` | Where the video goes. The folder is made if it is not there |
+| `--time-limit TIME` | Ends by itself after this long. `3m`, the default, is the longest |
+| `--bit-rate MBPS` | Megabits per second, from 1 to 200. The default is 8 |
+| `--scale PERCENT` | 100, 75, 50 or 25 percent of the screen's own width and height |
+| `--frame` | Also saves each clip with the device drawn around it, as for `screenshot` |
+| `--label` | Writes the Android version and API level on the framed copy |
+| `--show-taps` | Turns on the device's setting that shows a dot where the screen is touched, and afterwards off again. If it was on already, it stays on |
+
+To stop it earlier, press Ctrl-C, send SIGTERM or SIGHUP, or close the pipe it was given as
+input. With `</dev/null` it goes on until the time limit. Then wait for the last line. After
+SIGKILL the recorder goes on until its time limit, and the clips stay in the hidden folder.
+After the `stopped` event the clips are safe, and only an unfinished frame can stay there. It
+has every warning except those about frames, for whoever does not wait for those.
+
+```json
+{"protocolVersion":1,"event":"ready","data":{"device":{"serial":"PHONE1","kind":"physical"},"timeLimitSeconds":20}}
+{"protocolVersion":1,"event":"stopped","data":{"ended":"timeLimit","clips":["/shots/Pixel-9_2026-12-25_093005_042.mp4"],"warnings":[]}}
+{"protocolVersion":1,"ok":true,"data":{"device":{"serial":"PHONE1","kind":"physical"},"ended":"timeLimit","clips":[{"output":"/shots/Pixel-9_2026-12-25_093005_042.mp4","original":null,"frame":null}],"warnings":[]}}
+```
+
+- `ready` means that the first picture is being recorded. Wait for it before doing what the
+  video should show.
+- `ended` is `requested`, `timeLimit`, or `interrupted` if the device was unplugged or the
+  recorder failed. What was recorded until then is saved, and the command succeeds.
+- There is a new clip each time the size of the picture changes, such as when a foldable is
+  opened. Several clips are named `…_01.mp4`, `…_02.mp4` and so on, in order.
+- Nothing is ever replaced. If a name is taken, all clips get `-2` after the time.
+- If nothing was recorded, the result is an error and there is no `stopped`. Stopping it before
+  there is a picture gives `CANCELED`. If there is none within 30 seconds, or before a short
+  `--time-limit` ends, the result is `TIMEOUT`.
+- A video ends about a second after the last change on the screen, even if the recording went on.
+- With `--frame`, each framed copy is named after its clip, such as `…_framed.mp4`. Drawing
+  starts after `stopped`, and a clip of three minutes can take one to three, depending on how
+  much moves. In the last line
+  `output` is the framed copy, `original` the clip and `frame` its kind, `skin` or `generic`.
+  To leave out the frames that are not finished, send another signal after `stopped`. Closing
+  the input does not.
+- While it works, the folder has a hidden folder named `.adbuddy-recording-…`.
+
+Each entry of `warnings` has `code`, `message`, and in `file` the clip that it is about, or
+`null`:
+
+| Warning | Meaning |
+| --- | --- |
+| `ENDED_EARLY` | `ended` is `interrupted`; `message` says why |
+| `CLIP_LOST` | The last part could not be saved |
+| `CLIP_NOT_MOVED` | A clip could not get its name. It stays in the hidden folder, and `file` says where |
+| `FRAME_FAILED` | A clip got no framed copy; `message` says why |
+| `FRAME_CANCELED` | The same, because of a signal |
+| `SHOW_TAPS_NOT_SET` | The device did not turn the setting on |
+| `SHOW_TAPS_NOT_RESTORED` | The setting is still on, or nobody can tell, such as after unplugging. If the recording failed, the error has this message in `details.showTaps` |
+
+**Leases:** recording changes nothing on the device, so it needs no lease. `--show-taps`
+does, as for `mirror`.
+
+If two recordings of one device both use `--show-taps`, the dots disappear from the second
+when the first ends.
+
 ## `emulator`
 
 ```sh
@@ -411,7 +482,7 @@ server) and `root` (the folder of the records):
 
 - `version`: `version`, `commit` (`null` unless it was set when building) and
   `platform` (`{os, arch}`).
-- `capabilities`: `platform`, `commands`, and `leases`, `framing` and `mirroring`
+- `capabilities`: `platform`, `commands`, and `leases`, `framing`, `mirroring` and `recording`
   (`{available, reason}`).
 
 ## `guard`
@@ -491,6 +562,7 @@ device.
 | `IMAGE_PROCESSING_FAILED` | A frame, label or smaller copy could not be made. `details.step` is `frame`, `label`, `halfSize` or `helper` |
 | `MEDIA_HELPER_MISSING` | The program for frames, labels and smaller copies is not beside this `adbuddy` |
 | `RECORDER_MISSING` | This `adbuddy` is not the one inside ADBuddy.app, which has the program for this |
+| `RECORDING_FAILED` | Nothing was recorded. `details.recorderOutput` has the reason, if scrcpy gave one |
 | `MIRROR_FAILED` | The screen could not be shown. `details.recorderOutput` has the reason, if scrcpy gave one |
 | `ADB_QUERY_FAILED` | This Mac or `adb` could not answer something that the lease depends on. Nothing was decided |
 | `ANDROID_AVD_ALREADY_EXISTS` | There is an AVD of this name already |

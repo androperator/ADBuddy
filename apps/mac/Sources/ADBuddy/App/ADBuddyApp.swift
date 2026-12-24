@@ -5,7 +5,7 @@ import SwiftUI
 struct ADBuddyApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @FocusedValue(\.logcatSearchAction) private var logcatSearchAction
-    @State private var desktopHeadUnit = DesktopHeadUnitStore()
+    @State private var desktopHeadUnit: DesktopHeadUnitStore
     @State private var deviceStore: DeviceStore
     @State private var emulatorStore: EmulatorStore
     @State private var preferences: AppPreferences
@@ -19,10 +19,30 @@ struct ADBuddyApp: App {
         let deviceStore = DeviceStore(preferences: preferences)
         let emulatorStore = EmulatorStore(leases: .system)
         emulatorStore.follow(deviceStore)
+        let desktopHeadUnit = DesktopHeadUnitStore()
+        _desktopHeadUnit = State(initialValue: desktopHeadUnit)
         _deviceStore = State(initialValue: deviceStore)
         _emulatorStore = State(initialValue: emulatorStore)
         _apkInstallationStore = State(initialValue: APKInstallationStore())
+        // Not from a window: the menu bar item can record and mirror without one.
+        appDelegate.prepareToQuit = {
+            async let recording = deviceStore.stopScreenRecordingToQuit()
+            async let mirrors: Void = deviceStore.mirrors.stopAll()
+            await desktopHeadUnit.stopAll()
+            await mirrors
+            if let problem = await recording {
+                Self.tell("There Was a Problem With Your Recording", problem)
+            }
+        }
         AppLogger.lifecycle.info("ADBuddy launch requested")
+    }
+
+    private static func tell(_ title: String, _ text: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     var body: some Scene {
@@ -53,10 +73,6 @@ struct ADBuddyApp: App {
                     emulatorStore.start()
                 }
                 .onAppear {
-                    appDelegate.stopDeviceMirrors = {
-                        await desktopHeadUnit.stopAll()
-                        await deviceStore.mirrors.stopAll()
-                    }
                     appDelegate.setAPKDocumentHandler { fileURLs in
                         guard let fileURL = fileURLs.first else {
                             return
@@ -141,12 +157,12 @@ struct ADBuddyApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    var stopDeviceMirrors: (@MainActor () async -> Void)?
+    var prepareToQuit: (@MainActor () async -> Void)?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let stopDeviceMirrors else { return .terminateNow }
+        guard let prepareToQuit else { return .terminateNow }
         Task { @MainActor in
-            await stopDeviceMirrors()
+            await prepareToQuit()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

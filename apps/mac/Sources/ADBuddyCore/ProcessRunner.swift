@@ -43,27 +43,16 @@ public final class ProcessRunner: ProcessRunning, @unchecked Sendable {
         return await run(
             executablePath: executablePath,
             arguments: arguments,
-            identifier: UUID().uuidString,
-            environment: nil,
-            onStarted: nil
+            environment: nil
         )
-    }
-
-    public func processIdentifier(identifier: String) -> Int32? {
-        activeProcesses.processIdentifier(id: identifier)
-    }
-
-    public func interrupt(identifier: String) -> Bool {
-        activeProcesses.interrupt(id: identifier)
     }
 
     public func run(
         executablePath: String,
         arguments: [String],
-        identifier executionID: String,
-        environment: [String: String]?,
-        onStarted: (@MainActor @Sendable () -> Void)?
+        environment: [String: String]?
     ) async -> ProcessResult {
+        let executionID = UUID().uuidString
         let cancellationFlag = CancellationFlag()
         let request = ProcessRequest(executablePath: executablePath, arguments: arguments, environment: environment)
 
@@ -74,8 +63,7 @@ public final class ProcessRunner: ProcessRunning, @unchecked Sendable {
                         request,
                         executionID: executionID,
                         activeProcesses: self.activeProcesses,
-                        cancellationFlag: cancellationFlag,
-                        onStarted: onStarted
+                        cancellationFlag: cancellationFlag
                     )
                     continuation.resume(returning: result)
                 }
@@ -90,8 +78,7 @@ public final class ProcessRunner: ProcessRunning, @unchecked Sendable {
         _ request: ProcessRequest,
         executionID: String,
         activeProcesses: ActiveProcessRegistry,
-        cancellationFlag: CancellationFlag,
-        onStarted: (@MainActor @Sendable () -> Void)?
+        cancellationFlag: CancellationFlag
     ) -> ProcessResult {
         guard !cancellationFlag.isCancelled else {
             return ProcessResult(
@@ -127,21 +114,12 @@ public final class ProcessRunner: ProcessRunning, @unchecked Sendable {
 
             process.executableURL = URL(fileURLWithPath: request.executablePath)
             process.arguments = request.arguments
-            process.environment = request.environment
+            // Setting nil would leave it with no environment at all.
+            if let environment = request.environment { process.environment = environment }
             process.standardOutput = standardOutputHandle
             process.standardError = standardErrorHandle
             try process.run()
             activeProcesses.insert(process, id: executionID)
-            if let onStarted {
-                // Deliver readiness before returning even for a short-lived process.
-                let notificationDelivered = DispatchSemaphore(value: 0)
-                Task {
-                    await onStarted()
-                    notificationDelivered.signal()
-                }
-                notificationDelivered.wait()
-            }
-
             if cancellationFlag.isCancelled {
                 process.terminate()
             }
@@ -213,23 +191,6 @@ private final class ActiveProcessRegistry: @unchecked Sendable {
         lock.lock()
         processes[id] = nil
         lock.unlock()
-    }
-
-    func processIdentifier(id: String) -> Int32? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let process = processes[id], process.isRunning else { return nil }
-        return process.processIdentifier
-    }
-
-    func interrupt(id: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let process = processes[id], process.isRunning else {
-            return false
-        }
-        process.interrupt()
-        return true
     }
 
     func terminate(id: String) {

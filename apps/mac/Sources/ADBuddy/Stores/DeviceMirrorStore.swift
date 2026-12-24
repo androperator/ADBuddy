@@ -1,13 +1,6 @@
 import AppKit
 import Observation
 
-/// What to do about a device that somebody else has leased.
-enum LeasedMirrorChoice {
-    case viewOnly
-    case continueAnyway
-    case cancel
-}
-
 @MainActor
 @Observable
 final class DeviceMirrorStore {
@@ -17,7 +10,7 @@ final class DeviceMirrorStore {
     @ObservationIgnored private var isShuttingDown = false
     private let backend: any DeviceMirroring
     private let activate: (Int32) -> Void
-    private let askAboutLease: (String, String) -> LeasedMirrorChoice
+    private let askAboutLease: (String, String) -> LeasedDeviceChoice
     private let reportFailure: (String) -> Void
 
     init(
@@ -25,19 +18,11 @@ final class DeviceMirrorStore {
         activate: @escaping (Int32) -> Void = { pid in
             NSRunningApplication(processIdentifier: pid)?.activate(options: [])
         },
-        askAboutLease: @escaping (String, String) -> LeasedMirrorChoice = { deviceName, reason in
-            let alert = NSAlert()
-            alert.messageText = "“\(deviceName)” May Be in Use"
-            alert.informativeText = "\(reason)\n\nClicking and typing in the mirror could disturb that work."
-            alert.addButton(withTitle: "View Only")
-            alert.addButton(withTitle: "Continue Anyway")
-            alert.addButton(withTitle: "Cancel")
-            NSApp.activate(ignoringOtherApps: true)
-            return switch alert.runModal() {
-            case .alertFirstButtonReturn: .viewOnly
-            case .alertSecondButtonReturn: .continueAnyway
-            default: .cancel
-            }
+        askAboutLease: @escaping (String, String) -> LeasedDeviceChoice = { deviceName, reason in
+            LeasedDeviceChoice.ask(
+                about: deviceName, reason: reason, viewOnly: "View Only",
+                harm: "Clicking and typing in the mirror could disturb that work."
+            )
         },
         reportFailure: @escaping (String) -> Void = { message in
             let alert = NSAlert()
@@ -67,7 +52,7 @@ final class DeviceMirrorStore {
         activeSerials.insert(device.serial)
         AppLogger.mirroring.info("Opening device mirror")
         tasks[device.serial] = Task { [weak self, backend] in
-            var access = MirrorAccess.control
+            var access = DeviceAccess.control
             var result = MirrorResult.success(())
             while true {
                 result = await backend.mirror(device: device.serial, sdk: sdk, access: access) { [weak self] pid in
@@ -90,7 +75,7 @@ final class DeviceMirrorStore {
             case .success:
                 AppLogger.mirroring.info("Device mirror closed")
             case let .failure(error):
-                AppLogger.mirroring.error("Device mirror failed: \(error.message, privacy: .public)")
+                AppLogger.mirroring.error("Device mirror failed: \(error.code ?? error.message, privacy: .public)")
                 reportFailure("\(device.displayName): mirroring ended. Check the device connection and try again.\n\n\(error.message)")
             }
         }

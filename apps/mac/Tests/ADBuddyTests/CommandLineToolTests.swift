@@ -232,7 +232,7 @@ final class CommandLineToolTests: XCTestCase {
 
     @MainActor
     private static func mirror(
-        _ tool: CommandLineTool, _ sdk: AndroidSDK, _ access: MirrorAccess = .control
+        _ tool: CommandLineTool, _ sdk: AndroidSDK, _ access: DeviceAccess = .control
     ) async -> (started: [Int32], result: MirrorResult) {
         var started: [Int32] = []
         let result = await tool.mirror(device: "-S 1", sdk: sdk, access: access) { started.append($0) }
@@ -242,7 +242,7 @@ final class CommandLineToolTests: XCTestCase {
     func testMirrorsUntilTheWindowCloses() async throws {
         try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/mirror.jsonl""#)
         for (access, option) in [
-            (MirrorAccess.control, ""), (.viewOnly, "--view-only\n"), (.controlDespiteLease, "--ignore-lease\n"),
+            (DeviceAccess.control, ""), (.viewOnly, "--view-only\n"), (.controlDespiteLease, "--ignore-lease\n"),
         ] {
             let (started, result) = await Self.mirror(tool, sdk, access)
             XCTAssertEqual(started, [4711])
@@ -294,6 +294,129 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertEqual(started, [4711])
         XCTAssertNoThrow(try result.get())
         XCTAssertEqual(try text("ended"), "yes\n")
+    }
+
+    // MARK: Recording
+
+    private func request(
+        taps: Bool = false,
+        frame: ScreenRecordingFramingOptions = .disabled,
+        access: DeviceAccess = .control,
+        lease: String? = nil
+    ) -> ScreenRecordingRequest {
+        ScreenRecordingRequest(
+            serial: "-S 1", sdk: sdk, folder: URL(fileURLWithPath: "/my shots"),
+            options: .init(bitRateMegabitsPerSecond: 12, resolution: .fiftyPercent, showsTaps: taps),
+            framing: frame, access: access, lease: lease
+        )
+    }
+
+    @MainActor
+    private static func record(
+        _ tool: CommandLineTool, _ request: ScreenRecordingRequest
+    ) async -> (stages: [ScreenRecordingStage], result: ScreenRecordingResult) {
+        var stages: [ScreenRecordingStage] = []
+        let result = await tool.record(request) { stages.append($0) }
+        return (stages, result)
+    }
+
+    /// Known before the frames are drawn, unlike the other warning in the saved answer.
+    private static let endedEarly = "The recording ended early: PHONE1 was disconnected, or stopped sending its screen."
+
+    func testRecordsWithTheOptionsAndGivesEveryClip() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/record.jsonl""#)
+        let framed = ScreenRecordingFramingOptions(addsFrame: true, overlaysDeviceDetails: true)
+        for (request, options) in [
+            (request(), ""),
+            (request(frame: framed), "--frame\n--label\n"),
+            (request(frame: .init(addsFrame: true)), "--frame\n"),
+            // There is nothing to write a label on.
+            (request(frame: .init(addsFrame: false, overlaysDeviceDetails: true)), ""),
+            (request(taps: true), "--show-taps\n"),
+            (request(taps: true, lease: "abc"), "--show-taps\n--lease=abc\n"),
+            (request(taps: true, access: .controlDespiteLease), "--show-taps\n--ignore-lease\n"),
+            // Neither changes the device, so neither needs it.
+            (request(taps: true, access: .viewOnly), ""),
+            (request(access: .controlDespiteLease, lease: "abc"), ""),
+        ] {
+            let (stages, result) = await Self.record(tool, request)
+            XCTAssertEqual(stages, [.started, .saved(warning: Self.endedEarly)])
+            let output = try result.get()
+            let base = "/shots/Pixel-9_2026-12-25_093005_042_0"
+            XCTAssertEqual(output.clips, [
+                .init(primaryFileURL: URL(fileURLWithPath: base + "1_framed.mp4"),
+                      originalFileURL: URL(fileURLWithPath: base + "1.mp4")),
+                .init(primaryFileURL: URL(fileURLWithPath: base + "2.mp4"), originalFileURL: nil),
+            ])
+            XCTAssertEqual(output.savedFileURLs.count, 3)
+            XCTAssertEqual(output.warning, Self.endedEarly + " "
+                + "Pixel-9_2026-12-25_093005_042_02.mp4: The clip has no frame: adbuddy-media stopped without an answer.")
+            XCTAssertEqual(try text("arguments"), "record\n--sdk=/my sdk\n--device=-S 1\n--folder=/my shots\n"
+                + "--bit-rate=12\n--scale=50\n" + options)
+        }
+    }
+
+    func testARecordingThatFailsSaysWhy() async throws {
+        for (script, expected, stages) in [
+            (#"cat "$contract/record-failed.jsonl"; exit 1"#,
+             CommandLineToolError(code: "RECORDING_FAILED", message: "Nothing could be recorded."),
+             [ScreenRecordingStage.started]),
+            (#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"RECORDING_FAILED","message":"Nothing.","details":{"showTaps":"Show taps is still on.","recorderOutput":" gone "}}}'; exit 1"#,
+             .init(code: "RECORDING_FAILED", message: "Nothing.\n\nShow taps is still on.\n\ngone"), []),
+            (#"head -n 1 "$contract/record.jsonl"; exit 3"#, .recordingStopped, [.started]),
+            (#"echo '{"protocolVersion":1,"ok":true,"data":{"clips":[],"warnings":[]}}'"#, .recordingStopped, []),
+        ] {
+            try write(script)
+            let (seen, result) = await Self.record(tool, request())
+            XCTAssertEqual(result, .failure(expected))
+            XCTAssertEqual(seen, stages)
+        }
+        try write(#"cat "$contract/lease-held.json"; exit 1"#)
+        guard case let .failure(error) = await Self.record(tool, request(taps: true)).result else {
+            return XCTFail("It was allowed")
+        }
+        XCTAssertTrue(error.isAboutLease)
+    }
+
+    func testKeepsWhatIsSafeWhenTheCommandDiesAfterwards() async throws {
+        try write(#"head -n 2 "$contract/record.jsonl"; kill -9 $$"#)
+        for hasFrame in [false, true] {
+            let (stages, result) = await Self.record(tool, request(frame: .init(addsFrame: hasFrame, overlaysDeviceDetails: false)))
+            XCTAssertEqual(stages, [.started, .saved(warning: Self.endedEarly)])
+            let saved = try result.get()
+            XCTAssertEqual(saved.primaryFileURLs.map(\.path), [1, 2].map {
+                "/shots/Pixel-9_2026-12-25_093005_042_0\($0).mp4"
+            })
+            let more = hasFrame ? " The device frame could not be finished." : ""
+            XCTAssertEqual(saved.warning, Self.endedEarly + more)
+        }
+    }
+
+    /// Finder does not show the folder it is in.
+    func testSaysWhereAClipIsThatCouldNotBeMoved() async throws {
+        try write(#"""
+        echo '{"protocolVersion":1,"ok":true,"data":{"clips":[{"output":"/shots/.hidden/1.mp4"}],"warnings":[
+        {"code":"CLIP_NOT_MOVED","message":"It stays here.","file":"/shots/.hidden/1.mp4"},
+        {"code":"FRAME_FAILED","message":"No frame.","file":"/shots/.hidden/1.mp4"}]}}' | tr -d '\n'; echo
+        """#)
+        let saved = try await Self.record(tool, request()).result.get()
+        XCTAssertEqual(saved.warning, "/shots/.hidden/1.mp4: It stays here. 1.mp4: No frame.")
+    }
+
+    /// Nothing that was recorded is lost by stopping.
+    func testStoppingClosesTheInputAndWaitsForTheFrames() async throws {
+        try write(#"""
+        head -n 1 "$contract/record.jsonl"; echo yes >"$folder/started"
+        cat >/dev/null; sleep 0.3; tail -n 2 "$contract/record.jsonl"
+        """#)
+        let tool = tool
+        let request = request()
+        let recording = Task { await CommandLineToolTests.record(tool, request) }
+        try await wait(for: "started")
+        recording.cancel()
+        let (stages, result) = await recording.value
+        XCTAssertEqual(stages, [.started, .saved(warning: Self.endedEarly)])
+        XCTAssertEqual(try result.get().clips.count, 2)
     }
 
     // MARK: Helpers

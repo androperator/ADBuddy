@@ -565,9 +565,16 @@ fn only_the_holder_may_change_a_leased_device() {
     };
     write(
         "adb",
-        "#!/bin/sh\nprintf 'List of devices attached\\nPHONE1 device model:M transport_id:1\\n\\n'\n",
+        "#!/bin/sh\ncase \"$*\" in *show_touches) echo 0; exit;; esac
+printf 'List of devices attached\\nPHONE1 device model:M transport_id:1\\n\\n'\n",
     );
-    write("MacOS/scrcpy-arm64", "#!/bin/sh\necho shown >>\"$0.log\"\n");
+    write(
+        "MacOS/scrcpy-arm64",
+        "#!/bin/sh\necho shown >>\"$0.log\"
+for argument; do case \"$argument\" in --record=*)
+  echo 'ADBuddy recording started'; echo >\"${argument#--record=}.0001.mp4\"
+esac; done\n",
+    );
     write("Resources/Recording/arm64/scrcpy-server", "");
     write("Helpers/none", "");
     std::fs::hard_link(
@@ -575,10 +582,10 @@ fn only_the_holder_may_change_a_leased_device() {
         folder.join("Helpers/adbuddy"),
     )
     .unwrap();
-    let mirror_with = |args: &[&str], variables: &[(&str, &str)]| {
+    let run = |args: &[&str], variables: &[(&str, &str)]| {
         let like = fixture.command("status");
         let mut command = Command::new(folder.join("Helpers/adbuddy"));
-        command.arg("mirror").args(args).env_clear();
+        command.args(args).env_clear();
         command.envs(
             like.get_envs()
                 .filter_map(|(name, value)| Some((name, value?))),
@@ -593,6 +600,13 @@ fn only_the_holder_may_change_a_leased_device() {
         let was_shown = std::fs::remove_file(log).is_ok();
         assert_eq!(last["ok"], was_shown, "{last}");
         last["error"].clone()
+    };
+    let mirror_with =
+        |args: &[&str], variables: &[(&str, &str)]| run(&[&["mirror"], args].concat(), variables);
+    let out = folder.join("out");
+    let record = |args: &[&str]| {
+        let to_folder = ["record", "--folder", out.to_str().unwrap()];
+        run(&[&to_folder, args].concat(), &[])
     };
     let mirror = |args: &[&str], lease: Option<&str>| {
         let variable = lease.map(|lease| ("ADBUDDY_LEASE", lease));
@@ -636,6 +650,14 @@ fn only_the_holder_may_change_a_leased_device() {
         mirror_with(&[], &elsewhere)["code"],
         "LEASE_REMOTE_ENDPOINT"
     );
+
+    // Recording only looks, unless it is to show taps.
+    assert_eq!(record(&[]), Value::Null);
+    assert_eq!(record(&["--show-taps"])["code"], "LEASE_HELD");
+    assert_eq!(record(&["--show-taps", "--lease", lease]), Value::Null);
+    assert_eq!(record(&["--show-taps", "--ignore-lease"]), Value::Null);
+    let unknown = record(&["--lease", "00000000"]);
+    assert_eq!(unknown["code"], "LEASE_NOT_FOUND");
     assert_eq!(records(), before);
 
     fixture.data("hold --phone PHONE1");
