@@ -213,11 +213,7 @@ fn next_step(error: &Error) -> Option<String> {
             ));
         }
         Code::LeaseReserved if has("path") => {
-            return Some(format!(
-                "A lease or another command still needs the folder. Use another name. If that \
-                 will not do, {} clears the record if nobody needs it any more.",
-                names.recover()
-            ));
+            "A lease or another command still needs the folder. Use another name, or ask the user."
         }
         Code::LeaseReserved => {
             return Some(format!(

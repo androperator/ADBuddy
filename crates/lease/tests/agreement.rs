@@ -1047,7 +1047,6 @@ fn explain_change(scenario: &Value, old: &Value, new: &Value) -> Option<&'static
     }
     let recorded = scenario["records"].as_object().unwrap();
     if done.as_str().unwrap().starts_with("delete")
-        && scenario["name"].as_str().unwrap().contains(MOVED)
         && old_code.is_null()
         && new_code == "LEASE_RESERVED"
         && events(old) == with_done(new)
