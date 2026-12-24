@@ -435,6 +435,7 @@ actor SettingsFile: CaptureSettingsKeeping {
     func captureSettings() async -> CaptureSettingsResult { await answer() }
 
     func changeCaptureSettings(_ options: [String]) async -> CaptureSettingsResult {
+        await waitWhileHeld()
         if !fails {
             changes.append(options)
             for option in options {
@@ -457,9 +458,13 @@ actor SettingsFile: CaptureSettingsKeeping {
         return await answer()
     }
 
-    private func answer() async -> CaptureSettingsResult {
+    private func waitWhileHeld() async {
         isAsked = true
         while isHeld { try? await Task.sleep(for: .milliseconds(1)) }
+    }
+
+    private func answer() async -> CaptureSettingsResult {
+        await waitWhileHeld()
         return fails ? .failure(.init(code: "SETTINGS_NOT_SAVED", message: "The disk is full.")) : .success(settings)
     }
 }
