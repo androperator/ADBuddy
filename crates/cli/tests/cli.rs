@@ -224,6 +224,16 @@ fn reports_wrong_usage_as_json() {
         &["devices", "--timeout", "5"],
         &["screenshot"],
         &["screenshot", "--output", "a", "--display", "x; reboot"],
+        &["emulator"],
+        &["emulator", "start"],
+        &["emulator", "start", "A", "B"],
+        &["emulator", "start", "A", "--mode", "warm"],
+        &["emulator", "start", "A", "--reuse", "--mode", "wipe"],
+        &["emulator", "start", "A", "--reuse", "--mode", "cold"],
+        &["emulator", "start", "A", "--lease", ID, "--mode", "quick"],
+        &["emulator", "start", "A", "--lease", "XYZ"],
+        &["emulator", "stop"],
+        &["emulator", "stop", "A", "--device", "emulator-5554"],
         &["lease"],
         &["lease", "extend"],
         &["lease", "status", "--stop"],
@@ -323,7 +333,14 @@ fn describes_itself() {
     let capabilities = fixture.run(&["capabilities"]);
     assert_eq!(
         capabilities.data()["commands"],
-        json!(["devices", "avds", "screenshot", "version", "capabilities"])
+        json!([
+            "devices",
+            "avds",
+            "screenshot",
+            "emulator",
+            "version",
+            "capabilities"
+        ])
     );
     assert_eq!(capabilities.data()["leases"]["available"], false);
     let help = fixture.command(&["--help"]).output().unwrap();
@@ -364,6 +381,28 @@ fn does_not_offer_leases_yet() {
     assert_eq!(capabilities.data()["leases"], leases);
     let help = fixture.command(&["--help"]).output().unwrap();
     assert!(!String::from_utf8(help.stdout).unwrap().contains("lease"));
+}
+
+#[test]
+#[cfg(not(feature = "test-leases"))]
+fn starts_no_emulator_where_that_needs_leases() {
+    let is_supported = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    let fixture = Fixture::listing(&[], "exit 1");
+    for args in [
+        &["emulator", "start", "None"][..],
+        &["emulator", "stop", "None"],
+    ] {
+        let code = if is_supported {
+            "LEASES_NOT_READY"
+        } else {
+            "EMULATOR_NOT_FOUND"
+        };
+        assert!(fixture.run(args).error(code)["hint"].is_string());
+    }
+    if !is_supported {
+        let args = ["emulator", "start", "None", "--lease", "0123abcd"];
+        fixture.run(&args).error("LEASE_UNSUPPORTED_PLATFORM");
+    }
 }
 
 // Finding adb

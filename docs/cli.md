@@ -1,7 +1,7 @@
 # The `adbuddy` command
 
-`adbuddy` finds Android devices and captures their screens, for scripts and coding
-agents. It runs on macOS and Linux.
+`adbuddy` finds Android devices, captures their screens and runs emulators, for scripts and
+coding agents. It runs on macOS and Linux.
 
 It is under development. Its commands can still change between development builds.
 
@@ -10,10 +10,11 @@ It is under development. Its commands can still change between development build
 | `adbuddy devices` | Lists connected phones and emulators |
 | `adbuddy avds` | Lists configured Android Virtual Devices |
 | `adbuddy screenshot --output FILE` | Saves one screen as a PNG |
+| `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. `emulator stop NAME` stops it |
 | `adbuddy version` | Shows which `adbuddy` this is |
 | `adbuddy capabilities` | Shows what this `adbuddy` can do |
 
-None of these commands changes a device. Run one with `--help` for its options.
+Only `emulator` changes anything on a device or an AVD. Run a command with `--help` for its options.
 
 ## Installing
 
@@ -167,6 +168,40 @@ several are ready, or several share the serial you named, the result is
 - It needs Android 7 or later. DroidSim is not supported yet.
 - The image is checked for completeness, not for content. A dark screen is a valid image.
 
+## `emulator`
+
+```sh
+adbuddy emulator start Pixel_9 --headless
+adbuddy emulator stop Pixel_9
+```
+
+**Not offered yet on Macs with Apple silicon.** There it has to respect
+[leases](#lease), so it fails with `LEASES_NOT_READY` until those are offered.
+
+`emulator start` returns once Android is up. `data` has `avd`, `serial`, `started` (whether
+this command started it) and `log` (the emulator's output, if it did). The emulator goes on
+after the command, and after the terminal is closed.
+
+| Option | What it does |
+| --- | --- |
+| `--mode cold` | Android starts as after a power cut, with its data kept. This is the default |
+| `--mode quick` | It goes on where the emulator last stopped, if that was saved |
+| `--mode wipe` | It starts as new. **This erases the AVD's data** |
+| `--headless` | No window and no sound |
+| `--reuse` | Uses the emulator as it is if the AVD runs already. Otherwise that is `EMULATOR_ALREADY_RUNNING` |
+| `--developer-options` | Also turns on Developer Options and USB debugging |
+| `--boot-timeout 5m` | Waits longer than 3 minutes for Android |
+| `--lease ID` | Starts the emulator of your lease if it is not running, as `lease acquire` would |
+
+- If Android is not up in time, or you cancel, the emulator goes on. `details` has its `avd`,
+  its `log`, and its `serial` if it has one.
+- `emulator stop NAME`, or `--device SERIAL`, returns once the emulator is gone. `data` has
+  `avd`, `serial` and `stopped`. It stops only emulators that run one of this account's AVDs.
+- Where there are leases, neither command touches an emulator that someone has leased, and
+  neither works during maintenance. An emulator that you start without a lease is not
+  reserved for you: use `lease acquire` for that.
+- Elsewhere nothing keeps two people from starting or stopping the same AVD.
+
 ## `lease`
 
 **Not offered yet.** `capabilities` says `"leases":{"available":false,"reason":"notBuilt"}`
@@ -199,7 +234,7 @@ adbuddy lease release --lease 1a2b3c4d
 - An expired lease is not taken away until someone asks for its device with `--reclaim`. Until
   then, `renew` brings it back.
 - `--wait 15m` waits for a device in use. Without it, the result is `LEASE_HELD` or
-  `LEASE_NONE_AVAILABLE` at once. If `details.retryable` is `true`, waiting can help.
+  `LEASE_NONE_AVAILABLE` at once. If `details.retryable` is `true`, trying again later can help.
 - Leases never start, stop or change a phone. They only read its serial, model and boot ID.
 - A lease records an owner for others to see: `--owner`, else `ANDROPERATOR_LEASE_OWNER`,
   `CLAUDE_SESSION_ID` or `CODEX_THREAD_ID`. It also records the folder you work in. Once that
@@ -242,8 +277,14 @@ adbuddy lease release --lease 1a2b3c4d
 | `OUTPUT_FAILED` | The image could not be saved |
 | `ADB_QUERY_FAILED` | This Mac or `adb` could not answer something that the lease depends on. Nothing was decided |
 | `ANDROID_SDK_TOOL_MISSING` | The SDK's emulator is in none of the places in `details.searched` |
-| `EMULATOR_BOOT_TIMEOUT` | Android was not up after `--boot-timeout`. `details.leaseKept` says whether the lease is still there |
+| `EMULATOR_ALREADY_RUNNING` | The AVD runs, or is starting or stopping. `details.serial` names it if it is up |
+| `EMULATOR_BOOT_TIMEOUT` | Android was not up after `--boot-timeout`. For a lease, `details.leaseKept` says whether it is still there |
+| `EMULATOR_NOT_FOUND` | There is no AVD with this name, or its files are not all there |
+| `EMULATOR_NOT_RUNNING` | No emulator runs this AVD or has this serial |
+| `EMULATOR_SETUP_FAILED` | The emulator is up, but Developer Options could not be turned on |
 | `EMULATOR_START_FAILED` | The emulator did not run, or ended early. `details.log` is its output |
+| `EMULATOR_STOP_FAILED` | The emulator could not be told to stop, or was still there after the wait |
+| `EMULATOR_UNKNOWN_AVD` | The emulator does not run one of this account's AVDs |
 | `LEASE_BOOT_UNCONFIRMED` | Android did not answer, or restarted while it was looked at |
 | `LEASE_CONFLICTING_RECORDS` | One AVD has several records |
 | `LEASE_CORRUPT_RECORD` | A record cannot be read. `details.file` names it |

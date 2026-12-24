@@ -28,12 +28,20 @@ pub enum Code {
     OutputExists,
     OutputFailed,
 
-    // Leases. Older tools use the same names.
+    // Emulators and leases. Older tools use the same names.
     /// This Mac could not answer a question that a decision depends on.
     AdbQueryFailed,
     AndroidSdkToolMissing,
+    EmulatorAlreadyRunning,
     EmulatorBootTimeout,
+    EmulatorNotFound,
+    EmulatorNotRunning,
+    /// The emulator runs, but its settings could not be changed.
+    EmulatorSetupFailed,
     EmulatorStartFailed,
+    EmulatorStopFailed,
+    /// It runs no AVD of this computer.
+    EmulatorUnknownAvd,
     LeaseBootUnconfirmed,
     LeaseConflictingRecords,
     LeaseCorruptRecord,

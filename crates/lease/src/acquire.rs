@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::avds::{Avd, Form};
-use crate::boot::{Boot, Ready, Start};
+use crate::boot::{Boot, Purpose, Ready, Start};
 use crate::engine::{Engine, Expiry, Holder, check_endpoint};
 use crate::error::Refusal;
 use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Gone, Held, Waivers};
@@ -190,7 +190,7 @@ impl Engine<'_> {
         let Some(port) = fleet.find_port(request.port, own)? else {
             return Err(port_busy(request.port).with("retryable", true).into());
         };
-        let launch = self.plan_launch(fleet, &avd.name, options)?;
+        let launch = self.plan_launch(fleet, &avd.name, "lease", options)?;
         // Nothing of it is left, so it need not wait for the new record.
         let reclaimed = replaced
             .map(|(held, gone)| {
@@ -210,7 +210,10 @@ impl Engine<'_> {
             state,
         );
         let held = fleet.file(record, None)?;
-        Ok(Outcome::Started(Boot::begin(held, false)?, reclaimed))
+        Ok(Outcome::Started(
+            Boot::begin(held, Purpose::NewLease)?,
+            reclaimed,
+        ))
     }
 }
 
@@ -262,11 +265,12 @@ fn ask<'s>(fleet: &'s Fleet<'s>, avd: &Avd, request: &Request) -> Result<Answer<
     fleet.check_conflict(&avd.path)?;
     let mut replaced = fleet.held_of(&avd.path).pop();
     if let Some(held) = replaced.take() {
+        let may_reclaim = reclaim && fleet.stale_reason(&held).is_some();
+        if !may_reclaim && let Some(refusal) = in_use(fleet, &avd.name, &held) {
+            return Ok(Answer::Later(refusal));
+        }
         let held = match &held.kind {
-            Kind::Ordinary { .. } | Kind::Sdk { .. } => {
-                let what = "is being started, stopped or changed.";
-                return Ok(Answer::Later(refuse(Code::LeaseReserved, what)));
-            }
+            Kind::Ordinary { .. } | Kind::Sdk { .. } => unreachable!("neither can be reclaimed"),
             Kind::Idle { place, .. } => {
                 check_endpoint(fleet, &held)?;
                 if has_port(&place.serial) && held.is_in_session()? {
@@ -274,23 +278,7 @@ fn ask<'s>(fleet: &'s Fleet<'s>, avd: &Avd, request: &Request) -> Result<Answer<
                 }
                 held
             }
-            Kind::Lease { terms, .. } => {
-                let stale = fleet.stale_reason(&held);
-                if stale.is_none() || !reclaim {
-                    let what = match stale {
-                        None => format!("is leased for {}.", terms.purpose),
-                        Some(why) => format!("has a lease that is no longer in force ({why})."),
-                    };
-                    let refusal = refuse(Code::LeaseHeld, &what);
-                    let holder = Holder {
-                        lease: held.id.clone(),
-                        owner: terms.owner.clone(),
-                        purpose: terms.purpose.clone(),
-                        expires: Expiry::new(terms.expires_at, fleet.now()),
-                        stale_reason: stale,
-                    };
-                    return Ok(Answer::Later(refusal.with("holder", json!(holder))));
-                }
+            Kind::Lease { .. } => {
                 check_endpoint(fleet, &held)?;
                 if held.is_stopping() {
                     let (stopping, gone) = held.mark_stopping()?.finish(GONE_WAIT)?;
@@ -350,6 +338,34 @@ fn ask<'s>(fleet: &'s Fleet<'s>, avd: &Avd, request: &Request) -> Result<Answer<
             None => Answer::No(not_gone()),
         },
     })
+}
+
+/// Why nobody else may have an AVD with this record. `None` if it is there for anyone.
+pub(crate) fn in_use(fleet: &Fleet, avd: &str, held: &Held) -> Option<Refusal> {
+    let refuse =
+        |code: Code, what: &str| Refusal::new(code, format!("{avd} {what}")).with("avd", avd);
+    match &held.kind {
+        Kind::Idle { .. } => None,
+        Kind::Ordinary { .. } | Kind::Sdk { .. } => Some(refuse(
+            Code::LeaseReserved,
+            "is being started, stopped or changed.",
+        )),
+        Kind::Lease { terms, .. } => {
+            let stale = fleet.stale_reason(held);
+            let what = match stale {
+                None => format!("is leased for {}.", terms.purpose),
+                Some(why) => format!("has a lease that is no longer in force ({why})."),
+            };
+            let holder = Holder {
+                lease: held.id.clone(),
+                owner: terms.owner.clone(),
+                purpose: terms.purpose.clone(),
+                expires: Expiry::new(terms.expires_at, fleet.now()),
+                stale_reason: stale,
+            };
+            Some(refuse(Code::LeaseHeld, &what).with("holder", json!(holder)))
+        }
+    }
 }
 
 fn take_over_idle(fleet: &Fleet, avd: &Avd, request: &Request, held: Held) -> Result<Outcome> {

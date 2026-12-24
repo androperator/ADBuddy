@@ -51,9 +51,13 @@ impl Fixture {
     }
 
     fn command(&self, args: &str) -> Command {
+        self.command_of("lease", args)
+    }
+
+    fn command_of(&self, group: &str, args: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_adbuddy"));
         command
-            .arg("lease")
+            .arg(group)
             .args(args.split(' '))
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -298,6 +302,7 @@ fn notes_who_leases_from_where() {
 
     // One that is not there would end the lease at once.
     fixture.fails(&format!("{acquire} --worktree avdd"), "USAGE");
+    fixture.fails(&format!("{acquire} --worktree /no/such/folder"), "USAGE");
     // Whoever checks later does so from another folder.
     let found = owner(&mut fixture.command(&format!("{acquire} --worktree avd --owner x")));
     assert_eq!(found["worktree"], here.join("avd").to_str().unwrap());
@@ -385,12 +390,32 @@ fn a_cancel_while_the_adb_server_starts_changes_nothing() {
             assert!(Instant::now() < give_up, "{args} did not start adb");
             std::thread::sleep(Duration::from_millis(10));
         }
+        // Not SIGINT, which a shell has its background jobs ignore, and so these tests too.
         // SAFETY: It only sends a signal, to a child that has not been waited for.
-        let sent = unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+        let sent = unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
         assert_eq!(sent, 0);
         let output = child.wait_with_output().unwrap();
         let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(reply["error"]["code"], "CANCELED", "{args}: {reply}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), record.to_string());
     }
+}
+
+#[test]
+fn emulators_start_and_stop_beside_leases() {
+    let it = Fixture::new();
+    let fails = |args: &str, code: &str| {
+        let reply = reply(&mut it.command_of("emulator", args));
+        assert_eq!(reply["error"]["code"], code, "{args}: {reply}");
+        assert!(reply["error"]["hint"].is_string(), "{args}: {reply}");
+    };
+    fails("start Missing", "EMULATOR_NOT_FOUND");
+    // There is no emulator program in this fixture.
+    fails("start Pixel", "ANDROID_SDK_TOOL_MISSING");
+    fails("start Pixel --lease 0123abcd", "LEASE_NOT_FOUND");
+    fails("stop Pixel", "EMULATOR_NOT_RUNNING");
+    fails("stop --device PHONE1", "EMULATOR_NOT_RUNNING");
+    it.data("maintenance on");
+    fails("start Pixel", "LEASE_MAINTENANCE");
+    fails("stop Pixel", "LEASE_MAINTENANCE");
 }

@@ -5,6 +5,7 @@
 pub mod adb;
 pub mod avds;
 pub mod devices;
+pub mod emulator;
 pub mod error;
 pub mod host;
 pub mod process;

@@ -829,7 +829,8 @@ fn nothing_begins_once_it_is_canceled() {
 /// Cancels at every point of an operation in turn. As long as nothing has changed by then,
 /// nothing does, and no emulator is stopped or started unless that is on record already. The
 /// only exception is while a record is made, which takes no time. That is up to three steps,
-/// for its ID and times, and one more for a release, which clears its mark first.
+/// for its ID and times, and one more for a release, which clears its mark first. A cancel
+/// while settings are being written is too late for them as well.
 fn cancels_anywhere(new: impl Fn() -> Situation, name: &str, operation: &Value) {
     let at = format!("{name} | {operation}");
     let is_begun = |state: &Value| {
@@ -859,9 +860,16 @@ fn cancels_anywhere(new: impl Fn() -> Situation, name: &str, operation: &Value) 
         let Some(then) = seen.take() else {
             assert!(steps > 0, "{at}: {result}");
             assert!(result["code"].is_null() && last != first, "{at}: {result}");
-            assert!(late.len() <= 4, "{at}: {late:#?}");
+            let settings = usize::from(operation["developerOptions"] == true);
+            assert!(late.len() <= 4 + settings, "{at}: {late:#?}");
             return;
         };
+        // Whatever has changed is named, and not only told by a code.
+        if last != first && result["code"] == "CANCELED" {
+            let details = &result["details"];
+            let is_named = !details["lease"].is_null() || !details["avd"].is_null();
+            assert!(is_named, "{at} | step {steps}: {result}");
+        }
         let changed = then == first && last != first;
         let begun = !is_begun(&then) && then[2] != last[2];
         if changed || begun {
@@ -897,9 +905,30 @@ fn nothing_begins_after_a_cancel_at_any_point() {
     let taking = json!({ "takeRunning": true, "reclaim": true });
     cases.extend([
         (ready, "launched emulator", release(false)),
+        (ready, "nothing", restart()),
+        (
+            "idle",
+            "other emulator",
+            start(json!({ "reuse": true, "developerOptions": true })),
+        ),
         ("idle", "other emulator", acquire(json!({}))),
         (expired, "launched emulator", acquire(taking)),
         (expired, "nothing", acquire(json!({ "reclaim": true }))),
+        (
+            "idle",
+            "other emulator",
+            json!({ "name": "stop", "avd": "P" }),
+        ),
+        (
+            "idle",
+            "hung other emulator",
+            json!({ "name": "stop", "avd": "P" }),
+        ),
+        (
+            ready,
+            "nothing",
+            start(json!({ "lease": LEASE, "developerOptions": true })),
+        ),
     ]);
     std::thread::scope(|scope| {
         for (lease, device, operation) in cases {
@@ -908,6 +937,9 @@ fn nothing_begins_after_a_cancel_at_any_point() {
         }
         let new = || free(json!({}));
         scope.spawn(move || cancels_anywhere(new, "free", &acquire(json!({}))));
+        scope.spawn(move || {
+            cancels_anywhere(new, "free", &start(json!({ "developerOptions": true })))
+        });
         for (before, name) in [
             (None, "acquirePhone"),
             (None, "hold"),
@@ -1169,4 +1201,351 @@ fn recover_says_why_adb_did_not_start() {
     let failed = it.run(&recover());
     assert_eq!(failed["code"], "LEASE_NOT_FOUND");
     assert_eq!(failed["details"]["adbServer"], "server");
+}
+
+fn start(changes: Value) -> Value {
+    let mut operation = json!({ "name": "start", "avd": "P" });
+    for (key, value) in changes.as_object().unwrap() {
+        operation[key] = value.clone();
+    }
+    operation
+}
+
+fn without_records(device_name: &str, changes: Value) -> Situation {
+    Situation::new(&json!({ "records": {}, "world": world(&device(device_name), changes) }))
+}
+
+#[test]
+fn a_start_wants_an_emulator_that_does_not_run() {
+    for (record_name, device_name) in [
+        ("idle", "other emulator"),
+        ("idle", "offline other emulator"),
+    ] {
+        let it = situation(record_name, device_name, json!({}));
+        let before = it.records();
+        let refused = it.run(&start(json!({})));
+        assert_eq!(refused["code"], "EMULATOR_ALREADY_RUNNING", "{refused}");
+        assert_eq!(refused["details"]["serial"], "emulator-5554");
+        assert_eq!(it.records(), before);
+        assert_eq!(it.world.events(), [""; 0]);
+    }
+    let it = without_records("only the launcher", json!({}));
+    let refused = it.run(&start(json!({ "reuse": true })));
+    assert_eq!(refused["code"], "EMULATOR_ALREADY_RUNNING", "{refused}");
+    assert_eq!(refused["details"]["retryable"], true);
+}
+
+#[test]
+fn a_start_uses_a_running_emulator_if_asked() {
+    let it = situation("idle", "other emulator", json!({}));
+    let used = it.run(&start(json!({ "reuse": true, "developerOptions": true })));
+    let expected = json!({ "avd": "P", "serial": "emulator-5554", "started": false, "log": null });
+    assert_eq!(used["ok"], expected, "{used}");
+    // Nobody may take it for one to hand on now.
+    assert_eq!(it.records(), json!({}));
+    assert_eq!(it.world.events(), ["settings emulator-5554"]);
+}
+
+#[test]
+fn starts_as_asked() {
+    for (asked, options) in [
+        (
+            json!({}),
+            "-no-snapshot-load -no-boot-anim -crash-report-mode disabled",
+        ),
+        (
+            json!({ "mode": "quick" }),
+            "-no-boot-anim -crash-report-mode disabled",
+        ),
+        (
+            json!({ "mode": "wipe", "headless": true }),
+            "-wipe-data -no-boot-anim -crash-report-mode disabled -no-window -no-audio",
+        ),
+    ] {
+        let it = without_records("nothing", json!({}));
+        let started = it.run(&start(asked));
+        assert_eq!(started["ok"]["started"], true, "{started}");
+        assert_eq!(started["ok"]["serial"], "emulator-5554");
+        assert!(started["ok"]["log"].as_str().unwrap().ends_with(".log"));
+        assert_eq!(
+            it.world.events(),
+            [format!("launch -avd P -port 5554 {options}")]
+        );
+        assert_eq!(it.records(), json!({}));
+    }
+}
+
+#[test]
+fn the_next_start_or_stop_goes_on_after_one_that_died() {
+    let stop = json!({ "name": "stop", "avd": "P" });
+    for operation in [start(json!({ "reuse": true })), stop] {
+        let is_start = operation["name"] == "start";
+        for steps in 0.. {
+            let from = if is_start {
+                "nothing"
+            } else {
+                "slow other emulator"
+            };
+            let it = without_records(from, json!({}));
+            it.world.dies_after.set(Some(steps));
+            let run = catch_unwind(AssertUnwindSafe(|| it.run(&operation)));
+            it.world.dies_after.set(None);
+            let at = format!("{operation}, step {steps}: {}", it.records());
+            assert!(it.store.read().unwrap().corrupt.is_empty(), "{at}");
+            let died = match run {
+                Ok(done) => {
+                    assert!(done["code"].is_null(), "{at}: {done}");
+                    false
+                }
+                Err(reason) if reason.is::<Died>() => true,
+                Err(reason) => std::panic::resume_unwind(reason),
+            };
+            // Time for what was begun, and for a reservation to run out.
+            it.world.sleep(std::time::Duration::from_secs(30));
+            if died {
+                it.world.wall.set(6 * 60 * 1000);
+                let mut again = it.run(&operation);
+                if again["code"] == "LEASE_RESERVED" {
+                    // It sent the stop that was still to be sent.
+                    it.world.sleep(std::time::Duration::from_secs(10));
+                    again = it.run(&operation);
+                }
+                let is_done = again["code"].is_null() || again["code"] == "EMULATOR_NOT_RUNNING";
+                if !is_done {
+                    // The launch was let go, but nothing shows that it ran.
+                    assert!(
+                        is_start && again["code"] == "LEASE_RESERVED",
+                        "{at}: {again}"
+                    );
+                    assert!(it.run(&recover())["code"].is_null(), "{at}");
+                    let again = it.run(&operation);
+                    assert!(again["code"].is_null(), "{at}: {again}");
+                }
+            }
+            assert_eq!(it.world.has_emulator(), is_start, "{at}");
+            assert_eq!(it.records(), json!({}), "{at}");
+            assert!(it.world.groups().len() <= 1, "{at}");
+            if !died {
+                assert!(steps > 10, "{at}");
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_start_that_someone_else_cleared_up_after_still_counts() {
+    // Anyone who looks at the AVD once adb lists its emulator ends the reservation.
+    let it = without_records("nothing", json!({}));
+    let store = it.store.clone();
+    *it.world.on_sleep.borrow_mut() = Some(Box::new(move |world| {
+        if world.has_emulator() && world.elapsed().as_secs() > 9 {
+            let section = store.lock(std::time::Duration::ZERO, None).unwrap();
+            for stored in store.read().unwrap().valid {
+                section.remove(&stored).unwrap();
+            }
+        }
+    }));
+    let started = it.run(&start(json!({ "developerOptions": true })));
+    assert_eq!(started["ok"]["started"], true, "{started}");
+    assert_eq!(it.world.events()[1], "settings emulator-5554");
+}
+
+#[test]
+fn an_error_of_a_start_names_the_emulator_it_leaves() {
+    let mut named = 0;
+    for steps in 0.. {
+        let it = without_records("nothing", json!({}));
+        let other = it.store.root().join("leases/Other.json");
+        let broken = other.clone();
+        // Reading a folder as a file fails.
+        let break_it = move |_: &simulation::Simulation| {
+            std::fs::create_dir_all(&broken).unwrap();
+        };
+        it.world.on_step.replace(Some((steps, Box::new(break_it))));
+        let result = it.run(&start(json!({ "developerOptions": true })));
+        if it.world.on_step.take().is_some() {
+            break;
+        }
+        std::fs::remove_dir(&other).unwrap();
+        if result["code"].is_null() || !it.world.has_emulator() {
+            continue;
+        }
+        named += 1;
+        let details = &result["details"];
+        assert_eq!(details["avd"], "P", "step {steps}: {result}");
+        assert_eq!(details["serial"], "emulator-5554", "step {steps}: {result}");
+        assert!(details["log"].is_string(), "step {steps}: {result}");
+        assert!(details["lease"].is_null(), "step {steps}: {result}");
+    }
+    assert!(named > 0);
+}
+
+/// The start's own reservation may be over by then, which it cannot know.
+#[test]
+fn a_start_yields_to_whoever_took_the_avd_meanwhile() {
+    for (from, reuse) in [("nothing", false), ("other emulator", true)] {
+        for (taken, code) in [
+            ("ready lease, adopted", Some("LEASE_HELD")),
+            ("stopping reservation, adopted", Some("LEASE_RESERVED")),
+            // What a lease that has ended left.
+            ("idle", None),
+        ] {
+            let at = format!("{from}, {taken}");
+            let it = without_records(from, json!({}));
+            if reuse {
+                let mut emulators = it.world.replace("emulators", json!([]));
+                emulators[0]["bootedAt"] = (NOW + 20_000).into();
+                it.world.replace("emulators", emulators);
+            }
+            let store = it.store.clone();
+            during_the_wait(&it, 10, move |world| {
+                assert!(world.has_emulator());
+                let mut record = record(taken);
+                record["updatedAt"] = LATER.into();
+                if !record["stoppingSince"].is_null() {
+                    record["stoppingSince"] = LATER.into();
+                }
+                std::fs::write(store.root().join("leases/P.json"), record.to_string()).unwrap();
+            });
+            let result = it.run(&start(json!({ "reuse": reuse, "developerOptions": true })));
+            assert_eq!(result["code"].as_str(), code, "{at}: {result}");
+            let settings = it
+                .world
+                .events()
+                .iter()
+                .any(|it| it.starts_with("settings"));
+            assert_eq!(settings, code.is_none(), "{at}");
+            if code == Some("LEASE_HELD") {
+                assert_eq!(it.records()["P.json"]["id"], LEASE);
+            }
+            if code.is_none() {
+                assert_eq!(it.records(), json!({}), "{at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn two_starts_of_one_lease_start_it_once() {
+    let it = situation("ready lease, adopted", "nothing", json!({}));
+    let store = it.store.clone();
+    during_the_wait(&it, 4, move |world| {
+        let request = adbuddy_lease::ordinary::Request {
+            avd: "P".into(),
+            mode: adbuddy_core::emulator::Mode::Cold,
+            headless: false,
+            reuse: false,
+            lease: Some(LEASE.into()),
+            developer_options: false,
+            boot_limit: std::time::Duration::from_secs(60),
+        };
+        let again = someone_else(world, &store, |engine| engine.start_emulator(&request));
+        assert_eq!(again.unwrap_err().code(), Code::LeaseNotReady);
+    });
+    let started = it.run(&start(json!({ "lease": LEASE })));
+    assert_eq!(started["ok"]["started"], true, "{started}");
+    assert_eq!(it.world.events().len(), 1);
+}
+
+#[test]
+fn a_start_does_not_take_another_emulator_for_its_own() {
+    let it = without_records("other emulator", json!({}));
+    let mut emulators = it.world.replace("emulators", json!([]));
+    emulators[0]["bootedAt"] = (NOW + 20_000).into();
+    it.world.replace("emulators", emulators);
+    *it.world.on_sleep.borrow_mut() = Some(Box::new(|world| {
+        let mut processes = world.replace("processes", json!([]));
+        processes[0]["startSec"] = 1_796_601_000.into();
+        world.replace("processes", processes);
+    }));
+    let failed = it.run(&start(json!({ "reuse": true, "developerOptions": true })));
+    assert_eq!(failed["code"], "EMULATOR_START_FAILED", "{failed}");
+    assert_eq!(it.world.events(), [""; 0]);
+}
+
+#[test]
+fn a_canceled_start_leaves_the_emulator_and_names_it() {
+    for (seconds, is_reserved) in [(3, true), (12, false)] {
+        let it = without_records("nothing", json!({}));
+        let cancel = it.cancel.clone();
+        *it.world.on_sleep.borrow_mut() = Some(Box::new(move |world| {
+            if world.elapsed().as_secs() >= seconds {
+                cancel.request();
+            }
+        }));
+        let canceled = it.run(&start(json!({})));
+        assert_eq!(canceled["code"], "CANCELED", "{canceled}");
+        assert_eq!(canceled["details"]["avd"], "P");
+        assert_eq!(canceled["details"]["serial"], "emulator-5554");
+        assert!(it.world.has_emulator());
+        assert_eq!(it.records() != json!({}), is_reserved, "after {seconds} s");
+    }
+}
+
+#[test]
+fn a_slow_start_leaves_its_emulator_and_no_record() {
+    let changes = json!({ "launchPlan": launch_plan(&json!({ "bootedAfter": 900_000 })) });
+    let it = without_records("nothing", changes);
+    let slow = it.run(&start(json!({})));
+    assert_eq!(slow["code"], "EMULATOR_BOOT_TIMEOUT", "{slow}");
+    assert_eq!(slow["details"]["serial"], "emulator-5554");
+    assert!(slow["details"]["log"].is_string());
+    assert!(it.world.has_emulator());
+    assert_eq!(it.records(), json!({}));
+}
+
+#[test]
+fn an_avd_that_is_gone_does_not_start_for_its_lease() {
+    for avds in [
+        json!([]),
+        json!([{ "name": "Q", "path": "/avds/P.avd", "api": 35, "form": "phone", "playStore": false }]),
+    ] {
+        let it = situation(
+            "ready lease, adopted",
+            "nothing",
+            json!({ "avdList": avds }),
+        );
+        let refused = it.run(&start(json!({ "lease": LEASE })));
+        assert_eq!(refused["code"], "LEASE_WRONG_DEVICE", "{refused}");
+        assert_eq!(it.world.events(), [""; 0]);
+    }
+}
+
+#[test]
+fn a_holder_starts_an_emulator_that_ended() {
+    let it = situation("ready lease, adopted", "nothing", json!({}));
+    let asked = start(json!({ "lease": LEASE, "developerOptions": true }));
+    let started = it.run(&asked);
+    assert_eq!(started["ok"]["started"], true, "{started}");
+    assert_eq!(it.records()["P.json"]["state"], "ready");
+    let again = it.run(&asked);
+    assert_eq!(again["ok"]["started"], false, "{again}");
+    let events = it.world.events();
+    assert_eq!(
+        events[1..],
+        ["settings emulator-5554", "settings emulator-5554"]
+    );
+}
+
+#[test]
+fn stops_by_name_or_serial() {
+    for asked in [json!({ "avd": "p" }), json!({ "serial": "emulator-5554" })] {
+        let it = situation("idle", "other emulator", json!({}));
+        let mut stop = asked.clone();
+        stop["name"] = "stop".into();
+        let stopped = it.run(&stop);
+        let expected = json!({ "avd": "P", "serial": "emulator-5554", "stopped": true });
+        assert_eq!(stopped["ok"], expected, "{stopped}");
+        assert_eq!(it.records(), json!({}));
+        assert!(!it.world.has_emulator());
+        assert_eq!(it.run(&stop)["code"], "EMULATOR_NOT_RUNNING");
+    }
+    let it = situation("ready lease, adopted", "other emulator", json!({}));
+    let refused = it.run(&json!({ "name": "stop", "avd": "P" }));
+    assert_eq!(refused["code"], "LEASE_HELD");
+    assert_eq!(refused["details"]["holder"]["purpose"], "test");
+    assert!(it.world.has_emulator());
+    let missing = it.run(&json!({ "name": "stop", "avd": "none" }));
+    assert_eq!(missing["code"], "EMULATOR_NOT_FOUND");
 }

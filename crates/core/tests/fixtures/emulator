@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stands in for the emulator. Tests link to this file; see `adb` beside it.
+folder=$(cd "$(dirname "$0")" && pwd)
+echo "$*" >>"$folder/launches"
+echo "home=$ANDROID_AVD_HOME"
+echo "problem" >&2
+[ -e "$folder/refuses" ] && exit 3
+echo "$2" >"$folder/running"
+# Its own process group and session, so that Ctrl-C does not reach it.
+ps -o pgid= -p $$ | tr -d ' ' >"$folder/group"
+echo $$ >"$folder/pid"
+while [ -e "$folder/running" ]; do sleep 0.1; done

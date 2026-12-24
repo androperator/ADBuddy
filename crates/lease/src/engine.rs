@@ -92,10 +92,20 @@ impl Engine<'_> {
     /// Makes sure that the caller still holds the lease and that its emulator is the one
     /// the lease was given for, in the same Android boot.
     pub fn check(&self, lease: &str, serial: Option<&str>, avds: &[&str]) -> Result<Checked> {
-        let fleet = Fleet::open(self)?;
+        self.check_in(&Fleet::open(self)?, lease, serial, avds)
+    }
+
+    /// As [`Engine::check`], for something that is then done in the same section.
+    pub(crate) fn check_in(
+        &self,
+        fleet: &Fleet,
+        lease: &str,
+        serial: Option<&str>,
+        avds: &[&str],
+    ) -> Result<Checked> {
         let (held, terms) = fleet.lease(lease)?;
         fleet.check_conflict(&held.path)?;
-        check_endpoint(&fleet, &held)?;
+        check_endpoint(fleet, &held)?;
         let (Kind::Lease { place, .. }, Some(session)) = (&held.kind, ready_session(&held)) else {
             let (_, state) = held.labels();
             return Err(

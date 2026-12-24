@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use adbuddy_core::Code;
+use adbuddy_core::emulator::{Mode, Which};
 use adbuddy_core::process::Cancel;
 use adbuddy_core::wire;
 use adbuddy_lease::acquire::{Request, Wanted};
@@ -20,6 +21,7 @@ use adbuddy_lease::boot::Start;
 use adbuddy_lease::engine::Engine;
 use adbuddy_lease::host::{Listed, Lookup, Process};
 use adbuddy_lease::launch::{Journal, Outcome};
+use adbuddy_lease::ordinary;
 use adbuddy_lease::phones;
 use adbuddy_lease::records::{Identity, Launch, LaunchProcess, Owner, SdkOperation};
 use adbuddy_lease::store::{Section, Store};
@@ -599,6 +601,13 @@ impl World for Simulation {
             let is_up = self.clock.get() >= emulator["bootedAt"].as_i64().unwrap_or(0);
             return ok(if is_up { "1\n" } else { "\n" }.into());
         }
+        if command.starts_with("settings put global ") {
+            self.check_lock_is_held();
+            assert_eq!(command.matches("settings put global ").count(), 2);
+            self.check("settings")?;
+            self.events.borrow_mut().push(format!("settings {serial}"));
+            return ok(String::new());
+        }
         if let Some(rest) = command.strip_prefix("echo ") {
             let lease = rest.split(' ').next().unwrap();
             assert_eq!(command, format!("echo {lease} > {MARKER} && cat {MARKER}"));
@@ -706,6 +715,12 @@ impl Situation {
                 .map(|it| json!(it)),
             "acquire" => engine.acquire(&request(operation)).map(|it| json!(it)),
             "restart" => engine.restart(lease, &Start::default()).map(|it| json!(it)),
+            "start" => engine.start_emulator(&start(operation)).map(|it| json!(it)),
+            "stop" => {
+                let avd = operation["avd"].as_str().map(|avd| Which::Avd(avd.into()));
+                let which = avd.unwrap_or_else(|| Which::Serial(text(&operation["serial"])));
+                engine.stop_emulator(&which).map(|it| json!(it))
+            }
             "recover" => engine.recover(operation["avd"].as_str().unwrap()).map(
                 |entries| json!({ "avd": operation["avd"], "recovered": true, "records": entries }),
             ),
@@ -759,6 +774,23 @@ pub fn request(operation: &Value) -> Request {
         time: seconds("ttlSeconds", 600),
         wait: seconds("waitSeconds", 0),
         start: Start::default(),
+    }
+}
+
+fn start(operation: &Value) -> ordinary::Request {
+    ordinary::Request {
+        avd: text(&operation["avd"]),
+        mode: match operation["mode"].as_str() {
+            None | Some("cold") => Mode::Cold,
+            Some("quick") => Mode::Quick,
+            Some("wipe") => Mode::Wipe,
+            Some(mode) => panic!("unknown mode {mode}"),
+        },
+        headless: operation["headless"] == true,
+        reuse: operation["reuse"] == true,
+        lease: operation["lease"].as_str().map(str::to_owned),
+        developer_options: operation["developerOptions"] == true,
+        boot_limit: Duration::from_secs(180),
     }
 }
 

@@ -134,6 +134,70 @@ fn scenarios(operations: &[Value], circumstances: &[(&str, Value)]) -> Vec<Value
     scenarios
 }
 
+fn starts_and_stops() -> Vec<Value> {
+    let start = |changes: Value| {
+        // The old version takes a running emulator without being told to.
+        let mut operation = json!({
+            "name": "start", "avd": "P", "headless": true, "reuse": true, "developerOptions": true,
+        });
+        for (key, value) in changes.as_object().unwrap() {
+            operation[key] = value.clone();
+        }
+        operation
+    };
+    let mut circumstances = circumstances();
+    circumstances.retain(|(name, _)| !name.contains("marker") && !name.contains("SDK"));
+    let mut scenarios = scenarios(
+        &[
+            start(json!({})),
+            start(json!({ "lease": LEASE })),
+            json!({ "name": "stop", "serial": "emulator-5554" }),
+            json!({ "name": "stop", "serial": "emulator-5556" }),
+        ],
+        &circumstances,
+    );
+    let nothing = json!({ "processes": [], "emulators": [] });
+    let leased = records()
+        .into_iter()
+        .find(|(name, _)| name == "ready lease, adopted");
+    let leased = json!({ "P": leased.unwrap().1 });
+    for (plan, changes) in plans() {
+        for fault in [
+            None,
+            Some("ps"),
+            Some("adb"),
+            Some("listeners"),
+            Some("settings"),
+        ] {
+            for (records, asked) in [
+                (json!({}), json!({})),
+                (json!({}), json!({ "mode": "quick", "headless": false })),
+                (
+                    json!({}),
+                    json!({ "mode": "wipe", "developerOptions": false }),
+                ),
+                (leased.clone(), json!({ "lease": LEASE })),
+            ] {
+                let changes = json!({
+                    "launchPlan": launch_plan(&changes),
+                    "faults": fault.into_iter().collect::<Vec<_>>(),
+                });
+                scenarios.push(json!({
+                    "name": format!("a start that {plan}, {fault:?} fails"),
+                    "records": records, "world": world(&nothing, changes),
+                    "operation": start(asked),
+                }));
+            }
+        }
+    }
+    scenarios
+}
+
+#[test]
+fn starts_and_stops_as_the_published_versions_do() {
+    compare(&starts_and_stops(), [13, 10]);
+}
+
 /// What may happen between asking for an emulator and having it.
 fn plans() -> Vec<(&'static str, Value)> {
     vec![
@@ -438,6 +502,7 @@ fn essence(outcome: &Value) -> Value {
         // Version 0.4.0 does not return it.
         ok.remove("bootId");
         ok.remove("root");
+        ok.remove("log");
     }
     outcome
 }
@@ -464,6 +529,17 @@ fn lost_details(scenario: &Value, old: &Value, new: &Value) -> Vec<String> {
     // It names what is in the way instead of asking to wait.
     if is_renamed(scenario) && new.get("excluded").is_some_and(|it| *it != json!([])) {
         lost.retain(|(name, _)| name != "retryable");
+    }
+    // An AVD's name is always called that, and a reservation's ID is of no use to anyone.
+    if ["start", "stop"]
+        .iter()
+        .any(|name| scenario["operation"]["name"] == *name)
+    {
+        lost.retain(|(name, value)| match name.as_str() {
+            "name" => !value.is_null() && new.get("avd") != Some(value),
+            "record" => false,
+            _ => true,
+        });
     }
     lost.into_iter().map(|(name, _)| name).collect()
 }
@@ -496,21 +572,12 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
     let fault = |name: &str| scenario["world"]["faults"][0] == name;
     let named = |part: &str| scenario["name"].as_str().unwrap().contains(part);
     let operation = &scenario["operation"];
-    let restarts = operation["name"] == "restart";
+    let starts = operation["name"] == "start";
+    let restarts = operation["name"] == "restart" || (starts && operation.get("lease").is_some());
     let stops = operation["stop"] == true || restarts;
     let recovers = operation["name"] == "recover";
     let could_not_tell = old["result"]["code"] == "ADB_QUERY_FAILED";
     let idle_before = old["events"] == json!([]);
-    let without_time = |outcome: &Value| {
-        let mut outcome = outcome.clone();
-        outcome["clock"] = Value::Null;
-        for record in outcome["records"].as_object_mut().unwrap().values_mut() {
-            if let Some(record) = record.as_object_mut() {
-                record.remove("updatedAt");
-            }
-        }
-        outcome
-    };
     if version == "0.4.0"
         && without_time(old) == without_time(new)
         && old["clock"].as_i64() > new["clock"].as_i64()
@@ -676,6 +743,13 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
     {
         return Some(reason);
     }
+    if ["start", "stop"]
+        .iter()
+        .any(|name| operation["name"] == *name)
+        && let Some(reason) = explain_start_or_stop(version, scenario, old, new)
+    {
+        return Some(reason);
+    }
     if version == "0.4.0" && scenario["name"].as_str().unwrap().contains(STRANGER) {
         // It takes the emulator for the launch's own, so it may stop it or forget the record.
         let events = |it: &Value| it["events"].as_array().unwrap().clone();
@@ -765,6 +839,102 @@ fn sees_renamed_emulator(scenario: &Value, old: &Value, new: &Value) -> bool {
         result
     };
     before == after && without_words(old) == without_words(new)
+}
+
+fn without_time(outcome: &Value) -> Value {
+    let mut outcome = outcome.clone();
+    outcome["clock"] = Value::Null;
+    for record in outcome["records"].as_object_mut().unwrap().values_mut() {
+        if let Some(record) = record.as_object_mut() {
+            record.remove("updatedAt");
+        }
+    }
+    outcome
+}
+
+fn explain_start_or_stop(
+    version: &str,
+    scenario: &Value,
+    old: &Value,
+    new: &Value,
+) -> Option<&'static str> {
+    // The older ones never write why a start failed.
+    let mut unnoted = new.clone();
+    for record in unnoted["records"].as_object_mut()?.values_mut() {
+        if record["kind"] == "ordinary" {
+            record["note"] = Value::Null;
+        }
+    }
+    let new = &unnoted;
+    if old == new {
+        return Some("a start that failed leaves a note");
+    }
+    if version == "0.4.0"
+        && old["result"]["code"] == new["result"]["code"]
+        && new["result"]["details"]["exited"] == true
+        && new["events"] == old["events"]
+        && without_time(new)["records"] == without_time(old)["records"]
+    {
+        return Some("0.4.0 does not notice that an emulator ended");
+    }
+    let (old_code, new_code) = (&old["result"]["code"], &new["result"]["code"]);
+    let changed = |path: &str, value: Value| {
+        let mut old = old.clone();
+        *old.pointer_mut(path)? = value;
+        Some(old)
+    };
+    let only_code = changed("/result/code", new_code.clone()).as_ref() == Some(new);
+    let codes = |was: &str, is: &str| old_code == was && new_code == is;
+    let mut recorded = scenario["records"].as_object()?.values();
+    if only_code
+        && new_code == "LEASE_NOT_FOUND"
+        && scenario["operation"]["lease"].is_string()
+        && recorded.any(|it| it["replaces"] == scenario["operation"]["lease"])
+        && !new["records"]
+            .as_object()?
+            .values()
+            .any(|it| it["id"] == scenario["operation"]["lease"])
+    {
+        return Some("a lease that another replaced is gone, whatever else cannot be told");
+    }
+    if only_code && codes("EMULATOR_START_FAILED", "EMULATOR_BOOT_TIMEOUT") {
+        return Some("a start that takes too long has timed out, whether adb lists it or not");
+    }
+    if only_code
+        && codes("ADB_QUERY_FAILED", "EMULATOR_SETUP_FAILED")
+        && scenario["world"]["faults"] == json!(["settings"])
+    {
+        return Some("an emulator that is up without its settings has its own error");
+    }
+    if only_code && codes("ADB_QUERY_FAILED", "EMULATOR_NOT_RUNNING") && new["events"] != json!([])
+    {
+        return Some("an emulator that an earlier stop just ended is not running");
+    }
+    if scenario["operation"]["name"] == "stop"
+        && new_code == "LEASE_NOT_GONE"
+        && changed("/result/details/recover", true.into()).as_ref() == Some(new)
+    {
+        return Some("a stop that may have failed says how to go on");
+    }
+    if scenario["world"]["launchPlan"]["leaves"] == true
+        && old["records"] == json!({})
+        && new["records"]["P.json"]["state"] == "failed"
+        && old["events"] == new["events"]
+        && old_code == new_code
+        && new["result"]["details"]["recover"] == true
+    {
+        return Some("a start stays on record until nothing of it is left");
+    }
+    if scenario["records"]["P"]["kind"] == "idle" && old["events"] == new["events"] {
+        let is_kept = new["records"] == normalize(&json!({ "P.json": scenario["records"]["P"] }));
+        if is_kept && new_code == "EMULATOR_BOOT_TIMEOUT" {
+            return Some("an idle emulator is given up only once it is known to be up");
+        }
+        if only_code && codes("LEASE_BOOT_UNCONFIRMED", "ADB_QUERY_FAILED") {
+            return Some("whether an idle emulator is still the same one need not be known");
+        }
+    }
+    None
 }
 
 fn explain_beginning(scenario: &Value, old: &Value, new: &Value) -> Option<&'static str> {

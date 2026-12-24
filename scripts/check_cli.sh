@@ -37,8 +37,10 @@ expect '"code":"USAGE"' nope
 if [[ "$(uname -sm)" == "Darwin arm64" ]]; then
   expect '"leases":{"available":false,"reason":"notBuilt"}' capabilities
   expect '"code":"LEASES_NOT_READY"' lease status
+  expect '"code":"LEASES_NOT_READY"' emulator stop Pixel
 else
   expect '"leases":{"available":false,"reason":"unsupportedPlatform"}' capabilities
   expect '"code":"LEASE_UNSUPPORTED_PLATFORM"' lease status
+  expect '"code":"ADB_NOT_FOUND"' emulator stop Pixel
 fi
 echo "$(wc -c <"$program" | tr -d ' ') bytes"

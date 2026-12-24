@@ -11,6 +11,7 @@ mod situations;
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 use adbuddy_core::process::Cancel;
@@ -24,6 +25,8 @@ use super::{for_error, tests};
 
 const BROKEN: &str = "leases/Other.json";
 const PHONE: &str = "PHONE1";
+/// How many threads split the longest parts.
+const SHARES: usize = 4;
 const FIVE_MINUTES: i64 = 5 * 60 * 1000 + 1000;
 
 /// What hints decide by.
@@ -134,8 +137,17 @@ fn heal(it: &mut Situation) {
 
 /// Runs a command as a hint has it, which may say to wait before it is run again.
 fn follow(it: &Situation, hint: &str, command: &Value) -> Value {
-    let done = it.run(command);
-    if done["code"].is_null() || command["name"] != "recover" || !hint.contains("five minutes") {
+    let mut done = it.run(command);
+    if !done["code"].is_null() && hint.contains("try again in a minute") {
+        it.world.sleep(Duration::from_secs(60));
+        done = it.run(command);
+    }
+    let next = error_of(&done).and_then(|error| for_error(&error));
+    let is_later = [Some(hint), next.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|hint| hint.contains("five minutes"));
+    if done["code"].is_null() || command["name"] != "recover" || !is_later {
         return done;
     }
     it.world.wall.set(it.world.wall.get() + FIVE_MINUTES);
@@ -155,6 +167,7 @@ impl Findings {
     fn check(&mut self, name: &str, make: &dyn Fn() -> Situation, operation: &Value) {
         let mut it = make();
         let before = leases(&it);
+        let had_emulator = it.world.has_emulator();
         let result = it.run(operation);
         let Some(error) = error_of(&result) else {
             return;
@@ -188,12 +201,56 @@ impl Findings {
             assert!(named.is_some() && !is_kept, "it has not: {at}");
         }
         if hint.contains("the device this lease holds") {
-            assert!(!operation["serial"].is_null(), "it holds none: {at}");
+            let other = &error.details["avd"];
+            let is_other = operation["name"] == "start" && *other != operation["avd"];
+            assert!(
+                is_other || !operation["serial"].is_null(),
+                "it holds none: {at}"
+            );
         }
         assert!(!hint.contains("--avd NAME"), "which AVD? {at}");
         // Whoever is refused by someone else's lease may have one of their own.
         if hint.contains("--lease ID") {
             assert_eq!(error.code, Code::LeaseHeld, "which lease? {at}");
+        }
+
+        // Only a start that ran the emulator has its log.
+        let is_theirs = error.details.contains_key("log") && !error.details.contains_key("holder");
+        if operation["name"] == "start" && !is_theirs {
+            assert!(!hint.contains("emulator stop"), "whose emulator? {at}");
+        }
+        if operation["name"] == "start" && own.is_some() {
+            let is_new = it.world.has_emulator() && !had_emulator;
+            assert!(named.is_some() || !is_new, "whose emulator? {at}");
+        }
+        let is_ordinary = operation["name"] == "start" && own.is_none();
+        if is_ordinary && it.world.has_emulator() && !had_emulator {
+            let ways = [
+                ("emulator stop P", json!({ "name": "stop", "avd": "P" })),
+                ("recover --avd P", json!({ "name": "recover", "avd": "P" })),
+                ("start P --reuse", operations()[13].clone()),
+            ];
+            heal(&mut it);
+            let mut refused = Vec::new();
+            let mut hints = vec![hint.clone()];
+            let mut helps = false;
+            // One of its commands helps, or one that the next error names.
+            while let Some(hint) = hints.pop()
+                && !helps
+            {
+                for (_, way) in ways.iter().filter(|(way, _)| hint.contains(way)) {
+                    let done = follow(&it, &hint, way);
+                    helps |= done["code"].is_null();
+                    if let Some(next) = error_of(&done).filter(|_| refused.len() < 3) {
+                        hints.push(for_error(&next).unwrap_or_default());
+                    }
+                    refused.push(done.to_string());
+                }
+            }
+            // One that was told to stop may take its time.
+            it.world.sleep(Duration::from_secs(60));
+            helps |= !it.world.has_emulator();
+            assert!(helps, "what about the one it started? {refused:#?}\n{at}");
         }
 
         let Some(lease) = named else {
@@ -313,6 +370,12 @@ fn code_of(name: &str) -> Code {
         Canceled,
         EmulatorBootTimeout,
         EmulatorStartFailed,
+        EmulatorAlreadyRunning,
+        EmulatorNotFound,
+        EmulatorNotRunning,
+        EmulatorSetupFailed,
+        EmulatorStopFailed,
+        EmulatorUnknownAvd,
         LeaseBootUnconfirmed,
         LeaseConflictingRecords,
         LeaseCorruptRecord,
@@ -357,6 +420,11 @@ fn operations() -> Vec<Value> {
         json!({ "name": "release", "lease": LEASE, "stop": false }),
         json!({ "name": "release", "lease": LEASE, "stop": true }),
         json!({ "name": "recover", "avd": "P" }),
+        json!({ "name": "start", "avd": "P" }),
+        json!({ "name": "start", "avd": "P", "reuse": true, "developerOptions": true }),
+        json!({ "name": "start", "avd": "P", "lease": LEASE }),
+        json!({ "name": "stop", "avd": "P" }),
+        json!({ "name": "start", "avd": "P", "lease": LEASE, "developerOptions": true }),
     ]
 }
 
@@ -365,8 +433,16 @@ fn found(all: Vec<(String, Value)>, name: &str) -> Value {
     found.unwrap_or_else(|| panic!("{name}")).1
 }
 
+/// Picks the same situations whatever others there are.
+fn hash(text: &str) -> usize {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    (hash >> 16) as usize
+}
+
 /// Everything on record, beside every emulator, with something broken.
-fn any_situation(findings: &mut Findings) {
+fn any_situation(findings: &mut Findings, share: usize) {
     let faults = [
         "",
         "adb",
@@ -377,26 +453,25 @@ fn any_situation(findings: &mut Findings) {
         "programs",
         "writeMarker",
         "clearMarker",
+        "settings",
     ];
     let single = records().into_iter();
     let single = single.map(|(name, record)| (name, json!({ "P": record })));
     let mut all: Vec<_> = single.chain(crowds()).collect();
     all.push(("no record at all".into(), json!({})));
-    let mut count = 0;
     for (record_name, records) in &all {
         for (device_name, device) in devices() {
             for fault in faults {
                 for operation in operations() {
-                    count += 1;
+                    let name = format!("{record_name} | {device_name} | {fault}");
                     // All of them take many minutes.
-                    if count % 101 != 0 {
+                    if hash(&format!("{name} {operation}")) % (101 * SHARES) != 101 * share {
                         continue;
                     }
                     let faults: Vec<_> = [fault].into_iter().filter(|it| !it.is_empty()).collect();
                     let scenario = json!({
                         "records": records, "world": world(&device, json!({ "faults": faults })),
                     });
-                    let name = format!("{record_name} | {device_name} | {fault}");
                     findings.check(&name, &|| Situation::new(&scenario), &operation);
                 }
             }
@@ -407,7 +482,7 @@ fn any_situation(findings: &mut Findings) {
 type Act = fn(&Situation, u32) -> Box<dyn Fn(&Simulation)>;
 
 /// Launches that go wrong in every way, and are interrupted at every step.
-fn any_launch(findings: &mut Findings) {
+fn any_launch(findings: &mut Findings, share: usize) {
     let ready = found(records(), "ready lease, adopted");
     let idle = found(records(), "idle");
     let plans = [
@@ -423,6 +498,7 @@ fn any_launch(findings: &mut Findings) {
         json!({ "restartsAs": boot(2), "lingers": 60_000 }),
         json!({ "execFails": true }),
         json!({ "refused": true }),
+        json!({ "settings": "fail" }),
     ];
     let cancel: Act = |it, _| {
         let cancel = it.cancel.clone();
@@ -437,12 +513,19 @@ fn any_launch(findings: &mut Findings) {
         ("nothing", json!({}), &operations()[0]),
         ("other emulator", json!({ "P": idle }), &operations()[0]),
         ("nothing", json!({ "P": ready }), &operations()[6]),
+        ("nothing", json!({}), &operations()[13]),
+        ("other emulator", json!({}), &operations()[13]),
+        ("nothing", json!({ "P": ready }), &operations()[16]),
+        ("other emulator", json!({ "P": ready }), &operations()[16]),
     ];
-    for plan in &plans {
+    for plan in plans.iter().skip(share).step_by(SHARES) {
         for (from, records, operation) in &starts {
             // An exit is certain only if the program is known to stay in its group.
             for is_known in [true, false] {
                 let mut changes = json!({ "launchPlan": launch_plan(plan) });
+                if plan["settings"] == "fail" {
+                    changes = json!({ "faults": ["settings"] });
+                }
                 if !is_known {
                     changes["hashes"] = json!({});
                 }
@@ -458,18 +541,23 @@ fn any_launch(findings: &mut Findings) {
                 let stride = if *plan == json!({}) { 3 } else { 23 };
                 for (what, act) in [("canceled", cancel), ("broken", break_folder)] {
                     for step in (0..).step_by(stride) {
+                        let has_happened = Rc::new(Cell::new(false));
                         let make = || {
                             let it = make();
                             let act = act(&it, step);
-                            it.world.on_step.replace(Some((step, act)));
+                            let happened = has_happened.clone();
+                            let act = move |world: &Simulation| {
+                                happened.set(true);
+                                act(world);
+                            };
+                            it.world.on_step.replace(Some((step, Box::new(act))));
                             it
                         };
-                        let probe = make();
-                        probe.run(operation);
-                        if probe.world.on_step.take().is_some() {
+                        findings.check(&format!("{name} | {what} at {step}"), &make, operation);
+                        // It ended before that step.
+                        if !has_happened.get() {
                             break;
                         }
-                        findings.check(&format!("{name} | {what} at {step}"), &make, operation);
                     }
                 }
             }
@@ -622,16 +710,25 @@ fn phones(findings: &mut Findings) {
 
 #[test]
 fn a_hint_is_true_and_helps() {
-    let parts: [fn(&mut Findings); 5] =
-        [any_launch, others_meanwhile, ports, phones, any_situation];
+    type Part = Box<dyn Fn(&mut Findings) + Send>;
+    let mut parts: Vec<Part> = vec![
+        Box::new(others_meanwhile),
+        Box::new(ports),
+        Box::new(phones),
+    ];
+    for share in 0..SHARES {
+        parts.push(Box::new(move |findings| any_launch(findings, share)));
+        parts.push(Box::new(move |findings| any_situation(findings, share)));
+    }
     let findings = std::thread::scope(|scope| {
-        let parts = parts.map(|part| {
+        let start = |part: Part| {
             scope.spawn(move || {
                 let mut findings = Findings::default();
                 part(&mut findings);
                 findings
             })
-        });
+        };
+        let parts: Vec<_> = parts.into_iter().map(start).collect();
         let mut all = Findings::default();
         for part in parts {
             all.add(part.join().unwrap());

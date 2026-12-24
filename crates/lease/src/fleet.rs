@@ -346,9 +346,10 @@ impl<'a> Fleet<'a> {
             && world.is_port_free(port + 1))
     }
 
-    /// Files a new lease. It takes the place of `replaced`, which must be of the same AVD.
-    /// The lease may be on disk even if this fails, so the error names it.
+    /// Files a new record. It takes the place of `replaced`, which must be of the same AVD.
+    /// A lease may be on disk even if this fails, so the error names it.
     pub(crate) fn file(&self, record: Record, replaced: Option<Held>) -> Result<Held<'_>> {
+        let is_lease = matches!(record.kind, Kind::Lease { .. });
         let lease = record.id.clone();
         let log = record.launch().map(|launch| launch.log.clone());
         let filed = || {
@@ -361,7 +362,13 @@ impl<'a> Fleet<'a> {
             }
             Ok(held)
         };
-        filed().map_err(|error| name_lease(error, &lease, log.as_deref()))
+        filed().map_err(|error| {
+            if is_lease {
+                name_lease(error, &lease, log.as_deref())
+            } else {
+                error
+            }
+        })
     }
 
     fn write(&self, mut record: Record) -> Result<Held<'_>> {
@@ -475,6 +482,16 @@ impl<'s> Held<'s> {
         self.remove()
     }
 
+    /// Leaves an emulator to whoever wants it: a start's, once it is up, or an idle one,
+    /// which counts as in use from here.
+    pub(crate) fn let_run(self) -> Result<()> {
+        // Whether these still have an emulator is seen without them.
+        assert!(
+            matches!(self.kind, Kind::Idle { .. } | Kind::Ordinary { .. }) && !self.is_stopping()
+        );
+        self.remove()
+    }
+
     /// Gives up a record whose AVD another emulator runs now, and leaves that alone.
     pub(crate) fn disown(self, _: NotOurs) -> Result<()> {
         // The stop that was sent may not have worked yet.
@@ -490,14 +507,23 @@ impl<'s> Held<'s> {
         })
     }
 
-    /// Keeps a lease whose emulator is in doubt, for its holder or `recover` to deal with.
+    /// Keeps a record whose emulator is in doubt, for its holder or `recover` to deal with.
     pub(crate) fn mark_failed(self, note: &str) -> Result<Self> {
         self.update(|record| {
             let session = record.session().cloned();
-            if let Kind::Lease { state, .. } = &mut record.kind {
-                *state = LeaseState::Failed { session };
-                record.note = Some(note.into());
+            match &mut record.kind {
+                Kind::Lease { state, .. } => *state = LeaseState::Failed { session },
+                Kind::Ordinary { state, .. } => {
+                    if let OrdinaryState::Booting { launch, deadline } = state {
+                        *state = OrdinaryState::Failed {
+                            launch: launch.clone(),
+                            deadline: *deadline,
+                        };
+                    }
+                }
+                Kind::Idle { .. } | Kind::Sdk { .. } => return,
             }
+            record.note = Some(note.into());
         })
     }
 

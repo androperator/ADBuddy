@@ -18,6 +18,7 @@ mod fleet;
 pub mod host;
 pub mod launch;
 mod mac;
+pub mod ordinary;
 pub mod phones;
 pub mod records;
 mod recover;
