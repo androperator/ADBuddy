@@ -68,7 +68,6 @@ impl Hidden {
         clips: Vec<PathBuf>,
         device: &str,
         time: SystemTime,
-        with_frames: bool,
         warnings: &mut Vec<Warning>,
     ) -> Vec<PathBuf> {
         let mut stay = |clip: PathBuf, error: &std::io::Error| {
@@ -79,7 +78,7 @@ impl Hidden {
             });
             clip
         };
-        let names = match self.claim(clips.len(), device, time, with_frames) {
+        let names = match self.claim(clips.len(), device, time) {
             Ok(names) => names,
             Err(error) => return clips.into_iter().map(|clip| stay(clip, &error)).collect(),
         };
@@ -94,15 +93,10 @@ impl Hidden {
         clips.into_iter().zip(names).map(move_one).collect()
     }
 
-    /// Takes every name first, with empty files, so that nothing can be replaced. With frames,
-    /// the names of the framed copies have to be free too.
-    fn claim(
-        &self,
-        count: usize,
-        device: &str,
-        time: SystemTime,
-        with_frames: bool,
-    ) -> std::io::Result<Vec<PathBuf>> {
+    /// Takes every name first, with empty files, so that nothing can be replaced. The
+    /// names of the framed copies have to be free too, even if there will be none: a framed copy
+    /// that is there belongs to another recording.
+    fn claim(&self, count: usize, device: &str, time: SystemTime) -> std::io::Result<Vec<PathBuf>> {
         let mut number = 1;
         loop {
             let base = base_name(device, time, number);
@@ -114,7 +108,7 @@ impl Hidden {
                 .map(|at| self.destination.join(name(at)))
                 .collect();
             let failed = names.iter().enumerate().find_map(|(at, name)| {
-                if with_frames && framed_name(name).exists() {
+                if framed_name(name).symlink_metadata().is_ok() {
                     return Some((at, ErrorKind::AlreadyExists.into()));
                 }
                 let error = File::create_new(name).err()?;
@@ -209,7 +203,7 @@ mod tests {
             let hidden = recorded(&folder, 3);
             let mut warnings = Vec::new();
             let (clips, is_cut) = hidden.clips(false);
-            let clips = hidden.publish(clips, "A b", TIME, false, &mut warnings);
+            let clips = hidden.publish(clips, "A b", TIME, &mut warnings);
             let expected = [1, 2, 3].map(|at| folder.0.join(format!("{base}-2_{at:02}.mp4")));
             assert_eq!((&clips[..], is_cut), (&expected[..], false));
             assert_eq!(fs::read(&clips[2]).unwrap(), [3]);
@@ -227,15 +221,18 @@ mod tests {
         fs::create_dir_all(&folder.0).unwrap();
         let base = base_name("A", TIME, 1);
         fs::write(folder.0.join(format!("{base}_02_framed.mp4")), "other").unwrap();
-        for (with_frames, start) in [(true, format!("{base}-2")), (false, base)] {
-            let hidden = recorded(&folder, 2);
-            let clips = hidden.clips(false).0;
-            let clips = hidden.publish(clips, "A", TIME, with_frames, &mut Vec::new());
-            let expected = [1, 2].map(|at| folder.0.join(format!("{start}_{at:02}.mp4")));
-            assert_eq!(clips, expected);
-        }
-        // Two recordings, and nothing left of a name that was given up.
-        assert_eq!(folder.names().len(), 5);
+        // Even one that leads nowhere.
+        let link = folder.0.join(format!("{base}-2_01_framed.mp4"));
+        std::os::unix::fs::symlink("nowhere", link).unwrap();
+        let hidden = recorded(&folder, 2);
+        let clips = hidden.publish(hidden.clips(false).0, "A", TIME, &mut Vec::new());
+        assert_eq!(
+            clips,
+            [1, 2].map(|at| folder.0.join(format!("{base}-3_{at:02}.mp4")))
+        );
+        drop(hidden);
+        // Nothing is left of a name that was given up.
+        assert_eq!(folder.names().len(), 4);
     }
 
     #[test]
@@ -245,8 +242,7 @@ mod tests {
             for _ in 0..8 {
                 scope.spawn(|| {
                     let hidden = recorded(&folder, 2);
-                    let clips =
-                        hidden.publish(hidden.clips(false).0, "A", TIME, false, &mut Vec::new());
+                    let clips = hidden.publish(hidden.clips(false).0, "A", TIME, &mut Vec::new());
                     assert_eq!(clips.len(), 2);
                     for (at, clip) in clips.iter().enumerate() {
                         assert_eq!(fs::read(clip).unwrap(), [at as u8 + 1]);
@@ -264,7 +260,7 @@ mod tests {
         let clips = hidden.clips(false).0;
         fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o500)).unwrap();
         let mut warnings = Vec::new();
-        let left = hidden.publish(clips.clone(), "A", TIME, false, &mut warnings);
+        let left = hidden.publish(clips.clone(), "A", TIME, &mut warnings);
         fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o700)).unwrap();
         // The superuser may write anywhere.
         // SAFETY: this takes nothing and cannot fail.
@@ -287,7 +283,7 @@ mod tests {
             let (clips, is_cut) = hidden.clips(may_be_whole);
             assert_eq!((clips.len(), is_cut), expected);
             let time = TIME + Duration::from_secs(1);
-            let clips = hidden.publish(clips, "A", time, false, &mut Vec::new());
+            let clips = hidden.publish(clips, "A", time, &mut Vec::new());
             assert!(clips.iter().all(|clip| clip.extension().unwrap() == "mp4"));
             drop(hidden);
             assert_eq!(folder.names().len(), expected.0);

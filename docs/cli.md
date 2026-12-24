@@ -308,7 +308,7 @@ Each entry of `warnings` has `code`, `message`, and in `file` the clip that it i
 | --- | --- |
 | `ENDED_EARLY` | `ended` is `interrupted`; `message` says why |
 | `CLIP_LOST` | The last part could not be saved |
-| `CLIP_NOT_MOVED` | A clip could not get its name. It stays in the hidden folder, and `output` says where |
+| `CLIP_NOT_MOVED` | A clip could not get its name. It stays in the hidden folder, and `file` says where |
 | `FRAME_FAILED` | A clip got no framed copy; `message` says why |
 | `FRAME_CANCELED` | The same, because of a signal |
 | `SHOW_TAPS_NOT_SET` | The device did not turn the setting on |

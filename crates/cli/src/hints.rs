@@ -197,7 +197,7 @@ fn next_step(error: &Error) -> Option<String> {
         }
         Code::OutputExists => "Choose another file, or add --overwrite to replace it.",
         Code::MediaHelperMissing | Code::ImageProcessingFailed => {
-            "Leave out --frame, --label and --half-size to get only what is on the screen."
+            "Leave out the options that draw, such as --frame, to get only what is on the screen."
         }
         Code::RecorderMissing => {
             "Run the adbuddy in ADBuddy.app, at Contents/Helpers/adbuddy. Without a window, use \

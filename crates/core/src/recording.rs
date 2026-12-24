@@ -45,8 +45,6 @@ pub struct Options {
     pub longest_side: Option<u32>,
     pub show_taps: bool,
     pub time_limit: Duration,
-    /// [`add_frames`] follows, so the names of the framed copies have to be free.
-    pub with_frames: bool,
 }
 
 pub struct Recording {
@@ -228,13 +226,7 @@ pub fn record(
         ));
     }
     warnings.extend(left_on);
-    let clips = hidden.publish(
-        clips,
-        &device.name,
-        time,
-        options.with_frames,
-        &mut warnings,
-    );
+    let clips = hidden.publish(clips, &device.name, time, &mut warnings);
     Ok(Recording {
         ended: captured.ended,
         clips,

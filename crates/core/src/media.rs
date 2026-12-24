@@ -76,7 +76,7 @@ impl Helper {
             .ok_or_else(|| {
                 Error::new(
                     Code::MediaHelperMissing,
-                    "This adbuddy cannot draw on images: its adbuddy-media is not beside it.",
+                    "This adbuddy cannot draw frames: its adbuddy-media is not beside it.",
                 )
             })
     }

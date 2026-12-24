@@ -43,7 +43,6 @@ pub fn run(args: &RecordArgs) -> Result<Value> {
         longest_side,
         show_taps: args.show_taps,
         time_limit: args.time_limit,
-        with_frames: args.frame,
     };
     let shown = prepared.device_data();
     let ready = || {
@@ -63,7 +62,8 @@ pub fn run(args: &RecordArgs) -> Result<Value> {
         ready,
     )?;
     // The request that ended the recording is not one to leave out the frames.
-    let cancel = cancel_on_signal()?;
+    // Without a new one, there are no frames, but there is an answer.
+    let cancel = cancel_on_signal().unwrap_or(prepared.cancel);
     let saved: Vec<_> = clips.iter().map(|clip| clip.to_string_lossy()).collect();
     let _ = reply::tell("stopped", json!({ "ended": ended, "clips": saved }));
     let clips = match framing {

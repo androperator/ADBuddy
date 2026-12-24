@@ -17,7 +17,7 @@ which part owns what. Do not describe planned parts as available.
 - **Command-line tool:** `crates`. Keep device work in `crates/core`, which never prints,
   and options, JSON and signals in `crates/cli`. [docs/cli.md](docs/cli.md) is the
   contract: update it with any change to a command, field or error code.
-- **Frames and labels for images:** `helpers/mac-media`, in Swift. Its program answers only
+- **Frames and labels for images and videos:** `helpers/mac-media`, in Swift. Its program answers only
   `adbuddy`, never runs another program, and picks no file names.
 - **Device leases:** `crates/lease`, for macOS. Other tools share its files, so read
   [docs/leases.md](docs/leases.md) before changing a record, the lock or an operation.

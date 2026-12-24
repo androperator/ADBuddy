@@ -1900,8 +1900,14 @@ wait_here() { echo $$ >"$folder/recording"; while :; do sleep 0.05; done; }
 /// An app whose recorder runs `scenario`, and whose device answers for Show taps with what
 /// is in the file `taps`.
 fn recorder(scenario: &str) -> Fixture {
-    let fixture = app(&[PHONE], &format!("{RECORDER_WORDS}\n{scenario}"));
+    recorder_of(PHONE, scenario)
+}
+
+fn recorder_of(device: &str, scenario: &str) -> Fixture {
+    let fixture = app(&[device], &format!("{RECORDER_WORDS}\n{scenario}"));
     let answers = r#"case "$*" in
+        *5554*name) printf 'Tablet\nOK\n' ;;
+        *5554*path) printf '/avds/Tablet.avd\nOK\n' ;;
         *"settings get system show_touches") cat "$folder/taps" ;;
         *version.release) echo 16 ;;
         *version.sdk) echo 36 ;;
@@ -2353,7 +2359,11 @@ answer() { echo '{"version":1,"ok":true,"frame":"skin"}'; }
 
 /// A recorder with a program beside it that draws on videos.
 fn film_studio(scenario: &str, media: &str) -> Fixture {
-    let fixture = recorder(scenario);
+    film_studio_of(PHONE, scenario, media)
+}
+
+fn film_studio_of(device: &str, scenario: &str, media: &str) -> Fixture {
+    let fixture = recorder_of(device, scenario);
     fixture.link("media", "bin/adbuddy-media");
     fixture.write("media", format!("{DRAW_VIDEO}\n{media}"));
     fixture
@@ -2387,6 +2397,26 @@ fn every_clip_gets_a_framed_copy() {
         assert_eq!(request["label"], "Android 16 / API 36");
         // A phone has no skin of its own.
         assert_eq!(request["frame"], json!({ "skins": null, "avd": null }));
+    }
+}
+
+#[test]
+fn an_emulator_is_framed_with_its_own_skin() {
+    let fixture = film_studio_of(EMULATOR, TWO_CLIPS, "draw; answer");
+    let sdk = fixture.path("sdk");
+    fixture.add_adb("sdk/platform-tools/adb");
+    let scenario = fixture.path("scenario");
+    fs::copy(scenario, sdk.join("platform-tools/scenario")).unwrap();
+    let args = ["--frame", "--sdk", sdk.to_str().unwrap()];
+    let (exit, lines) = said(fixture.record(&args).output().unwrap());
+    assert_eq!(exit, Some(0), "{lines:?}");
+    let requests = fixture.lines("requests");
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        let request: Value = serde_json::from_str(&request).unwrap();
+        let frame = json!({ "skins": sdk.join("skins"), "avd": "/avds/Tablet.avd" });
+        assert_eq!(request["frame"], frame);
+        assert_eq!(request["label"], Value::Null);
     }
 }
 

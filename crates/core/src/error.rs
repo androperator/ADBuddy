@@ -29,7 +29,7 @@ pub enum Code {
     OutputFailed,
     /// A frame, a label or a smaller copy could not be made.
     ImageProcessingFailed,
-    /// The program that draws on images is not beside this one.
+    /// The program that draws frames and labels is not beside this one.
     MediaHelperMissing,
     /// The program that shows and records screens is not a part of this app.
     RecorderMissing,
