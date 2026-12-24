@@ -60,7 +60,14 @@ impl Engine<'_> {
         match self.begin(request)? {
             Begun::Found(found) => self.join(&found, request),
             Begun::Launched(avd, boot) => match self.wait_for_boot(&boot, request.boot_limit) {
-                Ok(waited) => self.hand_over(&avd, &boot, waited, request),
+                Ok(waited) => {
+                    let done = self.hand_over(&avd, &boot, waited, request);
+                    done.map_err(|error| match error {
+                        // This says what became of the emulator.
+                        Error::Refused(_) => error,
+                        _ => about(error, &avd, &boot),
+                    })
+                }
                 Err(Error::Canceled) => Err(self.leave(&avd, &boot)),
                 Err(error) => Err(about(error, &avd, &boot)),
             },

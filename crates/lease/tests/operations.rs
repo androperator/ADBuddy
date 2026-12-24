@@ -1319,6 +1319,36 @@ fn a_start_that_someone_else_cleared_up_after_still_counts() {
     assert_eq!(it.world.events()[1], "settings emulator-5554");
 }
 
+#[test]
+fn an_error_of_a_start_names_the_emulator_it_leaves() {
+    let mut named = 0;
+    for steps in 0.. {
+        let it = without_records("nothing", json!({}));
+        let other = it.store.root().join("leases/Other.json");
+        let broken = other.clone();
+        // Reading a folder as a file fails.
+        let break_it = move |_: &simulation::Simulation| {
+            std::fs::create_dir_all(&broken).unwrap();
+        };
+        it.world.on_step.replace(Some((steps, Box::new(break_it))));
+        let result = it.run(&start(json!({ "developerOptions": true })));
+        if it.world.on_step.take().is_some() {
+            break;
+        }
+        std::fs::remove_dir(&other).unwrap();
+        if result["code"].is_null() || !it.world.has_emulator() {
+            continue;
+        }
+        named += 1;
+        let details = &result["details"];
+        assert_eq!(details["avd"], "P", "step {steps}: {result}");
+        assert_eq!(details["serial"], "emulator-5554", "step {steps}: {result}");
+        assert!(details["log"].is_string(), "step {steps}: {result}");
+        assert!(details["lease"].is_null(), "step {steps}: {result}");
+    }
+    assert!(named > 0);
+}
+
 /// The start's own reservation may be over by then, which it cannot know.
 #[test]
 fn a_start_yields_to_whoever_took_the_avd_meanwhile() {
