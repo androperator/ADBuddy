@@ -565,12 +565,15 @@ Results are in `structuredContent`, and as text. If `isError` is `true`, they ha
 `RECORDING_NOT_FOUND`, `RECORDING_STOPPING` or `COMMAND_FAILED`, and maybe `hint` and `details`.
 A recording can be saved and still have a `warning`.
 
-The tools respect [leases](#lease), and cannot override one. If you have a lease yourself, set
-`ADBUDDY_LEASE` for the server. Nothing here can erase an AVD.
+The tools respect [leases](#lease), and cannot override one. To show taps on a device that you have
+leased yourself, pass your `lease`, or set `ADBUDDY_LEASE` for the server. `start_emulator` and
+`stop_emulator` refuse every leased emulator, also yours: use `adbuddy lease` for it. Nothing here
+can erase an AVD.
 
 A call that the client cancels ends without an answer. A recording whose stop is canceled
 is still saved, and can be asked for again. When the client closes the input, recordings end and
-their clips are saved; frames are finished after that. Emulators go on.
+their clips are saved; frames are finished after that. Emulators go on, and calls that still run
+get no answer.
 
 ## `version` and `capabilities`
 

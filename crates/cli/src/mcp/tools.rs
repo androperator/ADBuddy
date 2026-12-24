@@ -33,12 +33,10 @@ impl Failure {
     pub fn of(error: &Value) -> Self {
         let text = |name: &str| error[name].as_str().unwrap_or_default().to_owned();
         let code = text("code");
-        let hint = own_hint(&code).map(str::to_owned).or_else(|| {
-            // The others are for a shell if they name a command or an option.
-            let hint = error["hint"].as_str()?;
-            let is_general = !hint.contains("adbuddy ") && !hint.contains("--");
-            is_general.then(|| hint.to_owned())
-        });
+        // The command's own is for a shell if it names a command or an option.
+        let is_general = |hint: &&str| !hint.contains("adbuddy ") && !hint.contains("--");
+        let general = error["hint"].as_str().filter(is_general);
+        let hint = general.or_else(|| own_hint(&code)).map(str::to_owned);
         let mut details = error["details"].as_object().cloned().unwrap_or_default();
         if let Some(holder) = details.get_mut("holder").and_then(Value::as_object_mut) {
             // It is all it takes to act on somebody else's lease.
@@ -241,6 +239,23 @@ mod tests {
         let failure = check(name, arguments.as_object().unwrap()).err()?;
         assert_eq!(failure.code, "USAGE");
         Some(failure.message)
+    }
+
+    #[test]
+    fn hints_are_for_whoever_has_only_the_tools() {
+        let hint = |code: &str, hint: &str| {
+            Failure::of(&json!({ "code": code, "message": "", "hint": hint })).hint
+        };
+        let wait = "It is starting or stopping. Retry once in a minute.";
+        assert_eq!(
+            hint("EMULATOR_ALREADY_RUNNING", wait).as_deref(),
+            Some(wait)
+        );
+        for foreign in ["Run adbuddy devices.", "Use --cold."] {
+            let own = hint("EMULATOR_ALREADY_RUNNING", foreign).unwrap();
+            assert!(own.contains("quick_boot"), "{own}");
+            assert_eq!(hint("CAPTURE_FAILED", foreign), None);
+        }
     }
 
     #[test]

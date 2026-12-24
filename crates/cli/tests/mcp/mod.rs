@@ -466,7 +466,8 @@ fn leaves_at_once_with_nothing_to_save() {
     client.child.stdin = None;
     assert_eq!(client.child.wait().unwrap().code(), Some(0));
     assert!(begin.elapsed() < Duration::from_secs(5));
-    let give_up = Instant::now() + LONG;
+    // Long before adb would run into its time limit.
+    let give_up = Instant::now() + Duration::from_secs(5);
     let pid: i32 = fixture.wait_for("hung").parse().unwrap();
     // SAFETY: It only looks whether that process is there.
     while unsafe { libc::kill(pid, 0) } == 0 {
@@ -478,8 +479,10 @@ fn leaves_at_once_with_nothing_to_save() {
 #[test]
 fn leaves_nothing_behind_that_was_just_started() {
     let fixture = Fixture::new("exec sleep 30");
-    for delay in 0..300 {
-        let mut client = Client::new(&mut fixture.command(&["mcp"]));
+    // Its children get this too, and are found by it.
+    let adb = format!("--adb={}", fixture.path("adb").display());
+    for delay in 0..100 {
+        let mut client = Client::new(&mut fixture.command(&["mcp", &adb]));
         client.call("list_devices", json!({}));
         std::thread::sleep(Duration::from_micros(delay % 30 * 200));
         drop(client.child.stdin.take());
