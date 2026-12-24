@@ -296,7 +296,7 @@ impl Server {
         let _ = self
             .changed
             .wait_timeout_while(self.state(), SAVE_LIMIT, is_recording);
-        // An answer that was begun is finished, and no other follows.
+        // Answers that were begun are finished, and none can be cut off after this.
         self.cancel.request();
         *self.is_mute.lock().unwrap_or_else(|it| it.into_inner()) = true;
     }

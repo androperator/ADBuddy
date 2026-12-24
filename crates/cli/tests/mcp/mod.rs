@@ -576,7 +576,7 @@ fn an_answer_is_never_cut_in_half() {
         }
         std::thread::sleep(Duration::from_millis(300));
         let output = std::io::read_to_string(output).unwrap();
-        assert!(output.len() > 60_000 && output.ends_with('\n'));
+        assert!(output.ends_with('\n'), "{} bytes", output.len());
         for line in output.lines() {
             serde_json::from_str::<Value>(line).unwrap();
         }

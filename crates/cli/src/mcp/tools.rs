@@ -76,8 +76,7 @@ fn own_hint(code: &str) -> Option<&'static str> {
              started it earlier."
         }
         "EMULATOR_BOOT_TIMEOUT" => {
-            "It may still be starting. Wait a minute, then call list_emulators to see whether it \
-             runs."
+            "It may still be starting. Call this again with quick_boot to wait for it."
         }
         "LEASE_HELD" | "LEASE_RESERVED" | "LEASE_RUNNING_UNLEASED" => {
             "Someone else has it. Use another device, or tell the user. Screenshots, and \
@@ -342,6 +341,20 @@ mod tests {
         assert_eq!(hint("Ask the user."), "Ask the user.");
         assert_eq!(hint("Run adbuddy devices."), Value::Null);
         assert_eq!(hint("Add --overwrite."), Value::Null);
+    }
+
+    #[test]
+    fn says_if_an_emulator_was_running_already() {
+        let answer = |started: bool| {
+            let data = json!({ "avd": "A", "serial": "emulator-5554", "started": started });
+            super::started("A", "quick_boot", &data)
+        };
+        let new = json!({
+            "name": "A", "mode": "quick_boot", "serial": "emulator-5554", "state": "running",
+        });
+        assert_eq!(answer(true), new);
+        let note = answer(false)["note"].take();
+        assert!(note.as_str().unwrap().contains("only if you started it"));
     }
 
     #[test]
