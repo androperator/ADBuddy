@@ -357,16 +357,22 @@ impl<'a> Fleet<'a> {
             && world.is_port_free(port + 1))
     }
 
-    /// Files a new record. It takes the place of `replaced`, which must be of the same AVD.
+    /// Files a new lease. It takes the place of `replaced`, which must be of the same AVD.
+    /// The lease may be on disk even if this fails, so the error names it.
     pub(crate) fn file(&self, record: Record, replaced: Option<Held>) -> Result<Held<'_>> {
-        let held = self.write(record)?;
-        // Under the same name it has replaced the file already.
-        if let Some(replaced) = replaced
-            && name_key(&replaced.avd) != name_key(&held.avd)
-        {
-            replaced.remove()?;
-        }
-        Ok(held)
+        let lease = record.id.clone();
+        let log = record.launch().map(|launch| launch.log.clone());
+        let filed = || {
+            let held = self.write(record)?;
+            // Under the same name it has replaced the file already.
+            if let Some(replaced) = replaced
+                && name_key(&replaced.avd) != name_key(&held.avd)
+            {
+                replaced.remove()?;
+            }
+            Ok(held)
+        };
+        filed().map_err(|error| name_lease(error, &lease, log.as_deref()))
     }
 
     fn write(&self, mut record: Record) -> Result<Held<'_>> {
@@ -376,6 +382,20 @@ impl<'a> Fleet<'a> {
         self.hold(&record.id)
             .ok_or_else(|| not_found(&record.id).into())
     }
+}
+
+/// Whatever went wrong, the caller has a lease to deal with, and may not know its ID yet.
+/// Only for the caller's own: the ID is all it takes to release a lease.
+pub(crate) fn name_lease(error: Error, lease: &str, log: Option<&str>) -> Error {
+    let mut refusal = Refusal::from(error);
+    for (name, value) in [("lease", Some(lease)), ("log", log)] {
+        if let Some(value) = value
+            && !refusal.details.contains_key(name)
+        {
+            refusal = refusal.with(name, value);
+        }
+    }
+    refusal.into()
 }
 
 pub(crate) fn not_found(id: &str) -> Refusal {

@@ -11,7 +11,9 @@ use adbuddy_core::process::Cancel;
 use crate::acquire::port_busy;
 use crate::engine::{Ended, Engine, Expiry, check_endpoint, end_emulator, expired, expiry};
 use crate::error::{Code, Refusal};
-use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Held, MARKER, Started, Waivers, not_found};
+use crate::fleet::{
+    DeviceState, Fleet, GONE_WAIT, Held, MARKER, Started, Waivers, name_lease, not_found,
+};
 use crate::records::{Binary, Kind, Launch, Phase, Place, Session};
 use crate::view::{CannotTell, View};
 use crate::{Error, Result};
@@ -188,16 +190,8 @@ impl Boot {
         }
     }
 
-    /// Whatever went wrong, the caller has a lease to deal with, and may not know its ID yet.
     fn name_lease(&self, error: Error) -> Error {
-        let refusal = Refusal::from(error);
-        if refusal.details.contains_key("lease") {
-            return refusal.into();
-        }
-        refusal
-            .with("lease", self.lease.clone())
-            .with("log", self.launch.log.clone())
-            .into()
+        name_lease(error, &self.lease, Some(&self.launch.log))
     }
 
     /// The record, if it is still about this launch.
@@ -315,7 +309,7 @@ impl Engine<'_> {
             }
         });
         match done {
-            Err(Error::Canceled) => Err(self.abandon(boot)),
+            Err(Error::Canceled) => Err(boot.name_lease(self.abandon(boot))),
             Err(error) => Err(boot.name_lease(error)),
             done => done,
         }

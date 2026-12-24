@@ -538,6 +538,8 @@ fn whoever_takes_over_during_a_boot_is_left_alone() {
         });
         let result = it.run(&acquire(json!({})));
         assert_eq!(result["code"], *code, "{at}: {result}");
+        assert_eq!(result["details"]["lease"], NEW, "{at}");
+        assert!(result["details"]["log"].is_string(), "{at}");
         let is_canceled = *code == "CANCELED";
         let is_left = state == "failed" || is_canceled;
         let has_exited = !plan["exitsAfter"].is_null();
@@ -683,10 +685,82 @@ fn a_launch_that_cannot_be_noted_names_its_lease() {
     }
 }
 
+/// Breaks the lease folder at every point in turn. Whoever gets an error has to know the
+/// lease that it left them, and nothing about anyone else's.
+#[test]
+fn an_error_names_the_lease_it_leaves_and_no_other() {
+    let stale = "expired unconfirmed failed lease, unseen launch";
+    for (from, device_name) in [
+        (None, "nothing"),
+        (Some("idle"), "other emulator"),
+        (Some("expired ready lease, adopted"), "other emulator"),
+        (Some("expired ready lease, adopted"), "nothing"),
+        (
+            Some("expired stopping lease, seen launch"),
+            "launched emulator",
+        ),
+        (Some(stale), "launched emulator"),
+    ] {
+        let mut named = 0;
+        for steps in 0.. {
+            let at = format!("{from:?}, {device_name}, step {steps}");
+            let it = match from {
+                Some(name) => {
+                    let mut stale = record(name);
+                    if !stale["stoppingSince"].is_null() {
+                        stale["stoppingSince"] = "2026-12-06T23:00:00.000Z".into();
+                    }
+                    let world = world(&device(device_name), json!({}));
+                    Situation::new(&json!({ "records": { "P": stale }, "world": world }))
+                }
+                None => free(json!({})),
+            };
+            let other = it.store.root().join("leases/Other.json");
+            let broken = other.clone();
+            // Reading a folder as a file fails.
+            let break_it = move |_: &simulation::Simulation| {
+                std::fs::create_dir_all(&broken).unwrap();
+            };
+            it.world.on_step.replace(Some((steps, Box::new(break_it))));
+            let asked = if from.is_some_and(|record| record != "idle") {
+                json!({ "takeRunning": true, "reclaim": true })
+            } else {
+                json!({})
+            };
+            let result = it.run(&acquire(asked));
+            if it.world.on_step.take().is_some() {
+                assert!(result["code"].is_null(), "{at}: {result}");
+                break;
+            }
+            std::fs::remove_dir(&other).unwrap();
+            if result["code"].is_null() {
+                continue;
+            }
+            assert_eq!(result["code"], "LEASE_STORE_ERROR", "{at}: {result}");
+            let details = &result["details"];
+            assert!(!details.to_string().contains(LEASE), "{at}: {result}");
+            let records = it.records();
+            let left = &records["P.json"];
+            if left["kind"] == "lease" && left["id"] != LEASE {
+                named += 1;
+                assert_eq!(details["lease"], left["id"], "{at}: {result}");
+                assert_eq!(details["log"], left["launch"]["log"], "{at}: {result}");
+            }
+        }
+        assert!(named > 0, "{from:?}, {device_name}");
+    }
+}
+
 /// The marker may be on the device by then, but the lease that was there still is too.
 #[test]
-fn a_takeover_that_fails_keeps_the_stale_lease() {
+fn a_takeover_that_fails_keeps_what_was_there() {
     let faults = json!({ "faults": ["writeMarker"] });
+    let it = situation("idle", "other emulator", faults.clone());
+    let before = it.records();
+    let result = it.run(&acquire(json!({})));
+    assert_eq!(result["code"], "LEASE_MARKER_FAILED", "{result}");
+    assert_eq!(it.records(), before);
+
     let it = situation("expired ready lease, adopted", "other emulator", faults);
     let before = it.records();
     let asked = acquire(json!({ "takeRunning": true, "reclaim": true }));

@@ -42,6 +42,8 @@ pub struct Simulation {
     pub on_sleep: RefCell<Option<OnSleep>>,
     /// What happens once a launch has run, or was refused, before that is on record.
     pub on_launch: RefCell<Option<OnSleep>>,
+    /// Called once, after so many more steps.
+    pub on_step: RefCell<Option<(u32, OnSleep)>>,
     /// Called once, when the next ID is made up.
     pub on_id: RefCell<Option<OnSleep>>,
     /// The scenario's `world`, changed as things happen.
@@ -72,6 +74,7 @@ impl Simulation {
             wall: Cell::new(0),
             on_sleep: RefCell::default(),
             on_launch: RefCell::default(),
+            on_step: RefCell::default(),
             on_id: RefCell::default(),
             world: RefCell::new(world.clone()),
             start: clock,
@@ -111,6 +114,14 @@ impl Simulation {
             Some(left) => self.dies_after.set(Some(left - 1)),
             None => {}
         }
+        let next = self.on_step.take();
+        match next {
+            Some((0, on_step)) => on_step(self),
+            Some((left, on_step)) => {
+                self.on_step.replace(Some((left - 1, on_step)));
+            }
+            None => {}
+        }
     }
 
     fn is_locked(&self) -> bool {
@@ -136,9 +147,11 @@ impl Simulation {
     /// to someone. So this must be on disk, and the lock held, before anything is sent.
     fn check_stop_is_on_record(&self, is_target: impl Fn(&Value) -> bool) {
         self.check_lock_is_held();
-        let records = self.store.read().unwrap().valid;
-        assert!(records.iter().any(|stored| {
-            let record = stored.record.to_json();
+        // Not with `Store::read`, which one file that cannot be read stops.
+        let mut files = std::fs::read_dir(self.store.root().join("leases")).unwrap();
+        assert!(files.any(|file| {
+            let text = std::fs::read(file.unwrap().path()).unwrap_or_default();
+            let record: Value = serde_json::from_slice(&text).unwrap_or_default();
             record["state"] == "stopping" && is_target(&record)
         }));
     }

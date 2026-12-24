@@ -78,9 +78,13 @@ nothing on record changes. The marker may have been written by then, so `check` 
 for an earlier holder who renews an expired lease.
 
 An emulator that ends early or does not boot in time is stopped, and its lease goes. After
-`restart`, or if something may be left, the lease stays as `failed`. Canceling a boot also
-marks the lease `failed`, and the emulator goes on: `release` with stop, or `restart`, deals
-with it once adb lists it. `recover` can do so at any time.
+`restart`, or if something may be left, the lease stays as `failed`, or as `stopping` if the
+emulator was told to stop and has not gone. Canceling a boot also marks the lease `failed`,
+and the emulator goes on: `release` with stop, or `restart`, deals with it once adb lists it.
+`recover` can do so at any time.
+
+An error names the caller's lease, and its log, if the lease may be on record. It never names
+anyone else's except in `holder`: the ID is all it takes to release a lease.
 
 Ports go from 5554 to 5584, because Android tools look for emulators only there. A port that
 is in any record is taken. Only a few emulator options are allowed, because others could
@@ -119,9 +123,10 @@ These are on purpose. `tests/agreement.rs` puts both in the same situations and 
 other difference in records, actions, results, error codes or the names of error details.
 New details and other wording are fine.
 
-- `release` with stop does not need the marker to be cleared. The emulator goes away.
-- `release` with stop also waits for the emulator to go when the process that serves it
-  cannot be identified. It sends nothing.
+- `release` with stop, and `restart`, do not need the marker to be cleared. The emulator goes
+  away.
+- Both also wait for the emulator to go when the process that serves it cannot be identified.
+  They send nothing.
 - `recover` clears a launch that was planned but never started, even if the Mac's boot
   cannot be read.
 - `recover` clears a deleted AVD's record once the launcher has ended, even if something
@@ -150,4 +155,5 @@ New details and other wording are fine.
 
 Version 0.4.0 also lacks three fixes from 0.4.1: it does not know a launcher that became the
 emulator, it trusts a process ID that was reused, and it waits for what waiting cannot
-change.
+change. An emulator that ends during its boot is one such case, so 0.4.0 then has
+`EMULATOR_BOOT_TIMEOUT`, not `EMULATOR_START_FAILED`.

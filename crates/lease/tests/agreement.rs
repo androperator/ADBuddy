@@ -679,12 +679,17 @@ fn refuses_what_runs(scenario: &Value, new: &Value) -> bool {
         && keeps_leases(scenario, new)
 }
 
-/// Records of other kinds go when nothing of what they were for is left.
+/// A reservation goes when nothing of what it was for is left, and an idle record when the
+/// lease that replaces it is there already.
 fn keeps_leases(scenario: &Value, new: &Value) -> bool {
     let left = new["records"].as_object().unwrap();
-    let recorded = normalize(&scenario["records"]);
-    let mut leases = recorded.as_object().unwrap().values();
-    leases.all(|was| was["kind"] != "lease" || left.values().any(|it| it["id"] == was["id"]))
+    let recorded = scenario["records"].as_object().unwrap();
+    recorded.values().all(|was| {
+        let id = &normalize(was)["id"];
+        !["lease", "idle"].iter().any(|kind| was["kind"] == *kind)
+            || left.values().any(|it| it["id"] == *id)
+            || (was["kind"] == "idle" && recorded.values().any(|it| it["replaces"] == was["id"]))
+    })
 }
 
 /// The old version takes the AVD for one that nothing runs, and removes its records. So the
