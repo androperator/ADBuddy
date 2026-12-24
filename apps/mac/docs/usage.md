@@ -16,14 +16,16 @@ a useful shell `PATH`. Missing tools and unavailable devices appear in the app.
 
 Choose **Install APK** from the toolbar or menu bar, open an APK through Finder,
 or drop one onto a usable connected-device row. The install sheet supports one
-ordinary `.apk` file at a time and can target multiple devices. It uses
-`adb install -r`, retaining app data while replacing an existing compatible
-build. ADBuddy does not enable app downgrades or uninstall an app implicitly.
+ordinary `.apk` file at a time and can target multiple devices. An existing
+compatible build is replaced and keeps its data. ADBuddy does not enable app downgrades or uninstall an app implicitly.
 
 Select **Open after install** to launch the app when its APK exposes a launcher
 activity and the Android SDK includes `aapt2` in `build-tools`. A successful
 install remains successful if that optional launch step is unavailable. Split
 APKs, `.apks` archives, and Android App Bundles are not supported yet.
+
+If somebody else has leased a device, ADBuddy asks before it installs, opens a link, changes a
+setting or acts on an app there.
 
 ## Media destination
 

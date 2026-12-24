@@ -76,7 +76,8 @@ final class DeviceMirrorStoreTests: XCTestCase {
             backend.leaseRefusal = .init(code: "LEASE_HELD", message: "one is leased for tests.")
             var questions: [String] = []
             var failures: [String] = []
-            let store = DeviceMirrorStore(backend: backend, askAboutLease: { name, reason in
+            let list = TestDeviceList([device("one")])
+            let store = DeviceMirrorStore(backend: backend, deviceList: list, askAboutLease: { name, reason in
                 questions.append("\(name): \(reason)")
                 return choice
             }, reportFailure: { failures.append($0) })
@@ -88,6 +89,21 @@ final class DeviceMirrorStoreTests: XCTestCase {
             XCTAssertEqual(questions, ["Phone one: one is leased for tests."])
             XCTAssertTrue(failures.isEmpty)
         }
+    }
+
+    func testMirrorsNoOtherDeviceThanTheOneThatWasAskedAbout() async {
+        let backend = FakeMirrorBackend()
+        backend.leaseRefusal = .init(code: "LEASE_HELD", message: "one is leased for tests.")
+        var failures: [String] = []
+        let store = DeviceMirrorStore(
+            backend: backend, deviceList: TestDeviceList([]), askAboutLease: { _, _ in .continueAnyway },
+            reportFailure: { failures.append($0) }
+        )
+        store.open(device: device("one"), sdk: sdk)
+        await wait { failures.count == 1 }
+        XCTAssertEqual(backend.accesses, [.control])
+        XCTAssertTrue(failures[0].contains("disconnected or replaced"))
+        XCTAssertTrue(store.activeSerials.isEmpty)
     }
 
     func testAsksOnlyOnceAndOnlyAboutLeases() async {

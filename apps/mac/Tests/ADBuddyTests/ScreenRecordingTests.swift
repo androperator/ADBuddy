@@ -3,12 +3,6 @@ import XCTest
 @testable import ADBuddyCore
 
 final class ScreenRecordingTests: XCTestCase {
-    func testParsesTheDisplaySizes() {
-        let output = "Physical size: 1080x2410\nOverride size: 720x1600"
-        XCTAssertEqual(AndroidDisplaySizeParser.parse(output), AndroidDisplaySize(width: 1080, height: 2410))
-        XCTAssertEqual(AndroidDisplaySizeParser.parseOverride(output), AndroidDisplaySize(width: 720, height: 1600))
-    }
-
     func testCopiedRecordingFeedbackIncludesClipboardDetail() {
         let recordingURL = URL(fileURLWithPath: "/tmp/Pixel-9-Pro.mp4")
         let feedback = ScreenRecordingFeedback.success(

@@ -62,6 +62,8 @@ Read `docs/logcat.md` before planning or changing Logcat behavior.
   and failed ADB invocations as visible states, not silent failures.
 - Take screenshots and record screens with the bundled `adbuddy` command through
   `CommandLineTool`. It also names and saves the files.
+- Install and control apps, open links, and read or change device settings with the bundled
+  `adbuddy` command too, through `DeviceControlling`.
 
 ## Preferences and files
 

@@ -2,7 +2,7 @@ import Foundation
 import ADBuddyCore
 
 enum AppActionFeedback: Equatable {
-    case success(AndroidAppActionOutcome)
+    case success(AndroidAppAction, AndroidForegroundApplication)
     case failure(String)
 
     var isSuccess: Bool {
@@ -14,8 +14,8 @@ enum AppActionFeedback: Equatable {
 
     var title: String {
         switch self {
-        case .success(let outcome):
-            "\(outcome.action.displayName) Completed"
+        case .success(let action, _):
+            "\(action.displayName) Completed"
         case .failure:
             "App Action Failed"
         }
@@ -23,8 +23,8 @@ enum AppActionFeedback: Equatable {
 
     var detail: String {
         switch self {
-        case .success(let outcome):
-            "\(outcome.action.completedDescription) \(outcome.application.packageID)."
+        case .success(let action, let app):
+            "\(action.completedDescription) \(app.packageID)."
         case .failure(let message):
             message
         }

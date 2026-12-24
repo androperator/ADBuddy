@@ -23,18 +23,14 @@ final class DesktopHeadUnitStore {
     @ObservationIgnored private var session: Task<Void, Never>?
     @ObservationIgnored private var installation: Task<Void, Never>?
     private let backend: any AndroidAutoRunning
-    private let continueDespiteLease: (String, String) -> Bool
+    private let leaseQuestion: LeaseQuestion
 
     init(
         backend: any AndroidAutoRunning = CommandLineTool(),
-        continueDespiteLease: @escaping (String, String) -> Bool = { deviceName, reason in
-            LeasedDeviceChoice.ask(
-                about: deviceName, reason: reason, harm: "Android Auto could disturb that work."
-            ) == .continueAnyway
-        }
+        leaseQuestion: LeaseQuestion = LeaseQuestion(harm: "Android Auto could disturb that work.")
     ) {
         self.backend = backend
-        self.continueDespiteLease = continueDespiteLease
+        self.leaseQuestion = leaseQuestion
     }
 
     private static let noSDK = "Locate an Android SDK in Settings before using Android Auto."
@@ -119,7 +115,9 @@ final class DesktopHeadUnitStore {
         message = nil
         Task {
             defer { isOpening = false }
-            let result = await askingAboutLease(of: device) { [backend] despiteLease in
+            let result = await leaseQuestion.asking(
+                about: device, sdk: sdk, while: { !isShuttingDown }
+            ) { [backend] despiteLease in
                 await backend.open(page, onDevice: device.serial, sdk: sdk, despiteLease: despiteLease)
             }
             guard selectedSerial == device.serial else { return }
@@ -157,7 +155,9 @@ final class DesktopHeadUnitStore {
             guard app.canStart else { return app.guidance }
         }
         AppLogger.emulator.info("Starting the Desktop Head Unit")
-        let result = await askingAboutLease(of: device) { [backend] despiteLease in
+        let result = await leaseQuestion.asking(
+            about: device, sdk: sdk, while: { !isShuttingDown }
+        ) { [backend] despiteLease in
             await backend.runHeadUnit(device: device.serial, sdk: sdk, despiteLease: despiteLease) { [weak self] in
                 self?.hasStarted = true
             }
@@ -174,15 +174,6 @@ final class DesktopHeadUnitStore {
             AppLogger.emulator.error("The Desktop Head Unit failed: \(error.code ?? error.message, privacy: .public)")
             return Task.isCancelled ? nil : error.message
         }
-    }
-
-    /// Nil if the person chose not to disturb whoever has the device.
-    private func askingAboutLease<Value>(
-        of device: AndroidDevice, _ action: @MainActor (_ despiteLease: Bool) async -> Result<Value, CommandLineToolError>
-    ) async -> Result<Value, CommandLineToolError>? {
-        let result = await action(false)
-        guard case let .failure(error) = result, error.isAboutLease, !Task.isCancelled, !isShuttingDown else { return result }
-        return continueDespiteLease(device.displayName, error.message) ? await action(true) : nil
     }
 
     func stop() { session?.cancel() }

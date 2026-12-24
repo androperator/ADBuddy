@@ -12,6 +12,19 @@ public protocol DeviceListing: Sendable {
     func deviceUpdates(sdk: AndroidSDK) -> AsyncStream<DeviceListResult>
 }
 
+extension DeviceListing {
+    /// Why this device can no longer be meant, or nil if it is still there.
+    ///
+    /// For whenever a person had time to answer: another emulator can get the same serial meanwhile.
+    public func problem(with device: AndroidDevice, sdk: AndroidSDK) async -> CommandLineToolError? {
+        switch await devices(sdk: sdk) {
+        case let .failure(error): error
+        case let .success(list) where list.contains(where: device.isSameConnection): nil
+        case .success: .init(message: "\(device.displayName) was disconnected or replaced. Try again.")
+        }
+    }
+}
+
 /// Where the app gets screenshots.
 public protocol ScreenshotTaking: Sendable {
     /// Saves every image that the options ask for, or none, under new names in the folder.
@@ -158,13 +171,16 @@ public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
     static let noHeadUnitStatus = Self(message: "ADBuddy could not check Android Auto.")
     static let headUnitDownloadStopped = Self(message: "The download stopped unexpectedly.")
     static let androidAutoNotOpened = Self(message: "ADBuddy could not open Android Auto on the device.")
+    static let noDeviceDetails = Self(message: "ADBuddy could not read what the device is.")
+    static let noForegroundApp = Self(message: "ADBuddy could not find out which app is in front.")
+    static let deviceCommandStopped = Self(message: "ADBuddy stopped unexpectedly, so the device may or may not have done it.")
     static let headUnitStopped = Self(message: "The Desktop Head Unit stopped unexpectedly.")
     static let noScreenshot = Self(message: "The screenshot stopped unexpectedly.")
 }
 
 /// The `adbuddy` command inside the app. See `docs/cli.md` in the repository for what it answers.
 public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording, DeviceMirroring, CaptureSettingsKeeping,
-    EmulatorControlling, EmulatorCreating, AndroidAutoRunning {
+    EmulatorControlling, EmulatorCreating, AndroidAutoRunning, DeviceControlling {
     private let executablePath: String
     private let runner = ProcessRunner()
 
@@ -327,6 +343,80 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         return await lastReply(to: arguments, orElse: .headUnitStopped) { reply in
             if reply.windowProcess != nil { onStarted() }
         }.flatMap { $0.headUnitWarning }
+    }
+
+    public func details(of serial: String, sdk: AndroidSDK) async -> Result<AndroidDeviceDetails, CommandLineToolError> {
+        await reply(to: ["device", "show"] + Self.target(serial, sdk), orElse: .noDeviceDetails)
+            .flatMap { $0.deviceDetails ?? .failure(.noDeviceDetails) }
+    }
+
+    public func foregroundApp(
+        on serial: String, sdk: AndroidSDK
+    ) async -> Result<AndroidForegroundApplication, CommandLineToolError> {
+        await reply(to: ["app", "current"] + Self.target(serial, sdk), orElse: .noForegroundApp)
+            .flatMap { $0.app ?? .failure(.noForegroundApp) }
+    }
+
+    public func perform(
+        _ action: AndroidAppAction, on app: AndroidForegroundApplication, device serial: String, sdk: AndroidSDK,
+        despiteLease: Bool
+    ) async -> Result<AndroidForegroundApplication, CommandLineToolError> {
+        let command: [String] = switch action {
+        case .start: ["start"]
+        case .forceStop: ["stop"]
+        case .restart: ["restart"]
+        case .clearData: ["clear"]
+        case .clearDataAndRestart: ["clear", "--restart"]
+        case .uninstall: ["uninstall"]
+        }
+        return await reply(
+            to: ["app"] + command + Self.target(serial, sdk, despiteLease: despiteLease) + ["--", app.packageID],
+            orElse: .deviceCommandStopped
+        ).flatMap { $0.app ?? .failure(.deviceCommandStopped) }
+    }
+
+    public func open(
+        _ link: AndroidDeepLink, on serial: String, sdk: AndroidSDK, despiteLease: Bool
+    ) async -> Result<Void, CommandLineToolError> {
+        let package = link.targetPackageID.map { ["--package=\($0)"] } ?? []
+        return await reply(
+            to: ["open-link"] + Self.target(serial, sdk, despiteLease: despiteLease) + package + ["--", link.uri],
+            orElse: .deviceCommandStopped
+        ).flatMap(\.success)
+    }
+
+    public func change(
+        _ setting: AndroidDeviceSettingAction, on serial: String, sdk: AndroidSDK, despiteLease: Bool
+    ) async -> Result<Void, CommandLineToolError> {
+        let command: [String] = switch setting {
+        case .openSystemSettings: ["open-settings"]
+        case .toggleDarkTheme: ["set", "dark-theme", "toggle"]
+        case .enableDarkTheme: ["set", "dark-theme", "on"]
+        case .enableLightTheme: ["set", "dark-theme", "off"]
+        case .enableGestureNavigation: ["set", "navigation", "gestures"]
+        case .enableThreeButtonNavigation: ["set", "navigation", "buttons"]
+        case .showLayoutBounds: ["set", "layout-bounds", "on"]
+        case .hideLayoutBounds: ["set", "layout-bounds", "off"]
+        case .showGPURenderingBars: ["set", "gpu-bars", "on"]
+        case .hideGPURenderingBars: ["set", "gpu-bars", "off"]
+        }
+        return await reply(
+            to: ["device"] + command + Self.target(serial, sdk, despiteLease: despiteLease), orElse: .deviceCommandStopped
+        ).flatMap(\.success)
+    }
+
+    public func install(
+        _ archive: AndroidPackageArchive, on serial: String, sdk: AndroidSDK, opensApp: Bool, despiteLease: Bool
+    ) async -> Result<InstalledPackage, CommandLineToolError> {
+        await reply(
+            to: ["install"] + Self.target(serial, sdk, despiteLease: despiteLease) + (opensApp ? ["--open"] : [])
+                + ["--", archive.fileURL.path],
+            orElse: .deviceCommandStopped
+        ).flatMap { $0.installedPackage ?? .failure(.deviceCommandStopped) }
+    }
+
+    private static func target(_ serial: String, _ sdk: AndroidSDK, despiteLease: Bool = false) -> [String] {
+        ["--sdk=\(sdk.rootPath)", "--device=\(serial)"] + (despiteLease ? ["--ignore-lease"] : [])
     }
 
     private func changeEmulator(_ arguments: [String], java: String = "") async -> Result<Void, CommandLineToolError> {
@@ -556,7 +646,19 @@ struct CommandLineReply: Sendable {
             // An alert has no room for more.
             let more = output.map { String($0.suffix(4_000)) }
                 ?? (owner?.label ?? owner?.worktree).flatMap(EmulatorLeaseHolder.singleLine).map { "In use by: \($0)" } ?? file ?? ""
-            let parts = [Self.plain(error.message), details?.showTaps ?? details?.warning ?? "", more]
+            // An action of several steps can fail after one that matters.
+            let done = details?.done ?? []
+            let soFar = done.contains("clear") ? "Its data was cleared before that."
+                : done.contains("stop") ? "It was stopped before that." : nil
+            // The command's own hints are for those who type commands.
+            let advice = switch (error.code, details?.step) {
+            case ("NO_FOREGROUND_APP", _): "Bring the app forward on the device and try again."
+            case ("DEVICE_SETTING_FAILED", "read"), ("DEVICE_SETTING_FAILED", "verify"):
+                "Try changing it in Android Settings."
+            case ("DEVICE_SETTING_FAILED", "unsupported"): "Choose another navigation mode."
+            default: ""
+            }
+            let parts = [Self.plain(error.message), details?.showTaps ?? details?.warning ?? soFar ?? "", advice, more]
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             let earlyEnd = error.code == "EMULATOR_START_FAILED" && details?.exited == true
                 ? CommandLineToolError.EarlyEnd(wasUp: details?.wasUp == true, needsClearing: details?.recover == true)
@@ -626,6 +728,28 @@ struct CommandLineReply: Sendable {
     var headUnitWarning: Result<String?, CommandLineToolError> {
         if let failure { return .failure(failure) }
         return .success(decoded(EndedHeadUnit.self)?.warning?.message)
+    }
+
+    /// Nil if the line is not about a device.
+    var deviceDetails: Result<AndroidDeviceDetails, CommandLineToolError>? {
+        if let failure { return .failure(failure) }
+        return decoded(ShownDevice.self).map { .success($0.details) }
+    }
+
+    /// Nil if the line does not name an app.
+    var app: Result<AndroidForegroundApplication, CommandLineToolError>? {
+        if let failure { return .failure(failure) }
+        return decoded(NamedApp.self).map { .success(.init(packageID: $0.package)) }
+    }
+
+    /// Nil if the line is not about an installation.
+    var installedPackage: Result<InstalledPackage, CommandLineToolError>? {
+        if let failure { return .failure(failure) }
+        guard let installation = decoded(Installation.self) else { return nil }
+        guard let open = installation.open else { return .success(.installed) }
+        if open.opened == true { return .success(.opened) }
+        let texts = [open.message.map(Self.plain), open.adbOutput.map { String($0.suffix(4_000)) }].compactMap(\.self)
+        return .success(.notOpened(texts.isEmpty ? "Installed, but not opened." : texts.joined(separator: "\n\n")))
     }
 
     /// Nil if the line is not about a screenshot.
@@ -725,6 +849,9 @@ struct CommandLineReply: Sendable {
                 let exited: Bool?
                 let recover: Bool?
                 let wasUp: Bool?
+                /// The steps of an app action that worked.
+                let done: [String]?
+                let step: String?
                 /// The setting may still be on.
                 let showTaps: String?
                 /// What a head unit left behind.
@@ -755,6 +882,19 @@ struct CommandLineReply: Sendable {
     private struct ProfileList: Decodable { let profiles: [EmulatorHardwareProfile] }
 
     private struct ImageList: Decodable { let images: [EmulatorSystemImage] }
+
+    private struct NamedApp: Decodable { let package: String }
+
+    private struct Installation: Decodable {
+        struct Opening: Decodable {
+            /// Nil if nobody knows.
+            let opened: Bool?
+            let message: String?
+            let adbOutput: String?
+        }
+        let file: String
+        let open: Opening?
+    }
 
     private struct Window: Decodable { let pid: Int32 }
 
@@ -823,6 +963,52 @@ private struct ListedDevice: Decodable {
             transportID: transportId,
             avd: avd.map { RunningAVD(name: $0.name, path: $0.path) },
             droidSimInstance: droidsim?.instance
+        )
+    }
+}
+
+private struct ShownDevice: Decodable {
+    struct Screen: Decodable {
+        let width: Int
+        let height: Int
+        let density: Int
+        let physicalWidth: Int
+        let physicalHeight: Int
+        let isOverridden: Bool
+    }
+    struct Display: Decodable {
+        let id: String
+        let width: Int
+        let height: Int
+        let density: Int
+    }
+
+    let androidVersion: String
+    let apiLevel: Int
+    let language: String?
+    let screen: Screen?
+    let internalDisplays: [Display]
+
+    var details: AndroidDeviceDetails {
+        AndroidDeviceDetails(
+            androidVersion: androidVersion,
+            apiLevel: String(apiLevel),
+            screen: screen.flatMap { screen in
+                AndroidDisplaySize(width: screen.physicalWidth, height: screen.physicalHeight).flatMap {
+                    AndroidDeviceScreen(
+                        physicalPixelSize: $0,
+                        logicalPixelSize: AndroidDisplaySize(width: screen.width, height: screen.height),
+                        logicalDensityDPI: screen.density,
+                        usesDisplayOverride: screen.isOverridden
+                    )
+                }
+            },
+            languageIdentifier: language,
+            displays: internalDisplays.compactMap { display in
+                AndroidDisplaySize(width: display.width, height: display.height)
+                    .flatMap { AndroidDeviceScreen(physicalPixelSize: $0, logicalDensityDPI: display.density) }
+                    .map { AndroidDeviceDisplay(id: display.id, screen: $0) }
+            }
         )
     }
 }

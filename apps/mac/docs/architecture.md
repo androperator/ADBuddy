@@ -89,11 +89,8 @@ DeviceStore changes -> EmulatorStore -> which emulators run
 EmulatorStore -> CommandLineTool -> bundled adbuddy avds -> AVDs, their leases and disk use
 EmulatorStore -> CommandLineTool -> bundled adbuddy emulator and lease recover -> standalone Emulator window
 DroidSimStore -> DroidSimService -> android-cli apksim -> app window and ADB endpoint
-DeviceStore -> AndroidDeepLinkService -> adb activity manager ACTION_VIEW intent
-DeviceStore -> AndroidDeviceSettingsService -> adb system settings and properties
-DeviceStore devices -> APKInstallationStore -> APKInstallationService -> adb install
-APKInstallationService -> Android SDK aapt2 -> APK package and launcher metadata
-DeviceStore devices -> AndroidDeviceDetailsService -> adb system properties
+DeviceStore -> CommandLineTool -> bundled adbuddy app, open-link and device -> app actions, links, settings and details
+APKInstallationStore -> CommandLineTool -> bundled adbuddy install -> one run for each device
 LogcatStore -> LogcatService -> StreamingProcessRunner -> adb logcat
 ```
 
@@ -111,44 +108,23 @@ seconds. The watch ends when its input closes, so it cannot outlive the app, eve
 `ProcessRunner` owns subprocess lifecycle and exposes captured stdout, stderr, exit status, and
 cancellation.
 
-`AndroidAppActionsService` resolves a device's foreground package through the
-Android activity manager, then performs one app lifecycle action with fixed ADB
-arguments. `DeviceStore` owns short-lived action state, non-blocking feedback,
-and the exact-package confirmation required before uninstalling an app.
+`DeviceControlling` is what the app asks of a device: its details, the app in front, app
+actions, links, settings and installs. `CommandLineTool` does each with one run of the
+[command](../../../docs/cli.md#app) and decides by the error's `code`. If an action failed
+halfway, the message also says what was done before, such as cleared data. `DeviceStore` owns
+short-lived action state, non-blocking feedback, and the confirmation required before
+uninstalling exactly the package that was in front. The compact launcher sheet owns URI entry
+and device selection.
 
-`AndroidDeepLinkService` receives a validated absolute URI, an optional Android
-package identifier, and an explicit device serial. It starts an `ACTION_VIEW`
-intent with fixed ADB arguments and reports both process failures and Android
-activity-manager error output. The compact launcher sheet owns URI entry and
-device selection; it delegates launch state and feedback to `DeviceStore`.
+`APKInstallationStore` owns the short-lived local APK selection, per-device install progress,
+and presentation feedback. It receives a user-selected local file URL from an AppKit open
+panel, Finder document opening, or a SwiftUI drop target. Selected devices run independently,
+so each receives its own outcome. An app that was installed but could not be opened is a
+warning, not an installation error.
 
-`APKInstallationStore` owns the short-lived local APK selection, per-device
-install progress, and presentation feedback. It receives a user-selected local
-file URL from an AppKit open panel, Finder document opening, or a SwiftUI drop
-target, but keeps all installation work in `APKInstallationService`.
-`APKInstallationService` validates the archive and invokes `adb -s <serial>
-install -r <path>` with a fixed executable and argument array. When the user
-asks to open the installed app, it uses the newest executable `aapt2` under
-the resolved SDK's `build-tools` directory to resolve a package and launcher
-activity before installation, then starts that exact activity through ADB. An
-unavailable build tool or missing launcher is a launch warning after a
-successful install, not an installation error. Multiple selected devices run
-independently, so each device receives its own outcome.
-
-`AndroidDeviceSettingsService` applies one explicit system setting to a usable
-device with fixed ADB arguments. The inline theme toggle reads the effective
-`mComputedNightMode` from `dumpsys uimode` before applying the opposite explicit
-theme, and reports an error without changing settings if it cannot read that
-state. It covers dark or light system theme, gesture
-or 3-button navigation, Show or Hide Layout Bounds, and Show or Hide GPU
-Rendering Bars. It switches navigation using the current Android user's installed
-navigation overlays and verifies the effective mode before reporting success.
-Unsupported navigation modes produce an explanatory failure
-without changing the device. Rendering changes notify running applications to
-reload system properties without a restart. If that refresh fails, feedback
-explains that the setting was saved but an app restart may be needed. It does
-not run with device updates: the menu starts one short-lived operation
-and `DeviceStore` presents the result.
+If somebody else has leased a device, the command refuses to change it. `LeaseQuestion` then
+asks the person, says what could go wrong, and only runs the command again with
+`--ignore-lease` if they choose to continue. Installs and Android Auto use the same question.
 
 `EmulatorStore` loads installed AVD names at startup and every five seconds, without
 resetting the visible list during refresh. It maps usable ADB emulator

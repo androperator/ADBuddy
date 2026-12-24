@@ -622,6 +622,143 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertEqual(died, .failure(.headUnitStopped))
     }
 
+    // MARK: Device control
+
+    func testReadsWhatADeviceIs() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/device.json""#)
+        let phone = try await tool.details(of: "-S", sdk: sdk).get()
+        XCTAssertEqual(phone.displayText, "Android 16 / API 36")
+        XCTAssertEqual(phone.screen?.displayText, "1080 × 2424 px · 411 × 923 dp")
+        XCTAssertEqual(phone.languageIdentifier, "en-AU")
+        XCTAssertEqual(phone.displays, [])
+        XCTAssertEqual(try text("arguments"), "device\nshow\n--sdk=/my sdk\n--device=-S\n")
+
+        try write(#"cat "$contract/device-foldable.json""#)
+        let foldable = try await tool.details(of: "S", sdk: sdk).get()
+        XCTAssertEqual(foldable.screen?.displayText, "2076 × 2152 px · 852 × 883 dp (display override)")
+        XCTAssertEqual(foldable.displays.map(\.id), ["local:0", "local:1"])
+        XCTAssertEqual(foldable.displays.last?.screen.displayText, "1080 × 2364 px · 443 × 970 dp")
+
+        try write(#"echo '{"protocolVersion":1,"ok":true,"data":{"androidVersion":"9","apiLevel":28,"language":null,"screen":null,"internalDisplays":[]}}'"#)
+        let silent = try await tool.details(of: "S", sdk: sdk).get()
+        XCTAssertEqual(silent, .init(androidVersion: "9", apiLevel: "28"))
+        try write("exit 3")
+        let none = await tool.details(of: "S", sdk: sdk)
+        XCTAssertEqual(none, .failure(.noDeviceDetails))
+    }
+
+    func testActsOnApps() async throws {
+        try write(#"printf '%s ' "$@" >"$folder/arguments"; cat "$contract/app.json""#)
+        let app = AndroidForegroundApplication(packageID: "com.example")
+        for (action, words) in [
+            (AndroidAppAction.start, "start"), (.forceStop, "stop"), (.restart, "restart"), (.clearData, "clear"),
+            (.clearDataAndRestart, "clear --restart"), (.uninstall, "uninstall"),
+        ] {
+            let result = await tool.perform(action, on: app, device: "S", sdk: sdk, despiteLease: false)
+            XCTAssertEqual(result, .success(app))
+            XCTAssertEqual(try text("arguments"), "app \(words) --sdk=/my sdk --device=S -- com.example ")
+        }
+        _ = await tool.perform(.start, on: app, device: "S", sdk: sdk, despiteLease: true)
+        XCTAssertEqual(try text("arguments"), "app start --sdk=/my sdk --device=S --ignore-lease -- com.example ")
+        let front = await tool.foregroundApp(on: "S", sdk: sdk)
+        XCTAssertEqual(front, .success(app))
+        XCTAssertEqual(try text("arguments"), "app current --sdk=/my sdk --device=S ")
+
+        try write(#"cat "$contract/app-failed.json"; exit 1"#)
+        let failed = await tool.perform(.clearDataAndRestart, on: app, device: "S", sdk: sdk, despiteLease: false)
+        XCTAssertEqual(failed, .failure(.init(code: "APP_ACTION_FAILED", message: """
+        com.example on PHONE1 could not be started.
+
+        Its data was cleared before that.
+
+        ** No activities found to run, monkey aborted.
+        """)))
+        try write("exit 3")
+        let died = await tool.perform(.start, on: app, device: "S", sdk: sdk, despiteLease: false)
+        XCTAssertEqual(died, .failure(.deviceCommandStopped))
+        let unknown = await tool.foregroundApp(on: "S", sdk: sdk)
+        XCTAssertEqual(unknown, .failure(.noForegroundApp))
+    }
+
+    func testOpensLinks() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/open-link.json""#)
+        let link = try XCTUnwrap(AndroidDeepLink(uri: "https://a.example/?x=1&y=2", targetPackageID: "com.a"))
+        try await tool.open(link, on: "S", sdk: sdk, despiteLease: true).get()
+        XCTAssertEqual(
+            try text("arguments"),
+            "open-link\n--sdk=/my sdk\n--device=S\n--ignore-lease\n--package=com.a\n--\nhttps://a.example/?x=1&y=2\n"
+        )
+    }
+
+    func testChangesSettings() async throws {
+        try write(#"printf '%s ' "$@" >"$folder/arguments"; cat "$contract/device-set.json""#)
+        for setting in AndroidDeviceSettingAction.allCases {
+            let words = switch setting {
+            case .openSystemSettings: "open-settings"
+            case .toggleDarkTheme: "set dark-theme toggle"
+            case .enableDarkTheme: "set dark-theme on"
+            case .enableLightTheme: "set dark-theme off"
+            case .enableGestureNavigation: "set navigation gestures"
+            case .enableThreeButtonNavigation: "set navigation buttons"
+            case .showLayoutBounds: "set layout-bounds on"
+            case .hideLayoutBounds: "set layout-bounds off"
+            case .showGPURenderingBars: "set gpu-bars on"
+            case .hideGPURenderingBars: "set gpu-bars off"
+            }
+            try await tool.change(setting, on: "S", sdk: sdk, despiteLease: false).get()
+            XCTAssertEqual(try text("arguments"), "device \(words) --sdk=/my sdk --device=S ")
+        }
+        for (step, advice) in [
+            ("read", "\n\nTry changing it in Android Settings."),
+            ("unsupported", "\n\nChoose another navigation mode."), ("set", ""),
+        ] {
+            let error = #"{"code":"DEVICE_SETTING_FAILED","message":"No.","details":{"step":"\#(step)"}}"#
+            try write(#"echo '{"protocolVersion":1,"ok":false,"error":\#(error)}'; exit 1"#)
+            let result = await tool.change(.toggleDarkTheme, on: "S", sdk: sdk, despiteLease: false)
+            guard case let .failure(error) = result else { return XCTFail("It should have failed") }
+            XCTAssertEqual(error.message, "No.\(advice)")
+        }
+        try write(#"cat "$contract/device-set-failed.json"; exit 1"#)
+        let failed = await tool.change(.showLayoutBounds, on: "S", sdk: sdk, despiteLease: false)
+        guard case let .failure(error) = failed else { return XCTFail("It should have failed") }
+        XCTAssertEqual(error, CommandLineToolError(
+            code: "DEVICE_SETTING_FAILED",
+            message: "The setting is saved, but running apps were not told. Restart an app to see it there."
+        ))
+    }
+
+    func testInstallsAPKs() async throws {
+        let archive = AndroidPackageArchive(fileURL: URL(fileURLWithPath: "/my apps/a.apk"))
+        for (opens, options) in [(true, "--open\n"), (false, "")] {
+            try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/install.json""#)
+            let result = await tool.install(archive, on: "-S", sdk: sdk, opensApp: opens, despiteLease: false)
+            XCTAssertEqual(result, .success(.opened))
+            XCTAssertEqual(try text("arguments"), "install\n--sdk=/my sdk\n--device=-S\n\(options)--\n/my apps/a.apk\n")
+        }
+        for (script, expected) in [
+            (#"echo '{"protocolVersion":1,"ok":true,"data":{"file":"/a.apk","open":null}}'"#, Result.success(InstalledPackage.installed)),
+            (
+                #"echo '{"protocolVersion":1,"ok":true,"data":{"file":"/a.apk","open":{"opened":null,"code":"TIMEOUT","message":"Installed. It may be open."}}}'"#,
+                .success(.notOpened("Installed. It may be open."))
+            ),
+            (#"cat "$contract/install-not-opened.json""#, .success(.notOpened(
+                "Installed, but not opened. Android could not open com.example.\n\nError: Activity class does not exist."
+            ))),
+            (#"cat "$contract/install-failed.json"; exit 1"#, .failure(CommandLineToolError(code: "INSTALL_FAILED", message: """
+            PHONE1 refused the app: INSTALL_FAILED_VERSION_DOWNGRADE.
+
+            Performing Streamed Install
+
+            adb: failed to install /work/a.apk: Failure [INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected]
+            """))),
+            ("exit 3", .failure(.deviceCommandStopped)),
+        ] {
+            try write(script)
+            let result = await tool.install(archive, on: "S", sdk: sdk, opensApp: true, despiteLease: false)
+            XCTAssertEqual(result, expected, script)
+        }
+    }
+
     // MARK: Capture settings
 
     func testReadsAndChangesTheCaptureSettings() async throws {
