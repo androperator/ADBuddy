@@ -67,11 +67,12 @@ app_relative_path() {
 }
 
 path_type() {
-  # The command-line tool is not part of the Mac app yet.
-  if [[ "$1" == docs/cli.md ]]; then
-    printf 'infra'
-    return
-  fi
+  # The app includes the command-line tool, whose own guide is for people who install it alone.
+  case "$1" in
+    docs/cli.md) printf 'infra'; return ;;
+    crates/*/src/**) printf 'src'; return ;;
+    Cargo.toml|Cargo.lock|crates/*/Cargo.toml) printf 'config'; return ;;
+  esac
   case "$(app_relative_path "$1")" in
     Tests/**|.agents/**|.github/**|scripts/**|docs/internal/**|CHANGELOG.md)
       printf 'infra' ;;
@@ -147,6 +148,14 @@ while IFS= read -r sha; do
     case "$type" in
       src|generated|config)
         case "$(app_relative_path "$path")" in
+          crates/**|Cargo.toml|Cargo.lock)
+            has_app=1
+            has_mcp=1
+            has_named_surface=1
+            if [[ "$type" == "src" ]]; then
+              has_src_in_surface=1
+            fi
+            ;;
           Sources/ADBuddy/**|Sources/ADBuddyCore/**|Resources/**|vendor/**|Package.swift|VERSION)
             has_app=1
             case "$(app_relative_path "$path")" in Sources/ADBuddyCore/**) has_mcp=1 ;; esac

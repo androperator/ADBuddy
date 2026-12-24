@@ -7,6 +7,10 @@
   `apps/mac/Package.swift`;
 - CMake, pkg-config, Python 3, and network access for the first bundled recorder
   build; see [recording-backend.md](recording-backend.md);
+- Rust, from [rustup](https://rustup.rs), for the bundled `adbuddy` command. Release
+  packaging also needs both Mac targets:
+  `rustup target add aarch64-apple-darwin x86_64-apple-darwin`,
+  and Rosetta on Apple silicon, to run the Intel command once;
 - an Android SDK containing `platform-tools/adb` for live-device checks;
 - externally installed Node.js 24+ for emulator creation and deletion.
 
@@ -64,8 +68,11 @@ on every pull request update and on pushes to `main`. It uses a standard
 check name is `macOS tests`; GitHub branch protection requires this check to
 pass before merging into `main`. New commits cancel superseded test runs.
 
+`Bundled CLI` puts the `adbuddy` command into an empty app for both architectures, signs it
+ad hoc, and runs `apps/mac/scripts/check_command_line.sh` on Apple silicon and Intel.
+
 These checks compile the app, core library, and MCP helper, but do not package
-or launch the app, build the bundled recorder, or verify live Android behavior.
+or launch the whole app, build the bundled recorder, or verify live Android behavior.
 No signing credentials or connected devices are required.
 
 Manual checks live with the features they verify:

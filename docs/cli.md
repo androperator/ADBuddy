@@ -370,7 +370,8 @@ adb shell getprop ro.build.version.sdk
 
 - `guard path` makes the folder with the guard, beside the `adbuddy` program, and gives its
   name in `folder`. It changes no settings. Put the folder first on the `PATH` of the agents and
-  scripts that should be held to their leases. Leases work without it too.
+  scripts that should be held to their leases. Leases work without it too. The `adbuddy` inside
+  the Mac app refuses, because a new file would break the app's signature.
 - `guard status` says what `adb` means in the shell that runs it: `active`, `adb` (the first on
   the `PATH`), `folder` (`null` until `guard path` made it) and `real` (the `adb` that the guard
   would run, found [as usual](#finding-adb)).

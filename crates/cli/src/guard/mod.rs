@@ -298,6 +298,14 @@ pub fn path() -> adbuddy_core::Result<Value> {
     }
     let host = Host::from_process();
     let folder = folder(&host)?;
+    if is_inside_app(&folder) {
+        // An app with a file more than it was signed with no longer opens.
+        return Err(Error::new(
+            Code::OutputFailed,
+            "This adbuddy is part of an app, which must stay as it is. Use an adbuddy that was installed on its own.",
+        )
+        .with("path", folder.to_string_lossy()));
+    }
     let link = folder.join("adb");
     let failed = |message: String| {
         Error::new(Code::OutputFailed, message).with("path", folder.to_string_lossy())
@@ -340,6 +348,14 @@ pub fn status() -> adbuddy_core::Result<Value> {
         "folder": folder.join("adb").exists().then(|| folder.to_string_lossy().into_owned()),
         "real": Adb::locate(&Choice::default(), &host).ok(),
     }))
+}
+
+fn is_inside_app(folder: &Path) -> bool {
+    folder.ancestors().any(|it| {
+        it.ends_with("Contents")
+            && (it.parent().and_then(Path::extension))
+                .is_some_and(|it| it.eq_ignore_ascii_case("app"))
+    })
 }
 
 fn own_program(host: &Host) -> Option<PathBuf> {

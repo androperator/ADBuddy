@@ -159,7 +159,7 @@ final class EmulatorLeaseTests: XCTestCase {
             let detail = store.feedback?.detail ?? ""
             XCTAssertTrue(detail.hasPrefix("Pixel was already running but is not responding, so \(expected)."), detail)
         }
-        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: RecordingTools(), leases: control(helper))
+        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: RecordingTools(), deviceList: TestDeviceList(), leases: control(helper))
         do {
             _ = try await service.startEmulator(named: "Pixel", mode: .quickBoot)
             XCTFail("A start that did not happen was reported as done")
@@ -319,7 +319,7 @@ final class EmulatorLeaseTests: XCTestCase {
 
     func testStopDeleteAndMCPNeverFallBackToTheSDKEither() async throws {
         let tools = RecordingTools()
-        tools.devices = "emulator-5554\tdevice\n"
+        let list = TestDeviceList([.emulator(avd: "Pixel")])
         let store = makeStore(nil, tools)
         store.registerCreatedVirtualDevice(name: "Pixel")
         store.updateRunningStatus(using: [emulator()], sdk: stock)
@@ -333,7 +333,7 @@ final class EmulatorLeaseTests: XCTestCase {
         await deleting.confirmDelete(deleting.virtualDevices[0])
         XCTAssertEqual(deleting.deletionError, "Node missing")
 
-        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, leases: control(nil))
+        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, deviceList: list, leases: control(nil))
         for action in [
             { try await service.startEmulator(named: "Pixel", mode: .quickBoot) }, { try await service.stopEmulator(serial: "emulator-5554") },
         ] as [() async throws -> Data] {
@@ -353,8 +353,8 @@ final class EmulatorLeaseTests: XCTestCase {
         let helper = FakeHelper { _, _ in failed("LEASE_HELD", "{}") }
         let tools = RecordingTools()
         // The MCP service launches through the real launcher, so only an emulator that already runs is started here.
-        tools.devices = "emulator-5554\tdevice\n"
-        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, leases: control(helper))
+        let list = TestDeviceList([.emulator(avd: "Pixel")])
+        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, deviceList: list, leases: control(helper))
         let started = try JSONSerialization.jsonObject(with: await service.startEmulator(named: "Pixel", mode: .quickBoot)) as? [String: String]
         XCTAssertEqual(started, ["name": "Pixel", "mode": "quick_boot", "serial": "emulator-5554", "state": "running"])
         let stopped = try JSONSerialization.jsonObject(with: await service.stopEmulator(serial: "emulator-5554")) as? [String: String]
@@ -439,10 +439,11 @@ final class EmulatorLeaseTests: XCTestCase {
                 : failed("LEASE_HELD", #"{"avd":"Pixel","holder":{"purpose":"tests"}}"#)
         }
         let tools = RecordingTools()
-        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, leases: control(helper))
+        let list = TestDeviceList()
+        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, deviceList: list, leases: control(helper))
         let started = try JSONSerialization.jsonObject(with: await service.startEmulator(named: "Pixel", mode: .coldBoot)) as? [String: String]
         XCTAssertEqual(started, ["name": "Pixel", "mode": "cold_boot", "serial": "emulator-5556", "state": "running"])
-        tools.devices = "emulator-5556\tdevice\n"
+        list.send(.success([.emulator(serial: "emulator-5556", avd: "Pixel")]))
         do {
             _ = try await service.stopEmulator(serial: "emulator-5556")
             XCTFail("A leased emulator was stopped")
@@ -458,9 +459,9 @@ final class EmulatorLeaseTests: XCTestCase {
 
     func testMCPAsksTheHelperAboutAnEmulatorThatAlreadyRuns() async throws {
         let tools = RecordingTools()
-        tools.devices = "emulator-5554\tdevice\n"
+        let list = TestDeviceList([.emulator(avd: "Pixel")])
         let held = FakeHelper { _, _ in failed("LEASE_HELD", #"{"avd":"Pixel","holder":{"purpose":"tests"}}"#) }
-        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, leases: control(held))
+        let service = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, deviceList: list, leases: control(held))
         do {
             _ = try await service.startEmulator(named: "Pixel", mode: .quickBoot)
             XCTFail("Another task's emulator was handed over")
@@ -468,7 +469,7 @@ final class EmulatorLeaseTests: XCTestCase {
             XCTAssertEqual((error as? EmulatorCreationError)?.code, "LEASE_HELD")
         }
         let free = FakeHelper { _, _ in ok(#"{"avdName":"Pixel","serial":"emulator-5554","booted":true,"started":false}"#) }
-        let freeService = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, leases: control(free))
+        let freeService = ADBuddyMCPService(sdkLocator: locator(), processRunner: tools, deviceList: list, leases: control(free))
         let started = try JSONSerialization.jsonObject(with: await freeService.startEmulator(named: "Pixel", mode: .quickBoot)) as? [String: String]
         XCTAssertEqual(started?["serial"], "emulator-5554")
         // Otherwise an agent could take it for its own and stop it when it finishes.
@@ -536,7 +537,7 @@ final class EmulatorLeaseTests: XCTestCase {
     }
 
     private func emulator() -> AndroidDevice {
-        ADBDeviceParser.parse("List of devices attached\nemulator-5554\tdevice\n").first!
+        .emulator(avd: "Pixel")
     }
 
     private func wait(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
@@ -594,19 +595,13 @@ private final class RecordingTools: ProcessRunning, ApplicationProcessLaunching,
     private let lock = NSLock()
     private var ran: [[String]] = []
     private var launched: [[String]] = []
-    private var deviceLines = ""
 
     var commands: [[String]] { lock.withLock { ran } }
     var launches: [[String]] { lock.withLock { launched } }
-    var devices: String {
-        get { lock.withLock { deviceLines } }
-        set { lock.withLock { deviceLines = newValue } }
-    }
 
     func run(executablePath: String, arguments: [String]) async -> ProcessResult {
-        let devices = lock.withLock { ran.append(arguments); return deviceLines }
+        lock.withLock { ran.append(arguments) }
         if arguments == ["-list-avds"] { return result("Pixel\n", 0) }
-        if arguments.first == "devices" { return result("List of devices attached\n\(devices)", 0) }
         return result("Pixel\nOK\n", 0)
     }
 

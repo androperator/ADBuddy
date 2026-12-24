@@ -1,0 +1,1 @@
+{"protocolVersion":1,"ok":false,"error":{"code":"ADB_FAILED","message":"adb exited with status 1.","details":{"adbOutput":"cannot connect to daemon","exitCode":1}}}

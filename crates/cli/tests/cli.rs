@@ -1271,7 +1271,7 @@ impl Watch {
     fn unread(scenario: &str) -> Self {
         let fixture = Fixture::new(&format!(
             "if [ \"$1\" = track-devices ]; then echo $$ >\"$folder/pid\"; \
-             exec cat \"$folder/feed\"; fi\n{scenario}"
+             exec <\"$folder/feed\"; echo yes >\"$folder/opened\"; exec cat; fi\n{scenario}"
         ));
         let feed = std::ffi::CString::new(fixture.path("feed").to_str().unwrap()).unwrap();
         // SAFETY: the path is a terminated string.
@@ -1291,8 +1291,12 @@ impl Watch {
 
     /// Waits until adb runs. It ends when the result is dropped, as if its server had.
     fn server(&self) -> File {
+        let _ = fs::remove_file(self.fixture.path("opened"));
         let feed = self.fixture.path("feed");
-        OpenOptions::new().write(true).open(feed).unwrap()
+        let server = OpenOptions::new().write(true).open(feed).unwrap();
+        // If this end were closed before the other is open, macOS could leave that waiting.
+        self.fixture.wait_for("opened");
+        server
     }
 
     #[track_caller]
@@ -1444,6 +1448,69 @@ fn watch_has_the_same_devices_as_the_list() {
     let listed = Fixture::listing(&devices, &scenario).run(&["devices"]);
     assert_eq!(watched["devices"], listed.data()["devices"]);
     assert_eq!(watched["adb"]["source"], listed.data()["adb"]["source"]);
+}
+
+/// Compares an answer with the saved one that the Mac app's tests read, so that both stay
+/// in step. After an intended change, copy the new text from the failure into the file.
+#[track_caller]
+fn matches_contract(fixture: &Fixture, name: &str, answer: &str) {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/contract")
+        .join(name);
+    let adb = fixture.path("adb");
+    let answer = answer.replace(adb.to_str().unwrap(), "/sdk/platform-tools/adb");
+    let saved = fs::read_to_string(&file).unwrap_or_default();
+    assert!(answer == saved, "{} should be:\n{answer}", file.display());
+}
+
+const CONTRACT_DEVICES: [&str; 5] = [
+    "PHONE1 device usb:1-1 product:p model:Pixel_9 device:d transport_id:1",
+    "PHONE2 unauthorized usb:1-2 transport_id:2",
+    "emulator-5554 device product:s model:sdk_gphone64 device:emu64a transport_id:3",
+    "emulator-5556 offline transport_id:4",
+    "emulator-5560 device product:x model:droidsim device:droidsim transport_id:5",
+];
+const CONTRACT_IDENTITIES: &str = "case \"$*\" in
+*5554*name) printf 'Tablet\nOK\n';;
+*5554*path) printf '/avds/Tablet.avd\nOK\n';;
+*5560*) echo adbuddy-com.example-tablet;;
+*) echo 'error: device offline' >&2; exit 1;;
+esac";
+
+#[test]
+fn devices_match_the_contract() {
+    let fixture = Fixture::listing(&CONTRACT_DEVICES, CONTRACT_IDENTITIES);
+    let output = fixture.command(&["devices"]).output().unwrap();
+    let answer = String::from_utf8(output.stdout).unwrap();
+    matches_contract(&fixture, "devices.json", &answer);
+
+    let failing = Fixture::new("echo 'cannot connect to daemon' >&2; exit 1");
+    let output = failing.command(&["devices"]).output().unwrap();
+    let answer = String::from_utf8(output.stdout).unwrap();
+    matches_contract(&failing, "devices-failed.json", &answer);
+}
+
+#[test]
+fn watched_devices_match_the_contract() {
+    let mut watch = Watch::new(CONTRACT_IDENTITIES);
+    let mut adb = watch.server();
+    let mut answer = String::new();
+    let mut hear = |watch: &Watch| {
+        answer += &watch.lines.recv_timeout(LONG).unwrap();
+        answer += "\n";
+    };
+    adb.write_all(&list(&CONTRACT_DEVICES)).unwrap();
+    hear(&watch);
+    drop(adb);
+    hear(&watch);
+    watch.server().write_all(&list(&[])).unwrap();
+    hear(&watch);
+    // That server ends too, which may be told before the end.
+    drop(watch.child.stdin.take());
+    let last = watch.lines.iter().find(|line| line.contains("\"ok\""));
+    answer += &last.unwrap();
+    answer += "\n";
+    matches_contract(&watch.fixture, "devices-watch.jsonl", &answer);
 }
 
 #[test]

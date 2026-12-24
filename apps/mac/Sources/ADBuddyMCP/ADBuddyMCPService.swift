@@ -44,6 +44,7 @@ enum ADBuddyMCPServiceError: LocalizedError, Sendable {
 actor ADBuddyMCPService {
     private let sdkLocator: AndroidSDKLocator
     private let processRunner: any ProcessRunning
+    private let deviceList: any DeviceListing
     private let leases: EmulatorLeaseControl
     private var recordings: [String: ManagedRecording] = [:]
     private var stoppingRecordingIDs = Set<String>()
@@ -51,10 +52,12 @@ actor ADBuddyMCPService {
     init(
         sdkLocator: AndroidSDKLocator = AndroidSDKLocator(),
         processRunner: any ProcessRunning = ProcessRunner(),
+        deviceList: any DeviceListing = CommandLineTool(),
         leases: EmulatorLeaseControl
     ) {
         self.sdkLocator = sdkLocator
         self.processRunner = processRunner
+        self.deviceList = deviceList
         self.leases = leases
     }
 
@@ -81,7 +84,7 @@ actor ADBuddyMCPService {
             throw ADBuddyMCPServiceError.emulatorFailure(failure)
         }
 
-        let runningDevices = await service.runningVirtualDevices(in: devices)
+        let runningDevices = devices.runningVirtualDevices
         return try encodedPayload(["emulators": virtualDevices.map { virtualDevice in
             var result: [String: Any] = ["name": virtualDevice.name]
             if let device = runningDevices[virtualDevice.name] {
@@ -120,7 +123,7 @@ actor ADBuddyMCPService {
             return try encodedPayload(payload)
         }
 
-        if let runningDevice = await service.runningVirtualDevices(in: devices)[name] {
+        if let runningDevice = devices.runningVirtualDevices[name] {
             AppLogger.emulator.info("MCP emulator start resolved to an already-running AVD")
             return try encodedPayload([
                 "name": name,
@@ -168,10 +171,6 @@ actor ADBuddyMCPService {
     func takeScreenshot(serial: String) async throws -> Data {
         let (sdk, devices) = try await resolvedSDKAndDevices()
         let device = try usableDevice(serial: serial, from: devices)
-        let mediaDevice = await AndroidEmulatorService(
-            sdk: sdk,
-            processRunner: processRunner
-        ).deviceWithUserFacingName(device)
         let destination = ADBuddySharedPreferences.mediaDestination()
         AppLogger.screenshot.info("MCP screenshot capture requested")
         let result = await ScreenshotService(
@@ -179,7 +178,7 @@ actor ADBuddyMCPService {
             sdkRootPath: sdk.rootPath,
             processRunner: processRunner
         ).capture(
-            device: mediaDevice,
+            device: device,
             destination: destination,
             framing: ADBuddySharedPreferences.screenshotFramingOptions(),
             output: ADBuddySharedPreferences.screenshotOutputOptions()
@@ -217,16 +216,12 @@ actor ADBuddyMCPService {
 
         let (sdk, devices) = try await resolvedSDKAndDevices()
         let device = try usableDevice(serial: serial, from: devices)
-        let mediaDevice = await AndroidEmulatorService(
-            sdk: sdk,
-            processRunner: processRunner
-        ).deviceWithUserFacingName(device)
         let options = try recordingOptions(
             bitRateMegabitsPerSecond: bitRateMegabitsPerSecond,
             resolutionPercentage: resolutionPercentage,
             showsTaps: showsTaps
         )
-        let session = ScreenRecordingSession(device: mediaDevice)
+        let session = ScreenRecordingSession(device: device)
         let readiness = RecordingReadiness()
         let recordingService = ScreenRecordingService(
             adbPath: sdk.adbPath,
@@ -346,15 +341,11 @@ actor ADBuddyMCPService {
 
     private func resolvedSDKAndDevices() async throws -> (AndroidSDK, [AndroidDevice]) {
         let sdk = try resolvedSDK()
-        let result = await ADBClient(adbPath: sdk.adbPath, processRunner: processRunner).listDevices()
-        switch result {
+        switch await deviceList.devices(sdk: sdk) {
         case .success(let devices):
             return (sdk, devices)
         case .failure(let error):
-            switch error {
-            case .commandFailed(let message):
-                throw ADBuddyMCPServiceError.adbFailure(message)
-            }
+            throw ADBuddyMCPServiceError.adbFailure(error.message)
         }
     }
 

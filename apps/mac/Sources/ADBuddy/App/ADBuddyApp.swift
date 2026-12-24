@@ -16,8 +16,11 @@ struct ADBuddyApp: App {
         UserDefaults.standard.set(false, forKey: "NSFullScreenMenuItemEverywhere")
         let preferences = AppPreferences()
         _preferences = State(initialValue: preferences)
-        _deviceStore = State(initialValue: DeviceStore(preferences: preferences))
-        _emulatorStore = State(initialValue: EmulatorStore(leases: .system))
+        let deviceStore = DeviceStore(preferences: preferences)
+        let emulatorStore = EmulatorStore(leases: .system)
+        emulatorStore.follow(deviceStore)
+        _deviceStore = State(initialValue: deviceStore)
+        _emulatorStore = State(initialValue: emulatorStore)
         _apkInstallationStore = State(initialValue: APKInstallationStore())
         AppLogger.lifecycle.info("ADBuddy launch requested")
     }

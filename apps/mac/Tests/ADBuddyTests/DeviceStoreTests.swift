@@ -6,42 +6,104 @@ import XCTest
 
 @MainActor
 final class DeviceStoreTests: XCTestCase {
-    func testEmulatorNameSurvivesOfflineStateButClearsOnDisconnect() async {
-        let runner = ScriptedDeviceStoreProcessRunner(results: [
-            successfulResult(standardOutput: "List of devices attached\nemulator-5556 device model:sdk_gphone64_arm64\n"),
-            successfulResult(standardOutput: "Pixel_9\nOK\n"),
-            successfulResult(standardOutput: "List of devices attached\nemulator-5556 offline\n"),
-            successfulResult(standardOutput: "List of devices attached\n"),
-            successfulResult(standardOutput: "List of devices attached\nemulator-5556 offline\n"),
-        ])
-        let store = makeDeviceStore(processRunner: runner)
-        for expected in [["Pixel_9 connected"], ["Pixel_9 offline"], [], ["emulator-5556 offline"]] {
-            store.refreshFromPolling()
-            await wait(for: "\(expected)") {
-                store.devices.map { "\($0.displayName) \($0.connectionState)" } == expected
-            }
-        }
+    func testShowsEveryUpdateOfTheDeviceList() async {
+        let list = TestDeviceList()
+        let store = makeDeviceStore(deviceList: list)
+        store.start()
+        await wait(for: "a request") { list.requests.count == 1 }
+        XCTAssertEqual(store.status, .loading)
+
+        list.send(.success([.phone(), .emulator(avd: "Tablet")]))
+        await wait(for: "two devices") { store.devices.map(\.displayName) == ["Pixel 9", "Tablet"] }
+        XCTAssertEqual(store.status, .devicesAvailable)
+        XCTAssertEqual(store.resolvedSDK?.rootPath, "/SDK")
+
+        list.send(.success([]))
+        await wait(for: "no devices") { store.status == .noDevices }
+        XCTAssertEqual(store.devices, [])
+        XCTAssertEqual(list.requests.count, 1)
     }
 
-    func testUsesOneSecondAutomaticRefreshInterval() {
-        XCTAssertEqual(DeviceStore.automaticRefreshInterval, .seconds(1))
-    }
-
-    func testPollingRefreshUpdatesDeviceState() async {
-        let store = makeDeviceStore()
-
-        store.refreshFromPolling()
-
-        await waitForDeviceRefresh(in: store)
-        XCTAssertNotEqual(store.status, .loading)
-    }
-
-    func testUnchangedPollingRefreshDoesNotInvalidateDevicePresentation() async {
-        let store = makeDeviceStore()
-        store.refreshFromPolling()
+    func testShowsAFailureUntilTheNextList() async {
+        let list = TestDeviceList([.phone()])
+        let store = makeDeviceStore(deviceList: list)
+        store.start()
         await waitForDeviceRefresh(in: store)
 
-        let changeExpectation = expectation(description: "unchanged polling refresh")
+        list.send(.failure(.init(code: "ADB_FAILED", message: "adb exited with status 1.")))
+        await wait(for: "the failure") { store.status == .adbFailure("adb exited with status 1.") }
+        XCTAssertEqual(store.devices, [])
+
+        list.send(.success([.phone()]))
+        await wait(for: "the device") { store.status == .devicesAvailable }
+    }
+
+    func testAsksAgainWhenTheDeviceListStops() async {
+        let list = TestDeviceList([.phone()])
+        let store = makeDeviceStore(deviceList: list, retryDelay: .milliseconds(10))
+        store.start()
+        await waitForDeviceRefresh(in: store)
+
+        list.end()
+        await wait(for: "another request") { list.requests.count == 2 }
+        list.send(.success([.phone(name: "Pixel 10")]))
+        await wait(for: "the new list") { store.devices.map(\.displayName) == ["Pixel 10"] }
+    }
+
+    func testFollowsAnotherSDKOnceItIsTheOneToUse() async {
+        let list = TestDeviceList([.phone()])
+        let installed = SDKFolders(["/old"])
+        let store = DeviceStore(
+            sdkLocator: AndroidSDKLocator(
+                environment: ["ANDROID_HOME": "/new", "ANDROID_SDK_ROOT": "/old"],
+                homeDirectoryPath: "/Users/example",
+                pathExists: { installed.contain($0) },
+                isExecutable: { installed.contain($0.replacingOccurrences(of: "/platform-tools/adb", with: "")) }
+            ),
+            processRunner: ScriptedDeviceStoreProcessRunner(results: []),
+            deviceList: list,
+            mediaClipboard: TestMediaClipboard(),
+            mediaNotifier: TestMediaNotifier()
+        )
+        store.followDevicesOfCurrentSDK()
+        await waitForDeviceRefresh(in: store)
+        store.followDevicesOfCurrentSDK()
+        XCTAssertEqual(list.requests.map(\.rootPath), ["/old"])
+
+        installed.set(["/old", "/new"])
+        store.followDevicesOfCurrentSDK()
+        await wait(for: "the new SDK") { store.resolvedSDK?.rootPath == "/new" }
+        XCTAssertEqual(list.requests.map(\.rootPath), ["/old", "/new"])
+        await wait(for: "the end of the old list") { list.cancellations == 1 }
+
+        installed.set([])
+        store.followDevicesOfCurrentSDK()
+        XCTAssertEqual(store.status, .sdkUnavailable(.sdkNotFound))
+        XCTAssertEqual(store.devices, [])
+        XCTAssertNil(store.resolvedSDK)
+        await wait(for: "the end of the new list") { list.cancellations == 2 }
+    }
+
+    func testStoppingEndsTheDeviceList() async {
+        let list = TestDeviceList([.phone()])
+        let store = makeDeviceStore(deviceList: list)
+        store.start()
+        await waitForDeviceRefresh(in: store)
+
+        store.stop()
+        await wait(for: "the end of the list") { list.cancellations == 1 }
+
+        store.start()
+        await wait(for: "a new request") { list.requests.count == 2 }
+    }
+
+    func testAnUnchangedListDoesNotInvalidateDevicePresentation() async {
+        let list = TestDeviceList([.phone()])
+        let store = makeDeviceStore(deviceList: list)
+        store.start()
+        await waitForDeviceRefresh(in: store)
+
+        let changeExpectation = expectation(description: "unchanged list")
         changeExpectation.isInverted = true
         withObservationTracking {
             _ = store.devices
@@ -50,14 +112,13 @@ final class DeviceStoreTests: XCTestCase {
             changeExpectation.fulfill()
         }
 
-        store.refreshFromPolling()
+        list.send(.success([.phone()]))
 
         await fulfillment(of: [changeExpectation], timeout: 0.1)
     }
 
     func testLoadsDisplayDetailsForAUsableDevice() async throws {
         let runner = ScriptedDeviceStoreProcessRunner(results: [
-            successfulResult(standardOutput: "List of devices attached\nserial\tdevice model:Pixel_9\n"),
             successfulResult(standardOutput: "16\n"),
             successfulResult(standardOutput: "36\n"),
             successfulResult(standardOutput: "Physical size: 1080x2400\n"),
@@ -66,7 +127,7 @@ final class DeviceStoreTests: XCTestCase {
             successfulResult(),
         ])
         let store = makeDeviceStore(processRunner: runner)
-        store.refreshFromPolling()
+        store.start()
         await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
 
@@ -89,7 +150,6 @@ final class DeviceStoreTests: XCTestCase {
         XCTAssertEqual(
             invocations,
             [
-                ["devices", "-l"],
                 ["-s", "serial", "shell", "getprop", "ro.build.version.release"],
                 ["-s", "serial", "shell", "getprop", "ro.build.version.sdk"],
                 ["-s", "serial", "shell", "wm", "size"],
@@ -102,14 +162,13 @@ final class DeviceStoreTests: XCTestCase {
 
     func testRunsForegroundAppActionAndReportsTheResolvedPackage() async throws {
         let runner = ScriptedDeviceStoreProcessRunner(results: [
-            successfulResult(standardOutput: "List of devices attached\nserial\tdevice model:Pixel_9\n"),
             successfulResult(
                 standardOutput: "mResumedActivity: ActivityRecord{123 u0 com.example.app/.MainActivity t42}\n"
             ),
             successfulResult(),
         ])
         let store = makeDeviceStore(processRunner: runner)
-        store.refreshFromPolling()
+        store.start()
         await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
 
@@ -129,7 +188,6 @@ final class DeviceStoreTests: XCTestCase {
         XCTAssertEqual(
             invocations,
             [
-                ["devices", "-l"],
                 ["-s", "serial", "shell", "dumpsys", "activity", "activities"],
                 ["-s", "serial", "shell", "am", "force-stop", "com.example.app"],
             ]
@@ -138,13 +196,12 @@ final class DeviceStoreTests: XCTestCase {
 
     func testRequestsUninstallConfirmationForTheResolvedForegroundApp() async throws {
         let runner = ScriptedDeviceStoreProcessRunner(results: [
-            successfulResult(standardOutput: "List of devices attached\nserial\tdevice model:Pixel_9\n"),
             successfulResult(
                 standardOutput: "topResumedActivity=ActivityRecord{123 u0 com.example.app/.MainActivity t42}\n"
             ),
         ])
         let store = makeDeviceStore(processRunner: runner)
-        store.refreshFromPolling()
+        store.start()
         await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
 
@@ -162,11 +219,10 @@ final class DeviceStoreTests: XCTestCase {
 
     func testLaunchesDeepLinkOnTheSelectedDevice() async throws {
         let runner = ScriptedDeviceStoreProcessRunner(results: [
-            successfulResult(standardOutput: "List of devices attached\nserial\tdevice model:Pixel_9\n"),
             successfulResult(standardOutput: "Status: ok\nComplete\n"),
         ])
         let store = makeDeviceStore(processRunner: runner)
-        store.refreshFromPolling()
+        store.start()
         await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
         let deepLink = try XCTUnwrap(
@@ -187,7 +243,6 @@ final class DeviceStoreTests: XCTestCase {
         XCTAssertEqual(
             invocations,
             [
-                ["devices", "-l"],
                 [
                     "-s", "serial",
                     "shell", "am", "start", "-W",
@@ -201,12 +256,11 @@ final class DeviceStoreTests: XCTestCase {
 
     func testUpdatesTheSelectedDeviceSystemSetting() async throws {
         let runner = ScriptedDeviceStoreProcessRunner(results: [
-            successfulResult(standardOutput: "List of devices attached\nserial\tdevice model:Pixel_9\n"),
             successfulResult(),
             successfulResult(standardOutput: "Result: Parcel(NULL)"),
         ])
         let store = makeDeviceStore(processRunner: runner)
-        store.refreshFromPolling()
+        store.start()
         await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
 
@@ -224,7 +278,6 @@ final class DeviceStoreTests: XCTestCase {
         XCTAssertEqual(
             invocations,
             [
-                ["devices", "-l"],
                 [
                     "-s", "serial",
                     "shell", "setprop", "debug.hwui.profile", "visual_bars",
@@ -257,11 +310,12 @@ final class DeviceStoreTests: XCTestCase {
             preferences: preferences,
             sdkLocator: sdkLocator,
             processRunner: RecordingDeviceStoreProcessRunner(),
+            deviceList: TestDeviceList([.phone()]),
             mediaClipboard: mediaClipboard,
             mediaNotifier: TestMediaNotifier(),
             recordingCapture: TestScreenRecordingCapture(writesFile: true)
         )
-        store.refreshFromPolling()
+        store.start()
         await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
 
@@ -304,11 +358,12 @@ final class DeviceStoreTests: XCTestCase {
             preferences: preferences,
             sdkLocator: sdkLocator,
             processRunner: RecordingDeviceStoreProcessRunner(),
+            deviceList: TestDeviceList([.phone()]),
             mediaClipboard: mediaClipboard,
             mediaNotifier: notifier,
             recordingCapture: TestScreenRecordingCapture(writesFile: true, clipCount: 3)
         )
-        store.refreshFromPolling()
+        store.start()
         await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
 
@@ -364,12 +419,13 @@ final class DeviceStoreTests: XCTestCase {
             preferences: preferences,
             sdkLocator: sdkLocator,
             processRunner: RecordingDeviceStoreProcessRunner(),
+            deviceList: TestDeviceList([.phone()]),
             mediaClipboard: TestMediaClipboard(),
             mediaFinderRevealer: finderRevealer,
             mediaNotifier: TestMediaNotifier(),
             recordingCapture: TestScreenRecordingCapture(writesFile: true)
         )
-        store.refreshFromPolling()
+        store.start()
         await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
 
@@ -383,11 +439,15 @@ final class DeviceStoreTests: XCTestCase {
     }
 
     private func makeDeviceStore(
-        processRunner: any ProcessRunning = DeviceListProcessRunner()
+        processRunner: any ProcessRunning = ScriptedDeviceStoreProcessRunner(results: []),
+        deviceList: TestDeviceList = TestDeviceList([.phone()]),
+        retryDelay: Duration = .seconds(5)
     ) -> DeviceStore {
         DeviceStore(
             sdkLocator: sdkLocator,
             processRunner: processRunner,
+            deviceList: deviceList,
+            deviceListRetryDelay: retryDelay,
             mediaClipboard: TestMediaClipboard(),
             mediaNotifier: TestMediaNotifier()
         )
@@ -455,17 +515,13 @@ final class DeviceStoreTests: XCTestCase {
     }
 }
 
-private struct DeviceListProcessRunner: ProcessRunning {
-    func run(executablePath: String, arguments: [String]) async -> ProcessResult {
-        ProcessResult(
-            standardOutput: Data("List of devices attached\\nserial\\tdevice model:Pixel_9\\n".utf8),
-            standardError: Data(),
-            exitStatus: 0,
-            durationMilliseconds: 5,
-            failureDescription: nil,
-            wasCancelled: false
-        )
-    }
+private final class SDKFolders: @unchecked Sendable {
+    private let lock = NSLock()
+    private var paths: Set<String>
+
+    init(_ paths: Set<String>) { self.paths = paths }
+    func set(_ paths: Set<String>) { lock.withLock { self.paths = paths } }
+    func contain(_ path: String) -> Bool { lock.withLock { paths.contains(path) } }
 }
 
 private actor ScriptedDeviceStoreProcessRunner: ProcessRunning {
@@ -528,12 +584,6 @@ private final class RecordingMediaFinderRevealer: MediaFinderRevealing {
 
 private actor RecordingDeviceStoreProcessRunner: ProcessRunning {
     func run(executablePath: String, arguments: [String]) async -> ProcessResult {
-        if arguments == ["devices", "-l"] {
-            return successfulResult(
-                standardOutput: "List of devices attached\nserial\tdevice model:Pixel_9\n"
-            )
-        }
-
         if arguments.contains("exec-out") {
             return successfulResult(standardOutput: Self.validPNG)
         }

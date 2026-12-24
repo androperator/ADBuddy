@@ -221,6 +221,7 @@ PLIST
   python3 "$ROOT_DIR/scripts/sign_emulator_helper.py" "$APP_CONTENTS" "$SIGNING_IDENTITY"
   python3 "$ROOT_DIR/scripts/sign_emulator_tweaks.py" "$APP_CONTENTS" "$SIGNING_IDENTITY"
   "$ROOT_DIR/scripts/prepare_recording_backend.sh" "$APP_CONTENTS" "$variant"
+  "$ROOT_DIR/scripts/prepare_command_line.sh" "$APP_CONTENTS" "$variant"
   LICENSES_DIRECTORY="$APP_CONTENTS/Resources/Recording/Licenses"
   mkdir -p "$LICENSES_DIRECTORY"
   tar -xOf "$SOURCES_DIRECTORY/scrcpy-4.1.tar.gz" scrcpy-4.1/LICENSE > "$LICENSES_DIRECTORY/scrcpy.txt"
@@ -235,6 +236,8 @@ https://github.com/clawperator/adbuddy/releases/download/v$VERSION/$SOURCES_NAME
 The source archive is distributed alongside the app ZIP on the same release.
 See README.md and Licenses/ in this directory for notices and license texts.
 SOURCES
+  /usr/bin/codesign --force --options runtime "$TIMESTAMP_OPTION" --identifier "$BUNDLE_ID.command-line" \
+    --sign "$SIGNING_IDENTITY" "$APP_CONTENTS/Helpers/adbuddy"
   for architecture in "${ARCHITECTURES[@]}"; do
     /usr/bin/codesign --force --options runtime "$TIMESTAMP_OPTION" --sign "$SIGNING_IDENTITY" \
       "$APP_MACOS/scrcpy-$architecture"
@@ -247,6 +250,7 @@ SOURCES
     expected_architectures="$(printf '%s\n' "${ARCHITECTURES[@]}" | sort)"
     [[ "$actual_architectures" == "$expected_architectures" ]] || fail "unexpected architectures in $binary"
   done
+  "$ROOT_DIR/scripts/check_command_line.sh" "$APP_BUNDLE" "${ARCHITECTURES[@]}"
   /usr/bin/codesign --verify --deep --strict --verbose "$APP_BUNDLE"
 
   /usr/bin/ditto -c -k --keepParent --norsrc "$APP_BUNDLE" "$ARCHIVE_PATH"

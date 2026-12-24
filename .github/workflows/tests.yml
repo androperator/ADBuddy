@@ -33,3 +33,55 @@ jobs:
         run: python3 .agents/skills/release-notes-author/scripts/test_release_notes.py
       - name: Run unit tests
         run: scripts/test.sh
+
+  bundled-cli:
+    name: Bundled CLI
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Put the command into an empty app
+        run: |
+          app=shell/ADBuddy.app
+          mkdir -p "$app/Contents/MacOS"
+          cp /usr/bin/true "$app/Contents/MacOS/ADBuddy"
+          /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string ADBuddy' \
+            -c 'Add :CFBundleIdentifier string com.androperator.adbuddy' \
+            -c 'Add :CFBundlePackageType string APPL' "$app/Contents/Info.plist"
+          apps/mac/scripts/prepare_command_line.sh "$app/Contents" universal
+          codesign --force --options runtime --identifier com.androperator.adbuddy.command-line \
+            --sign - "$app/Contents/Helpers/adbuddy"
+          codesign --force --options runtime --sign - "$app"
+      - name: Check on Apple silicon
+        run: apps/mac/scripts/check_command_line.sh shell/ADBuddy.app arm64 x86_64
+      - name: Pack the app
+        run: ditto -c -k --keepParent --norsrc shell/ADBuddy.app shell/app.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-with-command
+          path: shell/app.zip
+          if-no-files-found: error
+
+  bundled-cli-intel:
+    name: Bundled CLI (Intel)
+    needs: bundled-cli
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: app-with-command
+          path: shell
+      - name: Check on Intel
+        run: |
+          ditto -x -k shell/app.zip shell
+          apps/mac/scripts/check_command_line.sh shell/ADBuddy.app arm64 x86_64

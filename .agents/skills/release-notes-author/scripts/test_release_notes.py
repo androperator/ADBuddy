@@ -82,6 +82,10 @@ class ReleaseNotesTests(unittest.TestCase):
             ("chore: helper", "apps/mac/vendor/emulator/manifest.json", "keep", "app"),
             ("docs: usage", "apps/mac/docs/mcp.md", "keep", "docs"),
             ("test: fixture", "apps/mac/Tests/ADBuddyTests/Test.swift", "drop:infra", None),
+            ("feat(cli): command", "crates/cli/src/main.rs", "keep", "app mcp"),
+            ("test(cli): command", "crates/cli/tests/cli.rs", "drop:infra", None),
+            ("chore: library", "Cargo.lock", "drop:no-src", "app mcp"),
+            ("chore: library", "crates/core/Cargo.toml", "drop:no-src", "app mcp"),
             ("chore: scripts", "apps/mac/scripts/tool.sh", "drop:infra", None),
             ("chore: config", "apps/mac/Package.swift", "drop:no-src", "app"),
         ]

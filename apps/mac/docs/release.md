@@ -23,7 +23,10 @@ macOS 14 or newer on Apple silicon and Intel Macs.
 
 The release build creates separate `arm64` and `x86_64` apps, plus a universal
 app containing both slices. Each app includes the `adbuddy-mcp` stdio helper in
-`Contents/MacOS` alongside the GUI executable. Package it in a versioned archive
+`Contents/MacOS` alongside the GUI executable, and the `adbuddy` command in
+`Contents/Helpers`, which both use. The command is built from this commit's Rust code,
+with its license texts in `Contents/Resources/CommandLine`. Its version comes from
+`Cargo.toml`, not `VERSION`. Package it in a versioned archive
 such as:
 
 ```text

@@ -141,39 +141,6 @@ public struct AndroidEmulatorService: Sendable {
         }
     }
 
-    public func runningVirtualDevices(in devices: [AndroidDevice]) async -> [String: AndroidDevice] {
-        var runningVirtualDevices: [String: AndroidDevice] = [:]
-
-        for device in devices where device.kind == .emulator && device.isUsable {
-            guard let virtualDeviceName = await virtualDeviceName(for: device) else {
-                continue
-            }
-
-            runningVirtualDevices[virtualDeviceName] = device
-        }
-
-        return runningVirtualDevices
-    }
-
-    /// Returns the configured AVD name reported by a running emulator.
-    ///
-    /// ADB's device list reports the system-image model (for example,
-    /// `sdk_gphone64_arm64`) rather than the name the developer gave the AVD.
-    /// Saved media uses this value when it is available.
-    public func virtualDeviceName(for device: AndroidDevice) async -> String? {
-        await ADBClient(adbPath: adbPath, processRunner: processRunner)
-            .virtualDeviceName(for: device)
-    }
-
-    /// Replaces an emulator's system-image model name with its configured AVD
-    /// name, while preserving the device serial and all ADB-facing metadata.
-    public func deviceWithUserFacingName(_ device: AndroidDevice) async -> AndroidDevice {
-        guard let virtualDeviceName = await virtualDeviceName(for: device) else {
-            return device
-        }
-        return device.replacingDisplayName(with: virtualDeviceName)
-    }
-
     public func stop(_ device: AndroidDevice) async -> AndroidEmulatorStopResult {
         let result = await processRunner.run(
             executablePath: adbPath,
@@ -230,10 +197,6 @@ public struct AndroidEmulatorService: Sendable {
 }
 
 enum AndroidEmulatorConsoleParser {
-    static func virtualDeviceName(from output: String) -> String? {
-        firstValue(from: output)
-    }
-
     static func firstValue(from output: String) -> String? {
         for rawLine in output.split(whereSeparator: \.isNewline) {
             let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
