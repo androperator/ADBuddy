@@ -352,11 +352,13 @@ fn does_not_offer_leases_yet() {
         ("LEASE_UNSUPPORTED_PLATFORM", "unsupportedPlatform")
     };
     // Not even if someone knows how the tests get them.
+    fixture.write("devices/made-for-tests", "");
     let mut command = fixture.command(&["lease", "status"]);
     command.env("ADBUDDY_TEST_LEASE_ROOT", fixture.path("devices"));
     let reply = Reply::from(command.output().unwrap());
     assert!(reply.error(code)["hint"].is_string());
-    assert!(!fixture.path("devices").exists());
+    let left = std::fs::read_dir(fixture.path("devices")).unwrap();
+    assert_eq!(left.count(), 1);
     let capabilities = fixture.run(&["capabilities"]);
     let leases = json!({ "available": false, "reason": reason });
     assert_eq!(capabilities.data()["leases"], leases);

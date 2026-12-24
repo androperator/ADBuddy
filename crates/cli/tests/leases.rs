@@ -33,6 +33,10 @@ impl Fixture {
                 answer(stream.unwrap(), &served.lock().unwrap());
             }
         });
+        // Without this it is refused.
+        let root = folder.path().join("devices");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("made-for-tests"), "").unwrap();
         Self {
             folder,
             adb_port,
@@ -241,6 +245,11 @@ fn shows_avds_and_says_what_a_launch_lacks() {
         "acquire --purpose tests --sdk nowhere",
         "ANDROID_SDK_TOOL_MISSING",
     );
+    // As from a variable with nothing in it.
+    let mut blank = fixture.command("acquire --purpose tests");
+    let reply = reply(blank.args(["--sdk", " "]));
+    assert_eq!(reply["error"]["code"], "ADB_INVALID");
+
     assert!(
         error["details"]["searched"][0]
             .as_str()
@@ -302,32 +311,22 @@ fn notes_who_leases_from_where() {
 }
 
 #[test]
-fn never_uses_the_real_leases() {
+fn uses_only_a_folder_made_for_tests() {
     let fixture = Fixture::new();
-    let real = std::env::home_dir().unwrap().join(".androperator/devices");
-    let link = fixture.folder.path().join("link");
-    std::os::unix::fs::symlink(real.ancestors().nth(2).unwrap(), &link).unwrap();
-    let home = real.ancestors().nth(2).unwrap();
-    for root in [
-        Path::new(""),
-        Path::new("devices"),
-        &real,
-        &home.join(".Androperator/Devices"),
-        &real.join("leases"),
-        home,
-        &link.join(".androperator/devices"),
-        // Another name for the same folder, and one that only leads there once made.
-        &Path::new("/System/Volumes/Data").join(real.strip_prefix("/").unwrap()),
-        &home.join("missing/../.androperator/devices"),
-        // The disk takes these for the same letters, once the folder is there.
-        &home.join(".androperator/device\u{17f}"),
-        &fixture.folder.path().join("device\u{17f}"),
-    ] {
-        // It only reads, in case this ever fails.
-        let mut command = fixture.command("check --lease 00000000");
-        let reply = reply(command.env("ADBUDDY_TEST_LEASE_ROOT", root));
-        assert_eq!(reply["error"]["code"], "LEASES_NOT_READY", "{root:?}");
+    // As the real one is.
+    let usual = fixture.folder.path().join(".androperator/devices");
+    std::fs::create_dir_all(usual.join("leases")).unwrap();
+    std::fs::write(usual.join("fleet.lock"), "").unwrap();
+    let missing = fixture.folder.path().join("missing");
+    for root in [Path::new(""), Path::new("devices"), &usual, &missing] {
+        for args in ["check --lease 00000000", "status", "maintenance on"] {
+            let mut command = fixture.command(args);
+            let reply = reply(command.env("ADBUDDY_TEST_LEASE_ROOT", root));
+            assert_eq!(reply["error"]["code"], "LEASES_NOT_READY", "{root:?}");
+        }
     }
+    assert_eq!(std::fs::read_dir(&usual).unwrap().count(), 2);
+    assert!(!missing.exists());
     let mut command = fixture.command("status");
     let reply = reply(command.env_remove("ADBUDDY_TEST_LEASE_ROOT"));
     assert_eq!(reply["error"]["code"], "LEASES_NOT_READY");

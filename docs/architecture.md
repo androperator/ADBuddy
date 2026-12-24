@@ -21,7 +21,8 @@ starting a program that is on record before it runs, and every lease operation.
 
 The released command does not offer leases until they are proven to work beside the older
 tool. The Cargo feature `test-leases` turns them on for tests, and then they work only in the
-folder that `ADBUDDY_TEST_LEASE_ROOT` names, never in the real one.
+folder that `ADBUDDY_TEST_LEASE_ROOT` names, and only if it has a file `made-for-tests` in
+it, which the real one never has.
 
 The lease files are shared with `@androperator/emulator` 0.4, so their fields, folder
 and lock cannot change while anyone still uses that. The tests in `crates/lease` run

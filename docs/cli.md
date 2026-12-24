@@ -244,7 +244,7 @@ adbuddy lease release --lease 1a2b3c4d
 | `ANDROID_SDK_TOOL_MISSING` | The SDK's emulator is in none of the places in `details.searched` |
 | `EMULATOR_BOOT_TIMEOUT` | Android was not up after `--boot-timeout`. `details.leaseKept` says whether the lease is still there |
 | `EMULATOR_START_FAILED` | The emulator did not run, or ended early. `details.log` is its output |
-| `LEASE_BOOT_UNCONFIRMED` | The emulator restarted or stopped answering just as it was to be handed over |
+| `LEASE_BOOT_UNCONFIRMED` | Android did not answer, or restarted while it was looked at |
 | `LEASE_CONFLICTING_RECORDS` | One AVD has several records |
 | `LEASE_CORRUPT_RECORD` | A record cannot be read. `details.file` names it |
 | `LEASE_ENDPOINT_MISMATCH` | The lease was made with another `adb` server |

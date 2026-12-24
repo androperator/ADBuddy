@@ -3,12 +3,19 @@
 use std::path::{Path, PathBuf};
 
 use crate::adb::{AdbSource as Source, Choice, absolute, is_program};
-use crate::host::Host;
+use crate::host::{Host, is_blank};
 use crate::{Code, Error, Result};
 
 /// The `emulator` that starts AVDs, of the SDK the caller chose or else the first found.
 pub fn emulator(choice: &Choice, host: &Host) -> Result<PathBuf> {
     const EMULATOR: &str = "emulator/emulator";
+    if choice
+        .sdk
+        .as_ref()
+        .is_some_and(|sdk| is_blank(sdk.as_os_str()))
+    {
+        return Err(Error::new(Code::AdbInvalid, "--sdk is blank."));
+    }
     let candidates = match &choice.sdk {
         Some(sdk) => vec![(sdk.join(EMULATOR), Source::SdkOption)],
         None => {

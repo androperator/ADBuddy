@@ -12,8 +12,8 @@ license = "Apache-2.0"
 workspace = true
 
 [features]
-# Offers leases, but only in the folder that ADBUDDY_TEST_LEASE_ROOT names. Released
-# programs are built without it.
+# Offers leases, but only in a folder made for tests, which ADBUDDY_TEST_LEASE_ROOT names.
+# Released programs are built without it.
 test-leases = []
 
 [dependencies]
