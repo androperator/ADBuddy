@@ -1,5 +1,8 @@
 //! Runs `adbuddy emulator`: beside leases where there are any, and without them elsewhere.
 
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use adbuddy_core::adb::{Adb, Choice, Session};
@@ -49,9 +52,39 @@ pub fn run(command: &Emulator) -> Result<Value> {
     }
     #[cfg(target_os = "macos")]
     if lease::is_supported() {
-        return beside_leases(command);
+        return beside_leases(command).map_err(explain);
     }
-    without_leases(command)
+    without_leases(command).map_err(explain)
+}
+
+/// Adds what the emulator itself said, if it ended early.
+fn explain(error: Error) -> Error {
+    let log = error.details.get("log").and_then(Value::as_str);
+    let has_exited = error.details.get("exited") == Some(&json!(true));
+    let Some(log) = log.filter(|_| has_exited && error.code == Code::EmulatorStartFailed) else {
+        return error;
+    };
+    let Ok(text) = end_of(Path::new(log)) else {
+        return error;
+    };
+    // It says the first once Android is up, and the second when its window is closed.
+    let was_up = ["Boot completed", "to shutdown gracefully"]
+        .iter()
+        .any(|words| text.contains(words));
+    let skipped = text.chars().count().saturating_sub(4_000);
+    let output: String = text.chars().skip(skipped).collect();
+    error
+        .with("wasUp", was_up)
+        .with("emulatorOutput", output.trim())
+}
+
+fn end_of(log: &Path) -> io::Result<String> {
+    let mut file = File::open(log)?;
+    let length = file.metadata()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(16 * 1024)))?;
+    let mut text = Vec::new();
+    file.take(16 * 1024).read_to_end(&mut text)?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
 fn with_tools(
@@ -193,5 +226,49 @@ fn without_leases(command: &Emulator) -> Result<Value> {
             Ok(json!(deleted))
         }
         _ => unreachable!("the others are done"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_what_the_emulator_said() {
+        let folder = tempfile::tempdir().unwrap();
+        let log = folder.path().join("log");
+        let ended = |code, exited: bool| {
+            let error = Error::new(code, "It ended.").with("exited", exited);
+            explain(error.with("log", log.to_string_lossy()))
+        };
+        let early = || ended(Code::EmulatorStartFailed, true).details;
+        assert!(!early().contains_key("wasUp"), "there is no log");
+
+        std::fs::write(&log, "\nERROR | no such option\n").unwrap();
+        assert_eq!(early()["wasUp"], false);
+        assert_eq!(early()["emulatorOutput"], "ERROR | no such option");
+        for (code, exited) in [
+            (Code::EmulatorStartFailed, false),
+            (Code::EmulatorBootTimeout, true),
+        ] {
+            assert!(!ended(code, exited).details.contains_key("wasUp"));
+        }
+
+        // As emulator 36 says it.
+        for words in [
+            "INFO         | Boot completed in 19411 ms",
+            "WARNING      | Wait for emulator to shutdown gracefully",
+        ] {
+            std::fs::write(&log, words).unwrap();
+            assert_eq!(early()["wasUp"], true, "{words}");
+        }
+
+        // Only the end counts, wherever it is cut.
+        let mut text = b"Boot completed \xff".to_vec();
+        text.extend("\u{e9}".repeat(20_000).bytes());
+        std::fs::write(&log, text).unwrap();
+        assert_eq!(early()["wasUp"], false);
+        let output = early()["emulatorOutput"].as_str().unwrap().chars().count();
+        assert_eq!(output, 4_000);
     }
 }
