@@ -18,13 +18,16 @@ mod fleet;
 pub mod host;
 pub mod launch;
 mod mac;
+pub mod phones;
 pub mod records;
 mod recover;
+pub mod status;
 pub mod store;
 pub mod time;
 mod view;
 pub mod world;
 
-pub use error::{Code, Error, Refusal, Result};
+pub use adbuddy_core::Code;
+pub use error::{Error, Result};
 pub use mac::Mac;
 pub use recover::{Action, Entry};

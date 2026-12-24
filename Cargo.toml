@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 adbuddy-core = { path = "crates/core" }
+adbuddy-lease = { path = "crates/lease" }
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"

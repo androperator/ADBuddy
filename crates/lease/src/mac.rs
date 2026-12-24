@@ -14,24 +14,28 @@ use adbuddy_core::wire::{self, Console};
 
 use crate::avds::{self, Avd};
 use crate::endpoint;
+use crate::error::Refusal;
 use crate::host::{self, Lookup};
 use crate::launch::{Journal, Outcome, Program};
 use crate::records::{Launch, SdkOperation};
 use crate::store::{Section, random_hex};
 use crate::time::Time;
 use crate::world::{Answer, Signal, World};
-use crate::{Code, Refusal, Result};
+use crate::{Code, Result};
 
 const START_SERVER: Duration = Duration::from_secs(30);
 const LIST: Duration = Duration::from_secs(10);
 const SHELL: Duration = Duration::from_secs(15);
+/// A phone is only asked for a few properties.
+const PHONE: Duration = Duration::from_secs(5);
 const CONSOLE: Duration = Duration::from_secs(5);
 const KILL: Duration = Duration::from_secs(15);
 
 pub struct Mac {
-    adb: Adb,
-    /// The SDK's `emulator`.
-    emulator: PathBuf,
+    /// Only for starting its server. Where one runs, no adb is needed.
+    adb: adbuddy_core::Result<Adb>,
+    /// The SDK's `emulator`, which only a launch needs.
+    emulator: adbuddy_core::Result<PathBuf>,
     port: u16,
     avd_home: PathBuf,
     console_token: Option<PathBuf>,
@@ -39,7 +43,11 @@ pub struct Mac {
 }
 
 impl Mac {
-    pub fn new(adb: Adb, emulator: PathBuf, host: &Host) -> Result<Self> {
+    pub fn new(
+        adb: adbuddy_core::Result<Adb>,
+        emulator: adbuddy_core::Result<PathBuf>,
+        host: &Host,
+    ) -> Result<Self> {
         Ok(Self {
             adb,
             emulator,
@@ -90,6 +98,8 @@ impl World for Mac {
             cancel: cancel.unwrap_or(&never),
         };
         self.adb
+            .as_ref()
+            .map_err(Clone::clone)?
             .text(&["-P", &self.port.to_string(), "start-server"], session)
             .map(drop)
             .map_err(|error| crate::Error::CannotTell(reason(error)))
@@ -116,11 +126,7 @@ impl World for Mac {
     }
 
     fn host_name(&self) -> String {
-        let mut buffer = [0u8; 256];
-        // SAFETY: the pointer and length describe `buffer`, less a byte that stays NUL.
-        unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len() - 1) };
-        let end = buffer.iter().position(|byte| *byte == 0).unwrap_or(0);
-        String::from_utf8_lossy(&buffer[..end]).into_owned()
+        host::name()
     }
 
     fn host_boot(&self) -> Answer<String> {
@@ -180,7 +186,7 @@ impl World for Mac {
                 )
             })
         };
-        let launcher = find(&self.emulator)?;
+        let launcher = find(self.emulator.as_ref().map_err(Clone::clone)?)?;
         let name = if options.iter().any(|option| option == "-no-window") {
             "qemu-system-aarch64-headless"
         } else {
@@ -237,6 +243,23 @@ impl World for Mac {
     fn shell(&self, serial: &str, command: &str) -> Answer<wire::ShellOutput> {
         wire::shell(self.port, serial, command, within(SHELL), None).map_err(reason)
     }
+
+    fn shell_each(&self, serials: &[String], command: &str) -> Vec<Answer<wire::ShellOutput>> {
+        let ask = |serial| wire::shell(self.port, serial, command, within(PHONE), None);
+        std::thread::scope(|scope| {
+            let asked: Vec<_> = serials
+                .iter()
+                .map(|serial| scope.spawn(move || ask(serial)))
+                .collect();
+            let answers = asked.into_iter().map(|thread| thread.join());
+            answers
+                .map(|answer| match answer {
+                    Ok(answer) => answer.map_err(reason),
+                    Err(panic) => std::panic::resume_unwind(panic),
+                })
+                .collect()
+        })
+    }
 }
 
 /// With macOS's own code, which is fast enough for an emulator's large files.
@@ -288,7 +311,7 @@ mod tests {
             path: "/none".into(),
             source: adbuddy_core::adb::AdbSource::AdbOption,
         };
-        let mac = Mac::new(adb, "/none".into(), &Host::default()).unwrap();
+        let mac = Mac::new(Ok(adb), Ok("/none".into()), &Host::default()).unwrap();
         let folder = tempfile::tempdir().unwrap();
         let (closed, inside) = (folder.path().join("a"), folder.path().join("a/b"));
         let is_missing = || mac.is_missing(inside.to_str().unwrap());

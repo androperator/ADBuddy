@@ -11,9 +11,20 @@ license = "Apache-2.0"
 [lints]
 workspace = true
 
+[features]
+# Offers leases, but only in the folder that ADBUDDY_TEST_LEASE_ROOT names. Released
+# programs are built without it.
+test-leases = []
+
 [dependencies]
 adbuddy-core.workspace = true
 clap.workspace = true
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+adbuddy-lease.workspace = true

@@ -4,8 +4,9 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use crate::Code;
 use crate::avds::{self, Avd};
-use crate::error::{Code, Refusal};
+use crate::error::Refusal;
 use crate::host::{self, Lookup, Process};
 use crate::records::{Identity, Launch, Place, Record, Session, name_key};
 use crate::world::World;

@@ -7,16 +7,17 @@
 use std::time::Duration;
 
 use adbuddy_core::process::Cancel;
+use serde::Serialize;
 
 use crate::acquire::port_busy;
-use crate::engine::{Ended, Engine, Expiry, check_endpoint, end_emulator, expired, expiry};
-use crate::error::{Code, Refusal};
+use crate::engine::{Ended, Engine, Expiry, check_endpoint, end_emulator, expired};
+use crate::error::Refusal;
 use crate::fleet::{
     DeviceState, Fleet, GONE_WAIT, Held, MARKER, Started, Waivers, name_lease, not_found,
 };
 use crate::records::{Binary, Kind, Launch, Phase, Place, Session};
 use crate::view::{CannotTell, View};
-use crate::{Error, Result};
+use crate::{Code, Error, Result};
 
 const POLL: Duration = Duration::from_secs(3);
 /// How long someone who canceled still waits, to note that on the record.
@@ -86,17 +87,20 @@ impl Start {
 }
 
 /// A lease whose emulator is up and confirmed to be its own.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Ready {
     pub lease: String,
     pub avd: String,
     pub serial: String,
+    #[serde(flatten)]
     pub expires: Expiry,
     /// `None` if something else started the emulator.
     pub launch: Option<Launched>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Launched {
     pub id: String,
     pub pid: u64,
@@ -131,7 +135,7 @@ impl Ready {
             lease: held.id.clone(),
             avd: held.avd.clone(),
             serial: place.serial.clone(),
-            expires: expiry(fleet, terms.expires_at),
+            expires: Expiry::new(terms.expires_at, fleet.now()),
             launch: launch.as_ref().and_then(|launch| {
                 Some(Launched {
                     id: launch.id.clone(),

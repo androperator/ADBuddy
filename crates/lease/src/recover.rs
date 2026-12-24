@@ -3,18 +3,19 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::json;
 
 use crate::avds;
 use crate::engine::Engine;
-use crate::error::{Code, Refusal};
+use crate::error::Refusal;
 use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Gone, Held, Waivers, texts};
 use crate::host::Lookup;
 use crate::records::{Kind, OrdinaryState, name_key};
 use crate::store::Corrupt;
 use crate::view::CannotTell;
 use crate::world::Signal;
-use crate::{Error, Result};
+use crate::{Code, Error, Result};
 
 /// How long an emulator gets to end after each thing done to end it.
 const STEP_WAIT: Duration = Duration::from_secs(20);
@@ -24,7 +25,8 @@ const WAIVERS: Waivers = Waivers {
     leader_gone: true,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Action {
     /// Its emulator was stopped, and the record removed.
     Stopped,
@@ -38,7 +40,8 @@ pub enum Action {
 }
 
 /// What became of one record.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub kind: &'static str,
     pub id: String,
@@ -83,29 +86,6 @@ impl Entry {
             inconsistent: None,
             group_members: Vec::new(),
         }
-    }
-
-    pub fn to_json(&self) -> Value {
-        json!({
-            "kind": self.kind,
-            "id": self.id,
-            "file": self.file.to_string_lossy(),
-            "state": self.state,
-            "action": match self.action {
-                Action::Stopped => "stopped",
-                Action::Discarded => "discarded",
-                Action::Removed => "removed",
-                Action::Skipped => "skipped",
-                Action::Kept => "kept",
-            },
-            "code": self.code.map(Code::as_str),
-            "signaled": self.signaled.iter().map(|signal| match signal {
-                Signal::Terminate => "SIGTERM",
-                Signal::Kill => "SIGKILL",
-            }).collect::<Vec<_>>(),
-            "inconsistent": self.inconsistent,
-            "groupMembers": self.group_members,
-        })
     }
 
     fn keep(&mut self, code: Code) {
@@ -184,10 +164,9 @@ fn finish(avd: &str, entries: Vec<Entry>, files: &[PathBuf]) -> Result<Vec<Entry
     } else {
         code
     };
-    let records: Vec<Value> = entries.iter().map(Entry::to_json).collect();
     Err(
         Refusal::new(code, format!("Not every record of {avd} could be cleared."))
-            .with("records", records)
+            .with("records", json!(entries))
             .with("files", texts(files))
             .with("recover", code == Code::LeaseNotGone)
             .into(),
