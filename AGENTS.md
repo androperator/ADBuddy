@@ -57,7 +57,9 @@ Never run these tests with `--release`, and never run a release build's `lease` 
 commands to try something out: it uses this Mac's real leases, which other people and agents
 depend on. To try them safely, set all three of these: `ADBUDDY_TEST_LEASE_ROOT` to a folder
 with a file `made-for-tests` in it, `ANDROID_AVD_HOME` to another temporary folder, and
-`ANDROID_ADB_SERVER_PORT` to a port where no adb server with other people's devices runs.
+`ANDROID_ADB_SERVER_PORT` to the port of a stand-in server, as the tests do. A real adb server
+finds this Mac's running emulators on any port, and only an AVD's name tells yours from someone
+else's.
 
 To run only some of the lease tests, run `cargo build --examples` first. They use a
 program from there, and would otherwise use an old one. After changing what a lease

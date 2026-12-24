@@ -489,9 +489,9 @@ fn next_step(error: &Error) -> Option<String> {
             "Nothing here keeps others off a device. Ask the user which one you may use."
         }
         Code::LeasesNotReady => {
-            "Use an installed adbuddy, or one built with `cargo build --release`, and leave \
-             ADBUDDY_TEST_LEASE_ROOT unset: it is only for testing adbuddy itself. Do not use a \
-             device without a lease instead."
+            "To test adbuddy itself, do what the message asks for, and leave this Mac's real leases \
+             alone. To use a device, take an installed adbuddy, with ADBUDDY_TEST_LEASE_ROOT unset. \
+             Do not use a device without a lease instead."
         }
         Code::LeaseEndpointMismatch => {
             "This record belongs to the ADB server in details.recorded. If the lease is yours, \
