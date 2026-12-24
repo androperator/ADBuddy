@@ -3,18 +3,19 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::avds;
 use crate::engine::Engine;
-use crate::error::{Code, Refusal};
+use crate::error::Refusal;
 use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Gone, Held, Waivers, texts};
 use crate::host::Lookup;
 use crate::records::{Kind, OrdinaryState, name_key};
 use crate::store::Corrupt;
 use crate::view::CannotTell;
 use crate::world::Signal;
-use crate::{Error, Result};
+use crate::{Code, Error, Result};
 
 /// How long an emulator gets to end after each thing done to end it.
 const STEP_WAIT: Duration = Duration::from_secs(20);
@@ -24,7 +25,8 @@ const WAIVERS: Waivers = Waivers {
     leader_gone: true,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Action {
     /// Its emulator was stopped, and the record removed.
     Stopped,
@@ -38,7 +40,8 @@ pub enum Action {
 }
 
 /// What became of one record.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub kind: &'static str,
     pub id: String,
@@ -85,29 +88,6 @@ impl Entry {
         }
     }
 
-    pub fn to_json(&self) -> Value {
-        json!({
-            "kind": self.kind,
-            "id": self.id,
-            "file": self.file.to_string_lossy(),
-            "state": self.state,
-            "action": match self.action {
-                Action::Stopped => "stopped",
-                Action::Discarded => "discarded",
-                Action::Removed => "removed",
-                Action::Skipped => "skipped",
-                Action::Kept => "kept",
-            },
-            "code": self.code.map(Code::as_str),
-            "signaled": self.signaled.iter().map(|signal| match signal {
-                Signal::Terminate => "SIGTERM",
-                Signal::Kill => "SIGKILL",
-            }).collect::<Vec<_>>(),
-            "inconsistent": self.inconsistent,
-            "groupMembers": self.group_members,
-        })
-    }
-
     fn keep(&mut self, code: Code) {
         self.action = Action::Kept;
         self.code = Some(code);
@@ -119,9 +99,22 @@ impl Engine<'_> {
     /// Leases in force are left alone. Fails unless every record is cleared.
     pub fn recover(&self, avd: &str) -> Result<Vec<Entry>> {
         // A launch on record can be ended without adb.
-        if let Err(Error::Canceled) = self.world.prepare(self.cancel) {
-            return Err(Error::Canceled);
-        }
+        let server = match self.world.prepare(self.cancel) {
+            Err(Error::Canceled) => return Err(Error::Canceled),
+            Err(error) => error.to_string(),
+            Ok(()) => return self.recover_records(avd),
+        };
+        self.recover_records(avd).map_err(|error| {
+            let mut refusal = Refusal::from(error);
+            // Only adb can show that an emulator is gone, and nobody could ask it.
+            if refusal.code == Code::LeaseNotGone && !names_sdk_record(&refusal) {
+                refusal.code = Code::AdbQueryFailed;
+            }
+            refusal.with("adbServer", server).into()
+        })
+    }
+
+    fn recover_records(&self, avd: &str) -> Result<Vec<Entry>> {
         let fleet = Fleet::open_without_adb(self)?;
         let filed: Vec<(String, String)> = fleet
             .records()
@@ -168,6 +161,13 @@ impl Engine<'_> {
     }
 }
 
+/// Whether an SDK command is what is left. That does not take adb to find out.
+fn names_sdk_record(refusal: &Refusal) -> bool {
+    let records = refusal.details.get("records").and_then(Value::as_array);
+    let mut left = records.into_iter().flatten();
+    left.any(|entry| entry["kind"] == "sdk" && entry["code"] == json!(Code::LeaseNotGone))
+}
+
 fn nothing_to_recover(avd: &str) -> crate::Error {
     Refusal::new(Code::LeaseNotFound, format!("{avd} has no records.")).into()
 }
@@ -184,10 +184,9 @@ fn finish(avd: &str, entries: Vec<Entry>, files: &[PathBuf]) -> Result<Vec<Entry
     } else {
         code
     };
-    let records: Vec<Value> = entries.iter().map(Entry::to_json).collect();
     Err(
         Refusal::new(code, format!("Not every record of {avd} could be cleared."))
-            .with("records", records)
+            .with("records", json!(entries))
             .with("files", texts(files))
             .with("recover", code == Code::LeaseNotGone)
             .into(),

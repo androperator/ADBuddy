@@ -1,4 +1,7 @@
 mod args;
+mod emulator;
+mod hints;
+mod lease;
 mod reply;
 mod signals;
 
@@ -14,7 +17,7 @@ use adbuddy_core::{Code, Error, Result, avds, devices};
 use clap::Parser;
 use serde_json::{Value, json};
 
-use args::{AdbOptions, Cli, Command, ScreenshotArgs};
+use args::{AdbOptions, Cli, Command, ScreenshotArgs, SdkOptions};
 use reply::{Stream, fail, succeed};
 
 fn main() -> ExitCode {
@@ -45,30 +48,43 @@ fn main() -> ExitCode {
                 Err(error) => fail(stream, &error),
             }
         }
+        Command::Lease(command) => answer_with(lease::run(&command), |data| {
+            hints::for_lease(&command, data)
+        }),
+        Command::Emulator(command) => answer(emulator::run(&command)),
         Command::Version => answer(Ok(version())),
         Command::Capabilities => answer(Ok(capabilities())),
     }
 }
 
 fn answer(result: Result<Value>) -> ExitCode {
+    let hint = |data: &Value| hints::for_list(data).map(str::to_owned);
+    answer_with(result, hint)
+}
+
+fn answer_with(result: Result<Value>, hint: impl Fn(&Value) -> Option<String>) -> ExitCode {
     match result {
         Ok(data) => {
-            let nothing = |list: &str| data[list].as_array().is_some_and(Vec::is_empty);
-            let hint = if nothing("devices") {
-                Some(
-                    "Nothing is connected. Connect a phone with USB debugging on, or start an emulator.",
-                )
-            } else if nothing("avds") {
-                Some(
-                    "There are no AVDs in this folder. If you expected some, check ANDROID_AVD_HOME.",
-                )
-            } else {
-                None
-            };
+            let hint = hint(&data);
             succeed(Stream::Stdout, data, hint)
         }
         Err(error) => fail(Stream::Stdout, &error),
     }
+}
+
+fn choice(sdk: &SdkOptions) -> Choice {
+    Choice {
+        adb: sdk.adb.clone(),
+        sdk: sdk.sdk.clone(),
+    }
+}
+
+/// Ctrl-C and requests to stop reach this from now on.
+fn cancel_on_signal() -> Result<&'static Cancel> {
+    let cancel = Cancel::new().map_err(|error| {
+        Error::new(Code::AdbFailed, format!("Could not create a pipe: {error}"))
+    })?;
+    Ok(signals::cancel_on_signal(cancel))
 }
 
 /// Finds adb and runs `work` with a deadline, stopping it on Ctrl-C.
@@ -78,15 +94,8 @@ fn with_adb<T>(
     work: impl FnOnce(&Adb, &Host, Session) -> Result<T>,
 ) -> Result<T> {
     let host = Host::from_process();
-    let choice = Choice {
-        adb: options.adb.clone(),
-        sdk: options.sdk.clone(),
-    };
-    let adb = Adb::locate(&choice, &host)?;
-    let cancel = Cancel::new().map_err(|error| {
-        Error::new(Code::AdbFailed, format!("Could not create a pipe: {error}"))
-    })?;
-    let cancel = signals::cancel_on_signal(cancel);
+    let adb = Adb::locate(&choice(&options.sdk), &host)?;
+    let cancel = cancel_on_signal()?;
     let session = Session {
         deadline: Instant::now() + options.timeout.unwrap_or(default_timeout),
         cancel,
@@ -173,6 +182,6 @@ fn capabilities() -> Value {
     json!({
         "platform": platform(),
         "commands": args::command_names(),
-        "leases": { "available": false, "reason": "notBuilt" },
+        "leases": lease::capability(),
     })
 }

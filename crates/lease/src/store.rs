@@ -13,8 +13,9 @@ use adbuddy_core::host::account_home;
 use adbuddy_core::process::{self, Cancel, Limits};
 use serde_json::Value;
 
+use crate::error::Refusal;
 use crate::records::{PhoneRecord, Record, is_avd_name, is_phone_serial, name_key};
-use crate::{Error, Result};
+use crate::{Code, Error, Result};
 
 /// How long an operation waits for the lock unless its caller chooses otherwise.
 pub const LOCK_WAIT: Duration = Duration::from_secs(120);
@@ -99,6 +100,10 @@ impl Store {
         let deadline = Instant::now() + wait;
         let lock = self.prepare()?;
         loop {
+            // Whatever the lock is for has not begun.
+            if cancel.is_some_and(Cancel::is_requested) {
+                return Err(Error::Canceled);
+            }
             // SAFETY: `flock` takes no pointers, and `lock` is open.
             if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
                 return Ok(Section { store: self, lock });
@@ -112,9 +117,6 @@ impl Store {
                     &self.lock_file(),
                     format!("cannot lock: {error}"),
                 ));
-            }
-            if cancel.is_some_and(Cancel::is_requested) {
-                return Err(Error::Canceled);
             }
             if Instant::now() >= deadline {
                 return Err(Error::LockTimeout {
@@ -254,10 +256,16 @@ impl Section<'_> {
             .into_iter()
             .find(|name| name != phone && name_key(name) == name_key(phone));
         if let Some(taken_by) = taken_by {
-            return Err(Error::PhoneNameTaken {
-                phone: phone.clone(),
-                taken_by,
-            });
+            return Err(Refusal::new(
+                Code::PhoneUnidentified,
+                format!("{phone} differs only in letter case from the recorded phone {taken_by}."),
+            )
+            .with("phone", phone.clone())
+            .with(
+                "file",
+                folder.join(format!("{taken_by}.json")).to_string_lossy(),
+            )
+            .into());
         }
         let file = folder.join(format!("{phone}.json"));
         self.replace(&folder, phone, &file, &record.to_json(), |text| {

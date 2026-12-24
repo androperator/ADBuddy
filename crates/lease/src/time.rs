@@ -3,6 +3,8 @@
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::{Serialize, Serializer};
+
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
 /// Milliseconds since 1970, in UTC.
@@ -38,6 +40,12 @@ impl Time {
         let time = Self(date * DAY + seconds * 1000 + number(20, 23)?);
         // Writing it again finds anything out of range, such as 30 February.
         (time.to_string() == text).then_some(time)
+    }
+}
+
+impl Serialize for Time {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
     }
 }
 

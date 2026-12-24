@@ -7,10 +7,12 @@ name = "adbuddy"
 version = "0.1.0-dev.1"
 dependencies = [
  "adbuddy-core",
+ "adbuddy-lease",
  "clap",
  "libc",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -30,6 +32,7 @@ dependencies = [
  "adbuddy-core",
  "base64",
  "libc",
+ "serde",
  "serde_json",
  "tempfile",
 ]

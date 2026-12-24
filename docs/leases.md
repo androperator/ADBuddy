@@ -1,15 +1,17 @@
 # How leases work
 
-A lease reserves an Android emulator for one person or agent. This page has the rules
-that `crates/lease` follows. The `adbuddy` command does not offer leases yet.
+A lease reserves an Android emulator or phone for one person or agent. This page has the
+rules that `crates/lease` follows. [`adbuddy lease`](cli.md#lease) has the commands, which
+are not offered yet.
 
 `@androperator/emulator` 0.4 follows the same rules on the same files. Where the two
 differ is [listed below](#differences-from-version-04).
 
 ## Records
 
-Everything is in `~/.androperator/devices`, whatever `HOME` says. A record is a JSON file
-in `leases/`, named after its AVD. One lock covers all of them.
+Everything is in `~/.androperator/devices`, whatever `HOME` says. An emulator's record is a
+JSON file in `leases/`, named after its AVD. A phone's is in `phones/`, named after its
+hardware serial. One lock covers all of them.
 
 | Kind | Says that |
 | --- | --- |
@@ -17,6 +19,8 @@ in `leases/`, named after its AVD. One lock covers all of them.
 | `idle` | A finished lease left its emulator running for the next holder |
 | `ordinary` | Something starts or stops the emulator without a lease |
 | `sdk` | An SDK command is writing the AVD's files |
+| `phone` | Someone holds the phone |
+| `hold` | The phone's owner keeps everyone off it |
 
 `records.rs` holds the exact fields. A file that does not match them is **corrupt**.
 Nothing is guessed from it, and it blocks its AVD until someone removes it.
@@ -83,16 +87,40 @@ emulator was told to stop and has not gone. Canceling a boot also marks the leas
 and the emulator goes on: `release` with stop, or `restart`, deals with it once adb lists it.
 `recover` can do so at any time.
 
-An error names the caller's lease, and its log, if the lease may be on record. It never names
-anyone else's except in `holder`: the ID is all it takes to release a lease.
+If a lease may have been made, the error names it and its log, because the caller has no
+other way to learn the ID. An error never names anyone else's lease except in `holder`,
+and in `records` when `recover` leaves one in place: the ID is all it takes to release a lease.
 
 Ports go from 5554 to 5584, because Android tools look for emulators only there. A port that
 is in any record is taken. Only a few emulator options are allowed, because others could
 change the port or the AVD.
 
+## Phones
+
+A phone is known by its hardware serial, so USB and Wi-Fi are one phone. `adb` can have
+several names for it. They count as one phone only if they also report the same boot ID,
+because some devices share a serial from the factory. An emulator added with `adb connect`
+is not a phone.
+
+Leases only read a phone, and never while they hold the lock, because a slow phone would
+keep everyone waiting. So an operation finds the phone, takes the lock, and decides by the
+record as it is then. Someone who waits for a phone does not touch it until its lease is
+gone.
+
+A phone's lease ends only by its time, its worktree, `release` or a hold. It goes on while
+the phone restarts or is away, and `renew` and `release` need neither phone nor `adb`.
+
+`hold` ends the lease at once and says whose it was. It stays until `unhold`. Holding a phone
+again only changes the note. Both also work during maintenance.
+
+## Status
+
+`status` changes nothing. It fails if it cannot tell what an emulator is, but a phone that
+does not answer is only listed as unidentified, because it says nothing about the others.
+
 ## Operations
 
-Each first finishes what an earlier one left undone, except `check` and `renew`. Holders can
+These are for emulators. Each first finishes what an earlier one left undone, except `check` and `renew`. Holders can
 use all but the first two while leases are paused for maintenance.
 
 | Operation | Does |
@@ -114,8 +142,28 @@ also has to be asked for: by name, and to take it over.
 unless its AVD was deleted. If that does not help and the launch still runs, it sends SIGTERM
 to the process group, then SIGKILL. Each goes only to a process that still has the recorded ID, start time and group.
 
-Canceling ends a wait as if its time had run out, and `recover` then sends no more signals.
+If the adb server does not start, `recover` still ends a launch on record, and its error says
+in `adbServer` what went wrong.
+
+Canceling before anything has changed changes nothing, though a record of something that is
+gone already may still be cleared. Once a stop has begun, canceling ends
+the wait for it as if its time had run out: the error is `LEASE_NOT_GONE`, and `recover` sends
+no more signals.
 The record stays, and says what was going on.
+
+## Without a lease
+
+`emulator start` and `emulator stop` follow the same rules.
+
+- A start files a reservation with its launch before anything runs, as a lease would. It lasts
+  for the time limit and a minute more, and ends once Android is up. Once adb lists the
+  emulator, any other lease command may end it sooner. From then on the
+  emulator runs without a lease, and an idle one is no longer handed on.
+- Neither touches an AVD that someone has leased, even if that lease is no longer in force, or
+  that is reserved.
+- A start that takes too long or is canceled leaves its emulator. One that ends early leaves
+  nothing, or a reservation in state `failed` if that cannot be shown.
+- A start for a lease works like `restart`, but only if the lease's emulator is not running.
 
 ## Differences from version 0.4
 
@@ -150,8 +198,25 @@ New details and other wording are fine.
   not name it in `replaces`. The result always names it.
 - A launch that was never seen as an emulator and has ended makes `restart` mark the lease
   `failed`, so that `recover` can clear it.
+- Once a hold has ended a phone's lease, every operation on that lease is `PHONE_ON_HOLD`,
+  also those that are only for emulators.
+- Naming an emulator where a phone is meant is `UNSUPPORTED_DEVICE`, not a usage error.
+- Without `--worktree`, an owner on another computer has none on record. 0.4 recorded the
+  current folder on this Mac.
+- `lease list`, `maintenance status` and `--require-empty` are gone. `status` shows all of it.
+- `acquire` and `restart` do not return `endpoint`. `status` does.
 - If several processes listen on an emulator's port, their IDs are in the message, not in
   `listeners`.
+- An AVD that is gone or has another name does not start for its lease.
+- A start without a lease writes on a reservation that failed why it did. The reservation
+  stays until nothing of the launch is left.
+- A start without a lease that takes too long is `EMULATOR_BOOT_TIMEOUT`, where 0.4 has
+  `EMULATOR_START_FAILED` if adb never listed the emulator. If only Developer Options failed,
+  it is `EMULATOR_SETUP_FAILED`, not `ADB_QUERY_FAILED`.
+- A start waits for an idle emulator that does not answer yet, and it stays idle until Android
+  is up.
+- A stop by serial that only had to finish an earlier one is `EMULATOR_NOT_RUNNING`, not
+  `ADB_QUERY_FAILED`.
 
 Version 0.4.0 also lacks three fixes from 0.4.1: it does not know a launcher that became the
 emulator, it trusts a process ID that was reused, and it waits for what waiting cannot

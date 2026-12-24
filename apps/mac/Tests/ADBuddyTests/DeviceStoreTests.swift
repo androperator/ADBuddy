@@ -15,10 +15,11 @@ final class DeviceStoreTests: XCTestCase {
             successfulResult(standardOutput: "List of devices attached\nemulator-5556 offline\n"),
         ])
         let store = makeDeviceStore(processRunner: runner)
-        for expectedNames in [["Pixel_9"], ["Pixel_9"], [], ["emulator-5556"]] {
+        for expected in [["Pixel_9 connected"], ["Pixel_9 offline"], [], ["emulator-5556 offline"]] {
             store.refreshFromPolling()
-            for _ in 0..<100 { await Task.yield() }
-            XCTAssertEqual(store.devices.map(\.displayName), expectedNames)
+            await wait(for: "\(expected)") {
+                store.devices.map { "\($0.displayName) \($0.connectionState)" } == expected
+            }
         }
     }
 
@@ -31,14 +32,14 @@ final class DeviceStoreTests: XCTestCase {
 
         store.refreshFromPolling()
 
-        await waitForDeviceRefresh()
+        await waitForDeviceRefresh(in: store)
         XCTAssertNotEqual(store.status, .loading)
     }
 
     func testUnchangedPollingRefreshDoesNotInvalidateDevicePresentation() async {
         let store = makeDeviceStore()
         store.refreshFromPolling()
-        await waitForDeviceRefresh()
+        await waitForDeviceRefresh(in: store)
 
         let changeExpectation = expectation(description: "unchanged polling refresh")
         changeExpectation.isInverted = true
@@ -66,7 +67,7 @@ final class DeviceStoreTests: XCTestCase {
         ])
         let store = makeDeviceStore(processRunner: runner)
         store.refreshFromPolling()
-        await waitForDeviceRefresh()
+        await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
 
         store.loadDeviceDetails(for: device)
@@ -109,7 +110,7 @@ final class DeviceStoreTests: XCTestCase {
         ])
         let store = makeDeviceStore(processRunner: runner)
         store.refreshFromPolling()
-        await waitForDeviceRefresh()
+        await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
 
         store.performAppAction(.forceStop, for: device)
@@ -144,7 +145,7 @@ final class DeviceStoreTests: XCTestCase {
         ])
         let store = makeDeviceStore(processRunner: runner)
         store.refreshFromPolling()
-        await waitForDeviceRefresh()
+        await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
 
         store.requestUninstallForegroundApp(for: device)
@@ -166,7 +167,7 @@ final class DeviceStoreTests: XCTestCase {
         ])
         let store = makeDeviceStore(processRunner: runner)
         store.refreshFromPolling()
-        await waitForDeviceRefresh()
+        await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
         let deepLink = try XCTUnwrap(
             AndroidDeepLink(uri: "https://techmeme.com", targetPackageID: "com.android.chrome")
@@ -206,7 +207,7 @@ final class DeviceStoreTests: XCTestCase {
         ])
         let store = makeDeviceStore(processRunner: runner)
         store.refreshFromPolling()
-        await waitForDeviceRefresh()
+        await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
 
         store.performDeviceSetting(.showGPURenderingBars, for: device)
@@ -261,7 +262,7 @@ final class DeviceStoreTests: XCTestCase {
             recordingCapture: TestScreenRecordingCapture(writesFile: true)
         )
         store.refreshFromPolling()
-        await waitForDeviceRefresh()
+        await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
 
         store.startScreenRecording(of: device, options: .default)
@@ -308,7 +309,7 @@ final class DeviceStoreTests: XCTestCase {
             recordingCapture: TestScreenRecordingCapture(writesFile: true, clipCount: 3)
         )
         store.refreshFromPolling()
-        await waitForDeviceRefresh()
+        await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
 
         store.startScreenRecording(of: device, options: .default)
@@ -325,10 +326,7 @@ final class DeviceStoreTests: XCTestCase {
                 clipCount: 3
             )
         )
-        for _ in 0..<100 {
-            if await notifier.fileGroups.count > 0 { break }
-            await Task.yield()
-        }
+        await wait(for: "the notification") { await notifier.fileGroups.count > 0 }
         let groups = await notifier.fileGroups
         XCTAssertEqual(groups, [mediaClipboard.recordingURLs])
         XCTAssertNil(store.screenRecordingActivity)
@@ -372,7 +370,7 @@ final class DeviceStoreTests: XCTestCase {
             recordingCapture: TestScreenRecordingCapture(writesFile: true)
         )
         store.refreshFromPolling()
-        await waitForDeviceRefresh()
+        await waitForDeviceRefresh(in: store)
         let device = try XCTUnwrap(store.devices.first)
 
         store.takeScreenshot(of: device)
@@ -404,72 +402,45 @@ final class DeviceStoreTests: XCTestCase {
         )
     }
 
-    private func waitForDeviceRefresh() async {
-        for _ in 0..<10 {
-            await Task.yield()
-        }
+    private func waitForDeviceRefresh(in store: DeviceStore) async {
+        await wait(for: "the devices") { store.status != .loading }
     }
 
     private func waitForDeviceDetails(in store: DeviceStore, for device: AndroidDevice) async {
-        for _ in 0..<100 {
-            if store.deviceDetails(for: device) != nil {
-                return
-            }
-            await Task.yield()
-        }
-        XCTFail("Timed out waiting for Android device details.")
+        await wait(for: "Android device details") { store.deviceDetails(for: device) != nil }
     }
 
     private func waitForAppActionFeedback(in store: DeviceStore) async {
-        for _ in 0..<100 {
-            if store.appActionFeedback != nil {
-                return
-            }
-            await Task.yield()
-        }
-        XCTFail("Timed out waiting for foreground app action feedback.")
+        await wait(for: "foreground app action feedback") { store.appActionFeedback != nil }
     }
 
     private func waitForUninstallRequest(in store: DeviceStore) async {
-        for _ in 0..<100 {
-            if store.foregroundAppUninstallRequest != nil {
-                return
-            }
-            await Task.yield()
-        }
-        XCTFail("Timed out waiting for foreground app uninstall request.")
+        await wait(for: "foreground app uninstall request") { store.foregroundAppUninstallRequest != nil }
     }
 
     private func waitForDeepLinkLaunchFeedback(in store: DeviceStore) async {
-        for _ in 0..<100 {
-            if store.deepLinkLaunchFeedback != nil {
-                return
-            }
-            await Task.yield()
-        }
-        XCTFail("Timed out waiting for deep link launch feedback.")
+        await wait(for: "deep link launch feedback") { store.deepLinkLaunchFeedback != nil }
     }
 
     private func waitForDeviceSettingFeedback(in store: DeviceStore) async {
-        for _ in 0..<100 {
-            if store.deviceSettingFeedback != nil {
-                return
-            }
-            await Task.yield()
-        }
-        XCTFail("Timed out waiting for device setting feedback.")
+        await wait(for: "device setting feedback") { store.deviceSettingFeedback != nil }
     }
 
     private func waitForScreenRecordingFeedback(in store: DeviceStore) async {
+        await wait(for: "screen recording feedback") { store.screenRecordingFeedback != nil }
+    }
+
+    /// Waits by the clock: how many turns other work takes differs from run to run.
+    private func wait(for what: String, until isDone: () async -> Bool) async {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(5))
         while clock.now < deadline {
-            if store.screenRecordingFeedback != nil {
+            if await isDone() {
                 return
             }
             try? await Task.sleep(for: .milliseconds(10))
         }
-        XCTFail("Timed out waiting for screen recording feedback.")
+        XCTFail("Timed out waiting for \(what).")
     }
 
     private func successfulResult(standardOutput: String = "") -> ProcessResult {

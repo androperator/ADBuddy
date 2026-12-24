@@ -10,7 +10,11 @@ use serde::Serialize;
 
 use crate::host::{Host, is_blank};
 use crate::process::{self, Cancel, Ending, Limits, Output};
+use crate::sdk;
 use crate::{Code, Error, Result};
+
+/// Where an SDK has it.
+const ADB: &str = "platform-tools/adb";
 
 /// Room for text replies. Screenshots set their own limit.
 const TEXT_LIMIT: usize = 4 * 1024 * 1024;
@@ -40,7 +44,8 @@ pub struct Adb {
     pub source: AdbSource,
 }
 
-/// Locations the caller chose explicitly. They win over the environment.
+/// Locations the caller chose explicitly. They win over the environment, and `adb` wins
+/// over the one in `sdk`.
 #[derive(Clone, Debug, Default)]
 pub struct Choice {
     pub adb: Option<PathBuf>,
@@ -65,7 +70,7 @@ impl Adb {
             if is_blank(sdk.as_os_str()) {
                 return Err(Error::new(Code::AdbInvalid, "--sdk is blank."));
             }
-            return explicit(&in_sdk(sdk), AdbSource::SdkOption, host);
+            return explicit(&sdk.join(ADB), AdbSource::SdkOption, host);
         }
         if let Some(path) = host.vars.get("ADB_PATH") {
             if is_blank(path) {
@@ -74,29 +79,7 @@ impl Adb {
             return explicit(Path::new(path), AdbSource::AdbPath, host);
         }
 
-        let mut candidates = Vec::new();
-        for (name, source) in [
-            ("ANDROID_HOME", AdbSource::AndroidHome),
-            ("ANDROID_SDK_ROOT", AdbSource::AndroidSdkRoot),
-        ] {
-            if let Some(sdk) = host.var(name) {
-                candidates.push((in_sdk(Path::new(sdk)), source));
-            }
-        }
-        if let Some(path) = host.var("PATH") {
-            candidates.extend(
-                std::env::split_paths(path)
-                    // A relative entry would run whatever is in the current folder.
-                    .filter(|folder| folder.is_absolute())
-                    .map(|folder| (folder.join("adb"), AdbSource::Path)),
-            );
-        }
-        if let Some(home) = &host.home {
-            for sdk in ["Library/Android/sdk", "Android/Sdk"] {
-                candidates.push((in_sdk(&home.join(sdk)), AdbSource::StandardLocation));
-            }
-        }
-
+        let candidates = sdk::candidates(ADB, host);
         for (path, source) in &candidates {
             if is_program(path) && !host.is_own_program(path) {
                 return Ok(Self {
@@ -105,11 +88,8 @@ impl Adb {
                 });
             }
         }
-        let searched: Vec<_> = candidates
-            .iter()
-            .map(|(path, _)| path.to_string_lossy().into_owned())
-            .collect();
-        Err(Error::new(Code::AdbNotFound, "Could not find adb.").with("searched", searched))
+        Err(Error::new(Code::AdbNotFound, "Could not find adb.")
+            .with("searched", sdk::searched(&candidates)))
     }
 
     /// Runs adb and returns what happened. An error means it could not be run at all.
@@ -185,15 +165,11 @@ fn explicit(path: &Path, source: AdbSource, host: &Host) -> Result<Adb> {
         .with("source", serde_json::to_value(source).unwrap_or_default()))
 }
 
-fn in_sdk(sdk: &Path) -> PathBuf {
-    sdk.join("platform-tools/adb")
-}
-
-fn absolute(path: &Path) -> PathBuf {
+pub(crate) fn absolute(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_owned())
 }
 
-fn is_program(path: &Path) -> bool {
+pub(crate) fn is_program(path: &Path) -> bool {
     path.metadata()
         .is_ok_and(|data| data.is_file() && data.permissions().mode() & 0o111 != 0)
 }

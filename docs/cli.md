@@ -1,7 +1,7 @@
 # The `adbuddy` command
 
-`adbuddy` finds Android devices and captures their screens, for scripts and coding
-agents. It runs on macOS and Linux.
+`adbuddy` finds Android devices, captures their screens and runs emulators, for scripts and
+coding agents. It runs on macOS and Linux.
 
 It is under development. Its commands can still change between development builds.
 
@@ -10,10 +10,11 @@ It is under development. Its commands can still change between development build
 | `adbuddy devices` | Lists connected phones and emulators |
 | `adbuddy avds` | Lists configured Android Virtual Devices |
 | `adbuddy screenshot --output FILE` | Saves one screen as a PNG |
+| `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. `emulator stop NAME` stops it |
 | `adbuddy version` | Shows which `adbuddy` this is |
 | `adbuddy capabilities` | Shows what this `adbuddy` can do |
 
-None of these commands changes a device. Run one with `--help` for its options.
+Only `emulator` changes anything on a device or an AVD. Run a command with `--help` for its options.
 
 ## Installing
 
@@ -88,7 +89,8 @@ The first of these is used:
 7. `~/Library/Android/sdk`, then `~/Android/Sdk`
 
 If one of the first three is set but cannot be used, the result is `ADB_INVALID`; no
-other `adb` is tried. The rest are skipped if they hold no `adb`.
+other `adb` is tried. The rest are skipped if they hold no `adb`. With both options, `--sdk`
+is only for the SDK's other tools.
 
 An app opened from Finder does not have your shell's variables, so it should pass
 `--adb` or `--sdk`. Use one `adb` version on a computer: a different version can
@@ -166,12 +168,92 @@ several are ready, or several share the serial you named, the result is
 - It needs Android 7 or later. DroidSim is not supported yet.
 - The image is checked for completeness, not for content. A dark screen is a valid image.
 
+## `emulator`
+
+```sh
+adbuddy emulator start Pixel_9 --headless
+adbuddy emulator stop Pixel_9
+```
+
+**Not offered yet on Macs with Apple silicon.** There it has to respect
+[leases](#lease), so it fails with `LEASES_NOT_READY` until those are offered.
+
+`emulator start` returns once Android is up. `data` has `avd`, `serial`, `started` (whether
+this command started it) and `log` (the emulator's output, if it did). The emulator goes on
+after the command, and after the terminal is closed.
+
+| Option | What it does |
+| --- | --- |
+| `--mode cold` | Android starts as after a power cut, with its data kept. This is the default |
+| `--mode quick` | It goes on where the emulator last stopped, if that was saved |
+| `--mode wipe` | It starts as new. **This erases the AVD's data** |
+| `--headless` | No window and no sound |
+| `--reuse` | Uses the emulator as it is if the AVD runs already. Otherwise that is `EMULATOR_ALREADY_RUNNING` |
+| `--developer-options` | Also turns on Developer Options and USB debugging |
+| `--boot-timeout 5m` | Waits longer than 3 minutes for Android |
+| `--lease ID` | Starts the emulator of your lease if it is not running, as `lease acquire` would |
+
+- If Android is not up in time, or you cancel, the emulator goes on. `details` has its `avd`,
+  its `log`, and its `serial` if it has one.
+- `emulator stop NAME`, or `--device SERIAL`, returns once the emulator is gone. `data` has
+  `avd`, `serial` and `stopped`. It stops only emulators that run one of this account's AVDs.
+- Where there are leases, neither command touches an emulator that someone has leased, and
+  neither works during maintenance. An emulator that you start without a lease is not
+  reserved for you: use `lease acquire` for that.
+- Elsewhere nothing keeps two people from starting or stopping the same AVD.
+
+## `lease`
+
+**Not offered yet.** `capabilities` says `"leases":{"available":false,"reason":"notBuilt"}`
+and every `lease` command fails with `LEASES_NOT_READY`. This is how it will work.
+
+A lease keeps a device for you while others on this Mac look for one. It needs a Mac with
+Apple silicon. Elsewhere the reason is `unsupportedPlatform` and the code
+`LEASE_UNSUPPORTED_PLATFORM`.
+
+```sh
+adbuddy lease acquire --purpose "Test the sign-in screen"
+adbuddy lease check --lease 1a2b3c4d
+adbuddy lease release --lease 1a2b3c4d
+```
+
+| Command | What it does |
+| --- | --- |
+| `lease acquire --purpose TEXT` | Gets a free emulator, and starts it if needed. `--avd NAME` or `--phone SERIAL` asks for one device; `--api`, `--form` and `--playstore` narrow the choice |
+| `lease check --lease ID` | Confirms that the device is still yours and answers |
+| `lease renew --lease ID` | Sets a new end, `--ttl` from now. Without it, an hour |
+| `lease restart --lease ID` | Starts the lease's emulator again |
+| `lease release --lease ID` | Ends the lease. The emulator goes on for the next holder unless you add `--stop` |
+| `lease status` | Shows every AVD and phone, and who has it |
+| `lease recover --avd NAME` | For a person: clears what ended leases left on an AVD |
+| `lease hold --phone SERIAL` | For the phone's owner: ends its lease and keeps everyone off |
+| `lease unhold --phone SERIAL` | For the phone's owner: ends the hold |
+| `lease maintenance on` | Pauses new leases. `off` lets them begin again |
+
+- Use only the `serial` from `acquire` or `check`. A phone's can change when it reconnects.
+- An expired lease is not taken away until someone asks for its device with `--reclaim`. Until
+  then, `renew` brings it back.
+- `--wait 15m` waits for a device in use. Without it, the result is `LEASE_HELD` or
+  `LEASE_NONE_AVAILABLE` at once. If `details.retryable` is `true`, trying again later can help.
+- Leases never start, stop or change a phone. They only read its serial, model and boot ID.
+- A lease records an owner for others to see: `--owner`, else `ANDROPERATOR_LEASE_OWNER`,
+  `CLAUDE_SESSION_ID` or `CODEX_THREAD_ID`. It also records the folder you work in. Once that
+  is deleted, others can take over the lease. If you work on another computer, pass
+  `--owner-host NAME`. No folder is recorded then unless you add `--worktree` with a full path.
+- `status` has `avds`, `phones`, `orphans` (records of AVDs that are not there),
+  `unidentified` devices, `maintenance`, `endpoint` (the `adb` server) and `root` (the folder of
+  the records). A device's `state` is `free`, `leased`, `stale` (its lease has ended, and
+  nobody took over), `idle`, `reserved`, `stopping`, `unleased-running`, `hold` or `corrupt`.
+- The `adb` server must be on this Mac.
+
+[How leases work](leases.md) has the rules behind this.
+
 ## `version` and `capabilities`
 
 - `version`: `version`, `commit` (`null` unless it was set when building) and
   `platform` (`{os, arch}`).
 - `capabilities`: `platform`, `commands`, and `leases` (`{available, reason}`), which
-  this version does not have.
+  this version does not offer.
 
 ## Error codes
 
@@ -193,6 +275,44 @@ several are ready, or several share the serial you named, the result is
 | `INVALID_IMAGE` | What arrived is not one complete PNG |
 | `OUTPUT_EXISTS` | The output file is already there |
 | `OUTPUT_FAILED` | The image could not be saved |
+| `ADB_QUERY_FAILED` | This Mac or `adb` could not answer something that the lease depends on. Nothing was decided |
+| `ANDROID_SDK_TOOL_MISSING` | The SDK's emulator is in none of the places in `details.searched` |
+| `EMULATOR_ALREADY_RUNNING` | The AVD runs, or is starting or stopping. `details.serial` names it if it is up |
+| `EMULATOR_BOOT_TIMEOUT` | Android was not up after `--boot-timeout`. For a lease, `details.leaseKept` says whether it is still there |
+| `EMULATOR_NOT_FOUND` | There is no AVD with this name, or its files are not all there |
+| `EMULATOR_NOT_RUNNING` | No emulator runs this AVD or has this serial |
+| `EMULATOR_SETUP_FAILED` | The emulator is up, but Developer Options could not be turned on |
+| `EMULATOR_START_FAILED` | The emulator did not run, or ended early. `details.log` is its output |
+| `EMULATOR_STOP_FAILED` | The emulator could not be told to stop, or was still there after the wait |
+| `EMULATOR_UNKNOWN_AVD` | The emulator does not run one of this account's AVDs |
+| `LEASE_BOOT_UNCONFIRMED` | Android did not answer, or restarted while it was looked at |
+| `LEASE_CONFLICTING_RECORDS` | One AVD has several records |
+| `LEASE_CORRUPT_RECORD` | A record cannot be read. `details.file` names it |
+| `LEASE_ENDPOINT_MISMATCH` | The lease was made with another `adb` server |
+| `LEASE_EXPIRED` | The lease has expired. `renew` can bring it back |
+| `LEASE_HELD` | Someone else has the device. `details.holder` says who |
+| `LEASE_LOCK_TIMEOUT` | Another program kept the lease files locked |
+| `LEASE_MAINTENANCE` | New leases are paused |
+| `LEASE_MARKER_FAILED` | The emulator could not be marked as leased |
+| `LEASE_MARKER_MISMATCH` | The emulator is marked with someone else's lease |
+| `LEASE_NO_MATCHING_AVD` | No AVD has this name or fits the options |
+| `LEASE_NONE_AVAILABLE` | AVDs fit, but none can be had now. `details.excluded` says why |
+| `LEASE_NOT_FOUND` | There is no such lease, or nothing to recover |
+| `LEASE_NOT_GONE` | The emulator was still there after the wait. Its record stays |
+| `LEASE_NOT_READY` | The lease's emulator is starting, stopping or failed |
+| `LEASE_OPTION_REFUSED` | A lease does not allow this emulator option |
+| `LEASE_PORT_BUSY` | The emulator port, or every one, is in use |
+| `LEASE_REBOOTED` | Android on the emulator restarted, so the lease does not cover it anymore |
+| `LEASE_REMOTE_ENDPOINT` | The `adb` server is not on this Mac |
+| `LEASE_RESERVED` | Another command is starting, stopping or changing the AVD |
+| `LEASE_RUNNING_UNLEASED` | The AVD runs without a lease. `--take-running` takes it over |
+| `LEASE_STORE_ERROR` | The lease files cannot be used |
+| `LEASE_UNSUPPORTED_PLATFORM` | Leases need a Mac with Apple silicon |
+| `LEASE_WRONG_DEVICE` | The lease is for another device |
+| `LEASES_NOT_READY` | This `adbuddy` does not offer leases yet |
+| `PHONE_NOT_CONNECTED` | No connected phone answers by this name |
+| `PHONE_ON_HOLD` | The phone's owner keeps everyone off it |
+| `PHONE_UNIDENTIFIED` | It cannot be told which phone this is |
 
 The `adbuddy` that npm installs can also report `BINARY_NOT_INSTALLED`; see
 [Installing](#installing).

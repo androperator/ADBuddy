@@ -53,10 +53,17 @@ tests run beside:
 npm ci --ignore-scripts --prefix crates/lease/tests/old-engines
 ```
 
+Released programs do not offer `adbuddy lease` yet, so its tests need a feature:
+
+```sh
+cargo test -p adbuddy --features test-leases --bins --test leases
+```
+
 To run only some of the lease tests, run `cargo build --examples` first. They use a
 program from there, and would otherwise use an old one. After changing what a lease
 operation does, also compare it with the published tools in every situation, not just the
-usual share. It takes about half an hour:
+usual share. It takes the better part of an hour. A part of a situation's name instead of `1`
+runs only those:
 
 ```sh
 ADBUDDY_EVERY_SITUATION=1 cargo test -p adbuddy-lease --test agreement

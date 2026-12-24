@@ -215,15 +215,107 @@ const SAVE: [&str; 3] = ["screenshot", "--output", "out/shot.png"];
 
 #[test]
 fn reports_wrong_usage_as_json() {
+    const ID: &str = "0123abcd";
     let fixture = Fixture::new("");
     for args in [
         &[][..],
         &["nope"],
         &["devices", "--nope"],
         &["devices", "--timeout", "5"],
-        &["devices", "--adb", "a", "--sdk", "b"],
         &["screenshot"],
         &["screenshot", "--output", "a", "--display", "x; reboot"],
+        &["emulator"],
+        &["emulator", "start"],
+        &["emulator", "start", "A", "B"],
+        &["emulator", "start", "A", "--mode", "warm"],
+        &["emulator", "start", "A", "--reuse", "--mode", "wipe"],
+        &["emulator", "start", "A", "--reuse", "--mode", "cold"],
+        &["emulator", "start", "A", "--lease", ID, "--mode", "quick"],
+        &["emulator", "start", "A", "--lease", "XYZ"],
+        &["emulator", "stop"],
+        &["emulator", "stop", "A", "--device", "emulator-5554"],
+        &["lease"],
+        &["lease", "extend"],
+        &["lease", "status", "--stop"],
+        &["lease", "check"],
+        &["lease", "check", "--lease", "XYZ"],
+        &["lease", "check", "--lease", ID, "--device", " "],
+        &["lease", "check", "--lease", ID, "--avd", ""],
+        &["lease", "acquire"],
+        &["lease", "acquire", "--purpose", " "],
+        &[
+            "lease",
+            "acquire",
+            "--purpose",
+            "p",
+            "--avd",
+            "A",
+            "--api",
+            "35",
+        ],
+        &[
+            "lease",
+            "acquire",
+            "--purpose",
+            "p",
+            "--avd",
+            "A",
+            "--avd",
+            "B",
+        ],
+        &["lease", "acquire", "--purpose", "p", "--take-running"],
+        &["lease", "acquire", "--purpose", "p", "--reclaim"],
+        &[
+            "lease",
+            "acquire",
+            "--purpose",
+            "p",
+            "--phone",
+            "A",
+            "--avd",
+            "B",
+        ],
+        &[
+            "lease",
+            "acquire",
+            "--purpose",
+            "p",
+            "--phone",
+            "A",
+            "--take-running",
+        ],
+        &[
+            "lease",
+            "acquire",
+            "--purpose",
+            "p",
+            "--phone",
+            "A",
+            "--boot-timeout",
+            "5m",
+        ],
+        &[
+            "lease",
+            "acquire",
+            "--purpose",
+            "p",
+            "--phone",
+            "A",
+            "--window",
+        ],
+        &["lease", "acquire", "--purpose", "p", "--port", "5555"],
+        &["lease", "acquire", "--purpose", "p", "--port", "5586"],
+        &["lease", "acquire", "--purpose", "p", "--api", "0"],
+        &["lease", "acquire", "--purpose", "p", "--form", "watch"],
+        &["lease", "acquire", "--purpose", "p", "--ttl", "3600"],
+        &["lease", "acquire", "--purpose", "p", "--ttl", "99999h"],
+        &["lease", "renew", "--lease", ID, "--stop"],
+        &["lease", "release"],
+        &["lease", "recover"],
+        &["lease", "hold", "--phone", "A", "--note", ""],
+        &["lease", "unhold", "--phone", "A", "--note", "n"],
+        &["lease", "maintenance"],
+        &["lease", "maintenance", "maybe"],
     ] {
         let reply = fixture.run(args);
         assert_eq!(reply.exit, Some(2), "{args:?}");
@@ -241,7 +333,14 @@ fn describes_itself() {
     let capabilities = fixture.run(&["capabilities"]);
     assert_eq!(
         capabilities.data()["commands"],
-        json!(["devices", "avds", "screenshot", "version", "capabilities"])
+        json!([
+            "devices",
+            "avds",
+            "screenshot",
+            "emulator",
+            "version",
+            "capabilities"
+        ])
     );
     assert_eq!(capabilities.data()["leases"]["available"], false);
     let help = fixture.command(&["--help"]).output().unwrap();
@@ -257,6 +356,53 @@ fn an_undelivered_answer_is_a_failure() {
     let output = command.stdout(writer).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stderr, b"");
+}
+
+#[test]
+#[cfg(not(feature = "test-leases"))]
+fn does_not_offer_leases_yet() {
+    let fixture = Fixture::new("");
+    let is_supported = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    let (code, reason) = if is_supported {
+        ("LEASES_NOT_READY", "notBuilt")
+    } else {
+        ("LEASE_UNSUPPORTED_PLATFORM", "unsupportedPlatform")
+    };
+    // Not even if someone knows how the tests get them.
+    fixture.write("devices/made-for-tests", "");
+    let mut command = fixture.command(&["lease", "status"]);
+    command.env("ADBUDDY_TEST_LEASE_ROOT", fixture.path("devices"));
+    let reply = Reply::from(command.output().unwrap());
+    assert!(reply.error(code)["hint"].is_string());
+    let left = std::fs::read_dir(fixture.path("devices")).unwrap();
+    assert_eq!(left.count(), 1);
+    let capabilities = fixture.run(&["capabilities"]);
+    let leases = json!({ "available": false, "reason": reason });
+    assert_eq!(capabilities.data()["leases"], leases);
+    let help = fixture.command(&["--help"]).output().unwrap();
+    assert!(!String::from_utf8(help.stdout).unwrap().contains("lease"));
+}
+
+#[test]
+#[cfg(not(feature = "test-leases"))]
+fn starts_no_emulator_where_that_needs_leases() {
+    let is_supported = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    let fixture = Fixture::listing(&[], "exit 1");
+    for args in [
+        &["emulator", "start", "None"][..],
+        &["emulator", "stop", "None"],
+    ] {
+        let code = if is_supported {
+            "LEASES_NOT_READY"
+        } else {
+            "EMULATOR_NOT_FOUND"
+        };
+        assert!(fixture.run(args).error(code)["hint"].is_string());
+    }
+    if !is_supported {
+        let args = ["emulator", "start", "None", "--lease", "0123abcd"];
+        fixture.run(&args).error("LEASE_UNSUPPORTED_PLATFORM");
+    }
 }
 
 // Finding adb

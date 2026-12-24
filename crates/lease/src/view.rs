@@ -4,8 +4,9 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use crate::Code;
 use crate::avds::{self, Avd};
-use crate::error::{Code, Refusal};
+use crate::error::Refusal;
 use crate::host::{self, Lookup, Process};
 use crate::records::{Identity, Launch, Place, Record, Session, name_key};
 use crate::world::World;
@@ -205,6 +206,14 @@ impl<'a> View<'a> {
             .collect())
     }
 
+    /// The name and folder of the AVD that a listed emulator runs, as far as there are any.
+    /// `None` if adb does not list it.
+    pub(crate) fn avd_of(&self, serial: &str) -> Seen<Option<(Option<String>, Option<String>)>> {
+        let emulators = self.emulators()?;
+        let found = emulators.iter().find(|emulator| emulator.serial == serial);
+        Ok(found.map(|emulator| (emulator.avd.clone(), emulator.path.clone())))
+    }
+
     pub(crate) fn lists_port(&self, port: u16) -> Seen<bool> {
         Ok(self
             .emulators()?
@@ -346,10 +355,21 @@ impl<'a> View<'a> {
         let (Some(place), Some(launch)) = (record.place(), record.launch()) else {
             return Ok(None);
         };
+        self.launched_as(&record.path, place, launch, names)
+    }
+
+    /// As [`View::launched`], for a launch whose record may be gone.
+    pub(crate) fn launched_as(
+        &self,
+        path: &str,
+        place: &Place,
+        launch: &Launch,
+        names: &HashSet<String>,
+    ) -> Seen<Option<Serving>> {
         let Some(launcher) = launch.process else {
             return Ok(None);
         };
-        if !self.is_launch_alive(launch)? || !self.lists(&record.path, &place.serial)? {
+        if !self.is_launch_alive(launch)? || !self.lists(path, &place.serial)? {
             return Ok(None);
         }
         let process = self.emulator_process(place, names)?;

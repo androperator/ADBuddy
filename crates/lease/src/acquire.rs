@@ -3,18 +3,19 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::avds::{Avd, Form};
-use crate::boot::{Boot, Ready, Start};
-use crate::engine::{Engine, check_endpoint, expiry};
-use crate::error::{Code, Refusal};
+use crate::boot::{Boot, Purpose, Ready, Start};
+use crate::engine::{Engine, Expiry, Holder, check_endpoint};
+use crate::error::Refusal;
 use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Gone, Held, Waivers};
 use crate::records::{Kind, Launch, LeaseState, Owner, Place, Record, Session, Terms, name_key};
 use crate::view::{CannotTell, emulator_port};
-use crate::{Error, Result};
+use crate::{Code, Error, Result};
 
-const RETRY: Duration = Duration::from_secs(10);
+pub(crate) const RETRY: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -47,8 +48,10 @@ pub enum Wanted {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Acquired {
+    #[serde(flatten)]
     pub ready: Ready,
     /// Whether the emulator was running already.
     pub adopted: bool,
@@ -89,7 +92,7 @@ impl Engine<'_> {
     /// Reserves an emulator for the caller, and returns once Android on it is up.
     pub fn acquire(&self, request: &Request) -> Result<Acquired> {
         let options = request.start.emulator_options()?;
-        let end = self.world.elapsed() + request.wait;
+        let end = self.world.elapsed().saturating_add(request.wait);
         loop {
             match self.try_to_acquire(request, &options)? {
                 Outcome::Acquired(acquired) => return Ok(acquired),
@@ -155,7 +158,7 @@ impl Engine<'_> {
                     return Err(refusal.into());
                 }
                 Answer::No(refusal) => {
-                    excluded.push(json!({ "avd": avd.name, "code": refusal.code.as_str() }));
+                    excluded.push(json!({ "avd": avd.name, "code": refusal.code }));
                 }
             }
         }
@@ -187,7 +190,7 @@ impl Engine<'_> {
         let Some(port) = fleet.find_port(request.port, own)? else {
             return Err(port_busy(request.port).with("retryable", true).into());
         };
-        let launch = self.plan_launch(fleet, &avd.name, options)?;
+        let launch = self.plan_launch(fleet, &avd.name, "lease", options)?;
         // Nothing of it is left, so it need not wait for the new record.
         let reclaimed = replaced
             .map(|(held, gone)| {
@@ -207,7 +210,10 @@ impl Engine<'_> {
             state,
         );
         let held = fleet.file(record, None)?;
-        Ok(Outcome::Started(Boot::begin(held, false)?, reclaimed))
+        Ok(Outcome::Started(
+            Boot::begin(held, Purpose::NewLease)?,
+            reclaimed,
+        ))
     }
 }
 
@@ -259,11 +265,12 @@ fn ask<'s>(fleet: &'s Fleet<'s>, avd: &Avd, request: &Request) -> Result<Answer<
     fleet.check_conflict(&avd.path)?;
     let mut replaced = fleet.held_of(&avd.path).pop();
     if let Some(held) = replaced.take() {
+        let may_reclaim = reclaim && fleet.stale_reason(&held).is_some();
+        if !may_reclaim && let Some(refusal) = in_use(fleet, &avd.name, &held) {
+            return Ok(Answer::Later(refusal));
+        }
         let held = match &held.kind {
-            Kind::Ordinary { .. } | Kind::Sdk { .. } => {
-                let what = "is being started, stopped or changed.";
-                return Ok(Answer::Later(refuse(Code::LeaseReserved, what)));
-            }
+            Kind::Ordinary { .. } | Kind::Sdk { .. } => unreachable!("neither can be reclaimed"),
             Kind::Idle { place, .. } => {
                 check_endpoint(fleet, &held)?;
                 if has_port(&place.serial) && held.is_in_session()? {
@@ -271,17 +278,7 @@ fn ask<'s>(fleet: &'s Fleet<'s>, avd: &Avd, request: &Request) -> Result<Answer<
                 }
                 held
             }
-            Kind::Lease { terms, .. } => {
-                let stale = fleet.stale_reason(&held);
-                if stale.is_none() || !reclaim {
-                    let what = match stale {
-                        None => format!("is leased for {}.", terms.purpose),
-                        Some(why) => format!("has a lease that is no longer in force ({why})."),
-                    };
-                    let refusal = refuse(Code::LeaseHeld, &what);
-                    let holder = holder(fleet, &held, terms, stale);
-                    return Ok(Answer::Later(refusal.with("holder", holder)));
-                }
+            Kind::Lease { .. } => {
                 check_endpoint(fleet, &held)?;
                 if held.is_stopping() {
                     let (stopping, gone) = held.mark_stopping()?.finish(GONE_WAIT)?;
@@ -295,7 +292,12 @@ fn ask<'s>(fleet: &'s Fleet<'s>, avd: &Avd, request: &Request) -> Result<Answer<
                 match state {
                     Ok(DeviceState::OwnUnregistered) => return Ok(Answer::No(not_gone())),
                     Err(cannot @ CannotTell::Guest { .. }) => {
-                        return Ok(Answer::No(cannot.refusal().with("recover", true)));
+                        return Ok(Answer::No(
+                            cannot
+                                .refusal()
+                                .with("avd", avd.name.clone())
+                                .with("recover", true),
+                        ));
                     }
                     Err(cannot) => return Err(cannot.into()),
                     Ok(_) => {}
@@ -338,22 +340,32 @@ fn ask<'s>(fleet: &'s Fleet<'s>, avd: &Avd, request: &Request) -> Result<Answer<
     })
 }
 
-/// Who has an AVD. The ID is not called `lease`, because in an error that is always the
-/// caller's own, which it may act on.
-fn holder(fleet: &Fleet, held: &Held, terms: &Terms, stale: Option<&str>) -> Value {
-    let expires = expiry(fleet, terms.expires_at);
-    json!({
-        "lease": held.id,
-        "owner": {
-            "label": terms.owner.label,
-            "worktree": terms.owner.worktree,
-            "host": terms.owner.host,
-        },
-        "purpose": terms.purpose,
-        "expiresAt": expires.at.to_string(),
-        "expiresInSeconds": expires.in_seconds,
-        "staleReason": stale,
-    })
+/// Why nobody else may have an AVD with this record. `None` if it is there for anyone.
+pub(crate) fn in_use(fleet: &Fleet, avd: &str, held: &Held) -> Option<Refusal> {
+    let refuse =
+        |code: Code, what: &str| Refusal::new(code, format!("{avd} {what}")).with("avd", avd);
+    match &held.kind {
+        Kind::Idle { .. } => None,
+        Kind::Ordinary { .. } | Kind::Sdk { .. } => Some(refuse(
+            Code::LeaseReserved,
+            "is being started, stopped or changed.",
+        )),
+        Kind::Lease { terms, .. } => {
+            let stale = fleet.stale_reason(held);
+            let what = match stale {
+                None => format!("is leased for {}.", terms.purpose),
+                Some(why) => format!("has a lease that is no longer in force ({why})."),
+            };
+            let holder = Holder {
+                lease: held.id.clone(),
+                owner: terms.owner.clone(),
+                purpose: terms.purpose.clone(),
+                expires: Expiry::new(terms.expires_at, fleet.now()),
+                stale_reason: stale,
+            };
+            Some(refuse(Code::LeaseHeld, &what).with("holder", json!(holder)))
+        }
+    }
 }
 
 fn take_over_idle(fleet: &Fleet, avd: &Avd, request: &Request, held: Held) -> Result<Outcome> {
@@ -400,6 +412,8 @@ fn file_ready(
     session: Session,
     replaced: Option<Held>,
 ) -> Result<Outcome> {
+    // Marking it took time. The mark alone means nothing.
+    fleet.engine.refuse_if_canceled()?;
     let reclaimed = replaced.as_ref().and_then(leased_id);
     let state = LeaseState::Ready { session };
     let mut record = new_lease(fleet, avd, request, lease, place, None, state);

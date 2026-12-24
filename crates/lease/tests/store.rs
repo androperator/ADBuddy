@@ -11,7 +11,7 @@ use adbuddy_core::process::Cancel;
 use adbuddy_lease::records::{Owner, PhoneKind, PhoneRecord, Record};
 use adbuddy_lease::store::{LOCK_WAIT, Store};
 use adbuddy_lease::time::Time;
-use adbuddy_lease::{Error, host};
+use adbuddy_lease::{Code, Error, host};
 use serde_json::json;
 use support::*;
 
@@ -115,7 +115,7 @@ fn names_that_differ_in_letter_case_are_one_avd_but_never_one_phone() {
 
     section.write_phone(&phone("R5CTEST1")).unwrap();
     let error = section.write_phone(&phone("r5ctest1")).unwrap_err();
-    assert!(matches!(error, Error::PhoneNameTaken { .. }), "{error:?}");
+    assert_eq!(error.code(), Code::PhoneUnidentified);
     assert_eq!(
         store.read_phones().unwrap().valid[0].record.phone,
         "R5CTEST1"

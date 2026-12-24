@@ -10,15 +10,19 @@ which parts exist.
 | --- | --- | --- |
 | ADBuddy for Mac | [`apps/mac`](../apps/mac) | Available |
 | MCP server, `adbuddy-mcp` | [`apps/mac/Sources/ADBuddyMCP`](../apps/mac/Sources/ADBuddyMCP) | Available, bundled with the app |
-| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development, not released. Lists devices and AVDs, takes screenshots |
+| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development, not released. Lists devices and AVDs, takes screenshots, starts and stops emulators |
 | Apple media framing (Swift) and the screen recorder | `helpers/` | Planned; both are inside `apps/mac` today |
 
 The Rust code has three parts. `crates/core` does the device work; it never prints or
 reads arguments. `crates/cli` is the command: options, JSON results, signals and exit
-codes. `crates/lease` is device leases: the shared lock and records, starting a program
-that is on record before it runs, and getting, checking, renewing, restarting, releasing and
-recovering a lease. The command does not use it yet.
+codes. `crates/lease` is device leases for emulators and phones: the shared lock and records,
+starting a program that is on record before it runs, and every lease operation.
 [How leases work](leases.md) has the rules.
+
+The released command does not offer leases until they are proven to work beside the older
+tool. The Cargo feature `test-leases` turns them on for tests, and then they work only in the
+folder that `ADBUDDY_TEST_LEASE_ROOT` names, and only if it has a file `made-for-tests` in
+it, which the real one never has.
 
 The lease files are shared with `@androperator/emulator` 0.4, so their fields, folder
 and lock cannot change while anyone still uses that. The tests in `crates/lease` run

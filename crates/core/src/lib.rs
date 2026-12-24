@@ -5,10 +5,12 @@
 pub mod adb;
 pub mod avds;
 pub mod devices;
+pub mod emulator;
 pub mod error;
 pub mod host;
 pub mod process;
 pub mod screenshot;
+pub mod sdk;
 pub mod wire;
 
 pub use error::{Code, Error, Result};

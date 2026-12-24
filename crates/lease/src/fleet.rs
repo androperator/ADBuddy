@@ -16,8 +16,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::containment;
-use crate::engine::Engine;
-use crate::error::{Code, Refusal};
+use crate::engine::{Engine, why_ended};
+use crate::error::Refusal;
 use crate::launch::{Journal, Outcome};
 use crate::records::{
     Kind, Launch, LaunchProcess, LeaseState, OrdinaryState, Phase, Place, Record, Session, Terms,
@@ -26,7 +26,7 @@ use crate::records::{
 use crate::store::{Corrupt, LOCK_WAIT, Records, Section, Stored};
 use crate::time::Time;
 use crate::view::{CannotTell, Seen, Serving, View, emulator_port};
-use crate::{Error, Result};
+use crate::{Code, Error, Result};
 
 /// Where the holder's lease ID is kept on the device.
 pub(crate) const MARKER: &str = "/data/local/tmp/androperator-lease";
@@ -95,11 +95,7 @@ impl<'a> Fleet<'a> {
     /// For what begins something new, which has to wait while leases are paused.
     pub(crate) fn open_unless_paused(engine: &'a Engine<'a>) -> Result<Self> {
         let fleet = Self::open(engine)?;
-        if engine.store.maintenance()? {
-            return Err(
-                Refusal::new(Code::LeaseMaintenance, "Leases are paused for maintenance.").into(),
-            );
-        }
+        engine.refuse_if_paused()?;
         Ok(fleet)
     }
 
@@ -152,11 +148,14 @@ impl<'a> Fleet<'a> {
             let terms = terms.clone();
             return Ok((held, terms));
         }
-        Err(
-            Refusal::new(Code::LeaseNotFound, format!("There is no lease {id}."))
-                .with("lease", id)
-                .into(),
+        let (phone, _) = self.engine.phone_lease(&self.lock, id)?;
+        Err(Refusal::new(
+            Code::LeaseWrongDevice,
+            format!("Lease {id} is for a phone, which leases never start or stop."),
         )
+        .with("phone", phone.record.phone)
+        .with("lease", id)
+        .into())
     }
 
     /// The IDs of an AVD folder's records, and its corrupt files. A record belongs to a
@@ -244,7 +243,6 @@ impl<'a> Fleet<'a> {
         let Kind::Lease { terms, state, .. } = &record.kind else {
             return None;
         };
-        let world = self.engine.world;
         match state {
             LeaseState::Failed { .. } => return Some("failed"),
             LeaseState::Stopping { since, .. } => {
@@ -252,16 +250,7 @@ impl<'a> Fleet<'a> {
             }
             LeaseState::Booting { .. } | LeaseState::Ready { .. } => {}
         }
-        if terms.expires_at <= self.now() {
-            return Some("expired");
-        }
-        let owner = &terms.owner;
-        let deleted = owner.host.as_deref() == Some(&world.host_name())
-            && owner
-                .worktree
-                .as_deref()
-                .is_some_and(|path| !path.is_empty() && world.is_missing(path));
-        deleted.then_some("owner worktree deleted")
+        why_ended(self.engine.world, &terms.owner, terms.expires_at)
     }
 
     /// Finishes what earlier operations on this AVD folder left behind, as far as that can
@@ -357,9 +346,10 @@ impl<'a> Fleet<'a> {
             && world.is_port_free(port + 1))
     }
 
-    /// Files a new lease. It takes the place of `replaced`, which must be of the same AVD.
-    /// The lease may be on disk even if this fails, so the error names it.
+    /// Files a new record. It takes the place of `replaced`, which must be of the same AVD.
+    /// A lease may be on disk even if this fails, so the error names it.
     pub(crate) fn file(&self, record: Record, replaced: Option<Held>) -> Result<Held<'_>> {
+        let is_lease = matches!(record.kind, Kind::Lease { .. });
         let lease = record.id.clone();
         let log = record.launch().map(|launch| launch.log.clone());
         let filed = || {
@@ -372,7 +362,13 @@ impl<'a> Fleet<'a> {
             }
             Ok(held)
         };
-        filed().map_err(|error| name_lease(error, &lease, log.as_deref()))
+        filed().map_err(|error| {
+            if is_lease {
+                name_lease(error, &lease, log.as_deref())
+            } else {
+                error
+            }
+        })
     }
 
     fn write(&self, mut record: Record) -> Result<Held<'_>> {
@@ -486,6 +482,16 @@ impl<'s> Held<'s> {
         self.remove()
     }
 
+    /// Leaves an emulator to whoever wants it: a start's, once it is up, or an idle one,
+    /// which counts as in use from here.
+    pub(crate) fn let_run(self) -> Result<()> {
+        // Whether these still have an emulator is seen without them.
+        assert!(
+            matches!(self.kind, Kind::Idle { .. } | Kind::Ordinary { .. }) && !self.is_stopping()
+        );
+        self.remove()
+    }
+
     /// Gives up a record whose AVD another emulator runs now, and leaves that alone.
     pub(crate) fn disown(self, _: NotOurs) -> Result<()> {
         // The stop that was sent may not have worked yet.
@@ -501,14 +507,23 @@ impl<'s> Held<'s> {
         })
     }
 
-    /// Keeps a lease whose emulator is in doubt, for its holder or `recover` to deal with.
+    /// Keeps a record whose emulator is in doubt, for its holder or `recover` to deal with.
     pub(crate) fn mark_failed(self, note: &str) -> Result<Self> {
         self.update(|record| {
             let session = record.session().cloned();
-            if let Kind::Lease { state, .. } = &mut record.kind {
-                *state = LeaseState::Failed { session };
-                record.note = Some(note.into());
+            match &mut record.kind {
+                Kind::Lease { state, .. } => *state = LeaseState::Failed { session },
+                Kind::Ordinary { state, .. } => {
+                    if let OrdinaryState::Booting { launch, deadline } = state {
+                        *state = OrdinaryState::Failed {
+                            launch: launch.clone(),
+                            deadline: *deadline,
+                        };
+                    }
+                }
+                Kind::Idle { .. } | Kind::Sdk { .. } => return,
             }
+            record.note = Some(note.into());
         })
     }
 
@@ -617,6 +632,8 @@ impl<'s> Held<'s> {
         }
         let since = self.fleet.now();
         let new_id = format!("res-{}", self.fleet.random_hex()?);
+        // The last moment at which nothing has happened yet.
+        self.fleet.engine.refuse_if_canceled()?;
         self.update(|record| {
             let session = record.session().cloned();
             match &mut record.kind {
@@ -771,7 +788,7 @@ impl<'s> Held<'s> {
     /// or cannot be known, or the caller canceled.
     pub(crate) fn wait_until_gone(&self, wait: Duration, waivers: Waivers) -> Option<Gone> {
         let world = self.fleet.engine.world;
-        let end = world.elapsed() + wait;
+        let end = world.elapsed().saturating_add(wait);
         loop {
             match self.barrier(waivers) {
                 Ok(Barrier::Gone(gone)) => return Some(gone),

@@ -19,6 +19,7 @@ const { LeaseEngine } = await load("engine");
 const { LeaseStore } = await load("store");
 const { packagedContainmentAllowlist } = await load("containment");
 const containment = packagedContainmentAllowlist();
+const PROBE = "getprop ro.serialno; getprop ro.product.model; getprop ro.kernel.qemu; getprop ro.boot.qemu; cat /proc/sys/kernel/random/boot_id";
 
 class Host {
   constructor(scenario) {
@@ -65,6 +66,10 @@ class Host {
         if (emulator.lingers === 0) await this.sleep(0);
         return { ok: true, stdout: "", exitCode: 0 };
       },
+      heldShell: async (serial, command) => {
+        const result = await this.shell(serial, command);
+        return { ok: true, ...result };
+      },
       launch: async ({ program, args }, progress) => this.launch(program, args, progress),
     });
   }
@@ -107,14 +112,28 @@ class Host {
   async resolveAvd(name) { return this.avdList.find((avd) => avd.name.toLowerCase() === name.toLowerCase())?.path ?? null; }
   async adbDevices() {
     this.check("adb");
-    return this.emulators.filter((it) => this.isListed(it)).map((it) => ({ serial: it.serial, state: it.offline ? "offline" : "device" }));
+    this.isReading = false;
+    const phones = (this.phones ?? []).map((it) => ({ serial: it.serial, state: it.state ?? "device" }));
+    return this.emulators.filter((it) => this.isListed(it)).map((it) => ({ serial: it.serial, state: it.offline ? "offline" : "device" })).concat(phones);
   }
   async avdName(serial) {
     const emulator = this.emulator(serial);
     if (emulator.consoleDead) throw new Error("console");
     return emulator.avd;
   }
+  // Phones are all asked at once, which counts as one event.
+  readPhone(phone, command) {
+    if (command !== PROBE) throw new Error(`unknown command: ${command}`);
+    if (this.isReading) this.events[this.events.length - 1] += `, ${phone.serial}`;
+    else this.events.push(`read ${phone.serial}`);
+    this.isReading = true;
+    if (phone.silent) throw new Error("silent");
+    const stdout = ["hardware", "model", "qemu", "none", "bootId"].map((name) => phone[name] ?? "").join("\n");
+    return { stdout, stderr: "", exitCode: 0 };
+  }
   async shell(serial, command) {
+    const phone = this.phones?.find((it) => it.serial === serial);
+    if (phone) return this.readPhone(phone, command);
     const emulator = this.emulator(serial);
     if (!emulator || !this.isListed(emulator) || emulator.offline || emulator.guestHangs) throw new Error("guest");
     const marker = "/data/local/tmp/androperator-lease";
@@ -122,6 +141,13 @@ class Host {
     if (command === "cat /proc/sys/kernel/random/boot_id") return ok(`${emulator.bootId}\n`);
     if (command === `cat ${marker} 2>/dev/null`) return ok(`${emulator.marker}\n`);
     if (command === "getprop sys.boot_completed") return ok(this.clock >= (emulator.bootedAt ?? 0) ? "1\n" : "\n");
+    if (command.startsWith("settings put global ")) {
+      this.check("settings");
+      // One event for both settings, which the new version sends together.
+      const event = `settings ${serial}`;
+      if (this.events.at(-1) !== event) this.events.push(event);
+      return ok("");
+    }
     const write = /^echo (\w+) > (\S+) && cat (\S+)$/.exec(command);
     if (write && write[2] === marker && write[3] === marker) {
       this.check("writeMarker");
@@ -152,13 +178,40 @@ class Host {
   }
 }
 
+// As Androperator does it.
+async function start(engine, { avd, mode, headless, lease, developerOptions }) {
+  const started = await engine.startOrdinary({ name: avd, mode, headless, lease });
+  if (developerOptions) {
+    const { serial, handle } = started;
+    const target = await engine.pinTarget(lease ? { lease } : handle ? { handle } : { serial });
+    for (const key of ["development_settings_enabled", "adb_enabled"]) {
+      await engine.writeDeviceSetting(target, { namespace: "global", key, value: "1" });
+    }
+  }
+  return { avd: started.avdName, serial: started.serial, started: started.started };
+}
+
+async function stop(engine, { serial }) {
+  const { avdName, stopped } = await engine.stopOrdinary({ serial });
+  return { avd: avdName, serial, stopped };
+}
+
 const operations = {
+  start,
+  stop,
   check: (engine, { lease }) => engine.check({ lease }),
   renew: (engine, { lease }) => engine.renew({ lease, ttlSeconds: 600 }),
   release: (engine, { lease, stop }) => engine.release({ lease, stop }),
   acquire: (engine, { name, ...request }) => engine.acquire({ purpose: "test", ttlSeconds: 600, ...request }),
   restart: (engine, { lease }) => engine.restart({ lease }),
   recover: (engine, { avd }) => engine.recover({ avd }),
+  status: (engine) => engine.status(),
+  acquirePhone: (engine, { name, ...request }) => engine.phones.acquire({ purpose: "test", ttlSeconds: 600, ...request }),
+  checkPhone: (engine, { lease, serial }) => engine.phones.check({ lease, serial }),
+  renewPhone: (engine, { lease }) => engine.phones.renew({ lease, ttlSeconds: 600 }),
+  releasePhone: (engine, { lease }) => engine.phones.release({ lease }),
+  hold: (engine, { phone, note }) => engine.phones.hold({ phone, note }),
+  unhold: (engine, { phone }) => engine.phones.unhold({ phone }),
 };
 
 async function run(scenario) {
@@ -167,8 +220,11 @@ async function run(scenario) {
     const store = new LeaseStore(root);
     store.ensure();
     const leases = join(root, "leases");
-    for (const [name, record] of Object.entries(scenario.records)) {
-      fs.writeFileSync(join(leases, `${name}.json`), typeof record === "string" ? record : JSON.stringify(record));
+    const phones = join(root, "phones");
+    for (const [folder, records] of [[leases, scenario.records], [phones, scenario.phones ?? {}]]) {
+      for (const [name, record] of Object.entries(records)) {
+        fs.writeFileSync(join(folder, `${name}.json`), typeof record === "string" ? record : JSON.stringify(record));
+      }
     }
     const host = new Host(scenario);
     const engine = new LeaseEngine({
@@ -182,12 +238,12 @@ async function run(scenario) {
       if (typeof error.code !== "string") throw error;
       result = { code: error.code, details: error.details ?? {} };
     }
-    const records = Object.fromEntries(fs.readdirSync(leases).sort().map((file) => {
-      const text = fs.readFileSync(join(leases, file), "utf8");
+    const filed = (folder) => Object.fromEntries(fs.readdirSync(folder).sort().map((file) => {
+      const text = fs.readFileSync(join(folder, file), "utf8");
       try { return [file, JSON.parse(text)]; } catch { return [file, text]; }
     }));
     const markers = Object.fromEntries(host.emulators.map((it) => [it.serial, it.marker]));
-    return { result, records, events: host.events, markers, clock: host.clock, corrupt: store.read().corrupt.map((it) => it.name) };
+    return { result, records: filed(leases), phones: filed(phones), events: host.events, markers, clock: host.clock, corrupt: store.read().corrupt.map((it) => it.name) };
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
