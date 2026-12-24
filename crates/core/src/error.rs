@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Stable failure codes. Programs decide by these, so renaming one is a breaking change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Code {
     Usage,
@@ -27,6 +27,43 @@ pub enum Code {
     InvalidImage,
     OutputExists,
     OutputFailed,
+
+    // Leases. Older tools use the same names.
+    /// This Mac could not answer a question that a decision depends on.
+    AdbQueryFailed,
+    AndroidSdkToolMissing,
+    EmulatorBootTimeout,
+    EmulatorStartFailed,
+    LeaseBootUnconfirmed,
+    LeaseConflictingRecords,
+    LeaseCorruptRecord,
+    LeaseEndpointMismatch,
+    LeaseExpired,
+    LeaseHeld,
+    LeaseLockTimeout,
+    LeaseMaintenance,
+    LeaseMarkerFailed,
+    LeaseMarkerMismatch,
+    LeaseNoMatchingAvd,
+    LeaseNoneAvailable,
+    LeaseNotFound,
+    LeaseNotGone,
+    LeaseNotReady,
+    LeaseOptionRefused,
+    LeasePortBusy,
+    LeaseRebooted,
+    LeaseRemoteEndpoint,
+    LeaseReserved,
+    LeaseRunningUnleased,
+    LeaseStoreError,
+    LeaseUnsupportedPlatform,
+    LeaseWrongDevice,
+    /// This build of `adbuddy` does not offer leases yet.
+    LeasesNotReady,
+    PhoneNotConnected,
+    PhoneOnHold,
+    /// It cannot be told which phone this is.
+    PhoneUnidentified,
 }
 
 #[derive(Clone, Debug, PartialEq)]

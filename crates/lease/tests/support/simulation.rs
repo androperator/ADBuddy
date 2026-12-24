@@ -11,14 +11,16 @@ use std::fs::{self, File, TryLockError};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use adbuddy_core::Code;
 use adbuddy_core::process::Cancel;
 use adbuddy_core::wire;
 use adbuddy_lease::acquire::{Request, Wanted};
 use adbuddy_lease::avds::{Avd, Form};
-use adbuddy_lease::boot::{Ready, Start};
+use adbuddy_lease::boot::Start;
 use adbuddy_lease::engine::Engine;
 use adbuddy_lease::host::{Listed, Lookup, Process};
 use adbuddy_lease::launch::{Journal, Outcome};
+use adbuddy_lease::phones;
 use adbuddy_lease::records::{Identity, Launch, LaunchProcess, Owner, SdkOperation};
 use adbuddy_lease::store::{Section, Store};
 use adbuddy_lease::time::Time;
@@ -27,6 +29,7 @@ use adbuddy_lease::{Error, Result};
 use serde_json::{Map, Value, json};
 
 const MARKER: &str = "/data/local/tmp/androperator-lease";
+const PROBE: &str = "getprop ro.serialno; getprop ro.product.model; getprop ro.kernel.qemu; getprop ro.boot.qemu; cat /proc/sys/kernel/random/boot_id";
 
 /// What a run panics with at the moment it is to die.
 pub struct Died;
@@ -46,6 +49,8 @@ pub struct Simulation {
     pub on_step: RefCell<Option<(u32, OnSleep)>>,
     /// Called once, when the next ID is made up.
     pub on_id: RefCell<Option<OnSleep>>,
+    /// Called once phones were read, each time.
+    pub on_read: RefCell<Option<OnSleep>>,
     /// The scenario's `world`, changed as things happen.
     world: RefCell<Value>,
     start: i64,
@@ -76,6 +81,7 @@ impl Simulation {
             on_launch: RefCell::default(),
             on_step: RefCell::default(),
             on_id: RefCell::default(),
+            on_read: RefCell::default(),
             world: RefCell::new(world.clone()),
             start: clock,
             clock: Cell::new(clock),
@@ -124,7 +130,7 @@ impl Simulation {
         }
     }
 
-    fn is_locked(&self) -> bool {
+    pub fn is_locked(&self) -> bool {
         // Asked of the kernel, because `Store::lock` also finds out who holds it.
         File::open(self.store.root().join("fleet.lock"))
             .is_ok_and(|lock| matches!(lock.try_lock(), Err(TryLockError::WouldBlock)))
@@ -157,7 +163,9 @@ impl Simulation {
     }
 
     fn list(&self, name: &str) -> Vec<Value> {
-        self.world.borrow()[name].as_array().unwrap().clone()
+        let world = self.world.borrow();
+        // Only the situations with phones have any.
+        world[name].as_array().cloned().unwrap_or_default()
     }
 
     fn emulator(&self, port: u16) -> Option<Value> {
@@ -228,9 +236,22 @@ fn is(value: &Value) -> bool {
 }
 
 impl World for Simulation {
-    fn prepare(&self, _: Option<&Cancel>) -> Result<()> {
+    fn prepare(&self, cancel: Option<&Cancel>) -> Result<()> {
         self.check_lock_is_free();
-        self.check("server").map_err(Error::CannotTell)
+        self.step();
+        if cancel.is_some_and(Cancel::is_requested) {
+            return Err(Error::Canceled);
+        }
+        if self.check("adbProgram").is_err() {
+            return Err(adbuddy_core::Error::new(Code::AdbNotFound, "adb was not found.").into());
+        }
+        self.check("server").map_err(Error::CannotTell)?;
+        // Now there is another server.
+        let mut world = self.world.borrow_mut();
+        if let Some(faults) = world["faults"].as_array_mut() {
+            faults.retain(|fault| fault != "serverGone");
+        }
+        Ok(())
     }
 
     fn endpoint(&self) -> String {
@@ -463,6 +484,7 @@ impl World for Simulation {
 
     fn devices(&self) -> Answer<Vec<wire::Listed>> {
         self.step();
+        self.check("serverGone")?;
         self.check("adb")?;
         Ok(self
             .list("emulators")
@@ -477,6 +499,10 @@ impl World for Simulation {
                 }
                 .into(),
             })
+            .chain(self.list("phones").iter().map(|phone| wire::Listed {
+                serial: text(&phone["serial"]),
+                state: phone["state"].as_str().unwrap_or("device").into(),
+            }))
             .collect())
     }
 
@@ -512,8 +538,43 @@ impl World for Simulation {
         self.run_timers();
     }
 
+    /// Asked of phones, which are only read, and never while others wait for the lock.
+    fn shell_each(&self, serials: &[String], command: &str) -> Vec<Answer<wire::ShellOutput>> {
+        self.step();
+        self.check_lock_is_free();
+        assert_eq!(command, PROBE);
+        if let Err(gone) = self.check("serverGone") {
+            return serials.iter().map(|_| Err(gone.clone())).collect();
+        }
+        if !serials.is_empty() {
+            let event = format!("read {}", serials.join(", "));
+            self.events.borrow_mut().push(event);
+        }
+        let phones = self.list("phones");
+        let ask = |serial: &String| {
+            let phone = phones.iter().find(|phone| phone["serial"] == **serial);
+            let phone = phone.unwrap();
+            if phone["silent"] == true {
+                return Err("silent".to_owned());
+            }
+            let text = |name: &str| phone[name].as_str().unwrap_or_default();
+            let answer = ["hardware", "model", "qemu", "none", "bootId"].map(text);
+            Ok(wire::ShellOutput {
+                stdout: answer.join("\n").into_bytes(),
+                stderr: Vec::new(),
+                exit_code: 0,
+            })
+        };
+        let answers = serials.iter().map(ask).collect();
+        if let Some(on_read) = &*self.on_read.borrow() {
+            on_read(self);
+        }
+        answers
+    }
+
     fn shell(&self, serial: &str, command: &str) -> Answer<wire::ShellOutput> {
         self.step();
+        self.check("serverGone")?;
         let emulator = self
             .list("emulators")
             .into_iter()
@@ -583,11 +644,19 @@ impl Situation {
             let text = record.as_str().map_or(record.to_string(), str::to_owned);
             fs::write(situation.leases().join(format!("{name}.json")), text).unwrap();
         }
+        for (name, record) in scenario["phones"].as_object().into_iter().flatten() {
+            let text = record.as_str().map_or(record.to_string(), str::to_owned);
+            fs::write(situation.phones().join(format!("{name}.json")), text).unwrap();
+        }
         situation
     }
 
     fn leases(&self) -> PathBuf {
         self.folder.path().join("leases")
+    }
+
+    fn phones(&self) -> PathBuf {
+        self.folder.path().join("phones")
     }
 
     pub fn engine(&self) -> Engine<'_> {
@@ -600,7 +669,15 @@ impl Situation {
 
     /// The files as they are now.
     pub fn records(&self) -> Value {
-        fs::read_dir(self.leases())
+        Self::files(self.leases())
+    }
+
+    pub fn phone_records(&self) -> Value {
+        Self::files(self.phones())
+    }
+
+    pub fn files(folder: PathBuf) -> Value {
+        fs::read_dir(folder)
             .unwrap()
             .map(|file| {
                 let file = file.unwrap();
@@ -618,39 +695,31 @@ impl Situation {
     pub fn run(&self, operation: &Value) -> Value {
         let engine = self.engine();
         let lease = operation["lease"].as_str().unwrap_or_default();
-        let expires =
-            |expires: adbuddy_lease::engine::Expiry| (expires.at.to_string(), expires.in_seconds);
+        let serial = operation["serial"].as_str();
+        let phone = || operation["phone"].as_str().unwrap();
+        let time = Duration::from_secs(600);
         let done: Result<Value> = match operation["name"].as_str().unwrap() {
-            "check" => engine.check(lease, None, &[]).map(|it| {
-                let (at, seconds) = expires(it.expires);
-                json!({
-                    "lease": it.lease, "avd": it.avd, "serial": it.serial, "bootId": it.boot_id,
-                    "expiresAt": at, "expiresInSeconds": seconds,
-                })
-            }),
-            "renew" => engine.renew(lease, Duration::from_secs(600)).map(|it| {
-                let (at, seconds) = expires(it.expires);
-                json!({
-                    "lease": it.lease, "avd": it.avd, "expiresAt": at, "expiresInSeconds": seconds,
-                })
-            }),
+            "check" => engine.check(lease, None, &[]).map(|it| json!(it)),
+            "renew" => engine.renew(lease, time).map(|it| json!(it)),
             "release" => engine
                 .release(lease, operation["stop"] == true)
-                .map(|it| json!({ "released": it.lease, "avd": it.avd, "stopped": it.stopped })),
-            "acquire" => engine.acquire(&request(operation)).map(|it| {
-                let mut value = ready(it.ready);
-                value["endpoint"] = self.world.endpoint().into();
-                value["adopted"] = it.adopted.into();
-                value["reclaimed"] = it.reclaimed.into();
-                value
-            }),
-            "restart" => engine.restart(lease, &Start::default()).map(ready),
-            "recover" => engine
-                .recover(operation["avd"].as_str().unwrap())
-                .map(|entries| {
-                    let entries: Vec<Value> = entries.iter().map(|entry| entry.to_json()).collect();
-                    json!({ "avd": operation["avd"], "recovered": true, "records": entries })
-                }),
+                .map(|it| json!(it)),
+            "acquire" => engine.acquire(&request(operation)).map(|it| json!(it)),
+            "restart" => engine.restart(lease, &Start::default()).map(|it| json!(it)),
+            "recover" => engine.recover(operation["avd"].as_str().unwrap()).map(
+                |entries| json!({ "avd": operation["avd"], "recovered": true, "records": entries }),
+            ),
+            "status" => engine.status(Duration::from_secs(5)).map(|it| json!(it)),
+            "acquirePhone" => engine
+                .acquire_phone(&phone_request(operation))
+                .map(|it| json!(it)),
+            "checkPhone" => engine.check_phone(lease, serial).map(|it| json!(it)),
+            "renewPhone" => engine.renew_phone(lease, time).map(|it| json!(it)),
+            "releasePhone" => engine.release_phone(lease).map(|it| json!(it)),
+            "hold" => engine
+                .hold_phone(phone(), operation["note"].as_str())
+                .map(|it| json!(it)),
+            "unhold" => engine.unhold_phone(phone()).map(|it| json!(it)),
             other => panic!("unknown operation {other}"),
         };
         match done {
@@ -660,7 +729,7 @@ impl Situation {
                     Error::Refused(refusal) => refusal.details.clone(),
                     _ => Map::new(),
                 };
-                json!({ "code": error.code().as_str(), "details": details })
+                json!({ "code": error.code(), "details": details })
             }
         }
     }
@@ -693,12 +762,17 @@ pub fn request(operation: &Value) -> Request {
     }
 }
 
-fn ready(it: Ready) -> Value {
-    json!({
-        "lease": it.lease, "avd": it.avd, "serial": it.serial,
-        "expiresAt": it.expires.at.to_string(), "expiresInSeconds": it.expires.in_seconds,
-        "launch": it.launch.map(|it| json!({ "id": it.id, "pid": it.pid, "log": it.log })),
-    })
+fn phone_request(operation: &Value) -> phones::Request {
+    let seconds =
+        |name: &str, default| Duration::from_secs(operation[name].as_u64().unwrap_or(default));
+    phones::Request {
+        phone: text(&operation["phone"]),
+        purpose: "test".into(),
+        owner: Owner::default(),
+        time: seconds("ttlSeconds", 600),
+        wait: seconds("waitSeconds", 0),
+        reclaim: operation["reclaim"] == true,
+    }
 }
 
 /// Runs a scenario's operation, and returns all that `simulate.mjs` prints.
@@ -715,6 +789,7 @@ pub fn run(scenario: &Value) -> Value {
     json!({
         "result": result,
         "records": situation.records(),
+        "phones": situation.phone_records(),
         "events": world.events(),
         "markers": markers,
         "clock": world.clock.get(),

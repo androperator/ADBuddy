@@ -10,11 +10,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use adbuddy_core::host::{Host, account_home};
+use serde::Serialize;
 
 use crate::records::{SdkOperation, name_key};
 use crate::world::Answer;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Form {
     Phone,
     Fold,

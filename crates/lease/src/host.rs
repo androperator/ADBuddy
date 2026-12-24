@@ -29,6 +29,33 @@ pub enum Lookup {
     Running(Process),
 }
 
+/// Leases rely on how the emulator runs on these Macs. Asks the hardware, because a
+/// program built for Intel Macs runs here too.
+pub fn is_apple_silicon() -> bool {
+    let mut answer: c_int = 0;
+    let mut size = size_of::<c_int>();
+    // SAFETY: the kernel writes at most `size` bytes to `answer`.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"hw.optional.arm64".as_ptr(),
+            (&raw mut answer).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    result == 0 && answer == 1
+}
+
+/// What this Mac calls itself.
+pub fn name() -> String {
+    let mut buffer = [0u8; 256];
+    // SAFETY: the pointer and length describe `buffer`, less a byte that stays NUL.
+    unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len() - 1) };
+    let end = buffer.iter().position(|byte| *byte == 0).unwrap_or(0);
+    String::from_utf8_lossy(&buffer[..end]).into_owned()
+}
+
 pub fn look_up(pid: u64) -> Lookup {
     // Zero and negative numbers mean groups to `kill`.
     let Some(pid) = i32::try_from(pid).ok().filter(|pid| *pid > 0) else {

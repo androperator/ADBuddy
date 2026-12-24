@@ -9,6 +9,8 @@ use adbuddy_core::{Code, Error};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::hints;
+
 /// Raised only when a field is removed or changes meaning.
 const PROTOCOL_VERSION: u32 = 1;
 /// How long to wait for someone to read the answer.
@@ -39,7 +41,7 @@ struct Reply<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     data: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    hint: Option<&'a str>,
+    hint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<ReplyError<'a>>,
 }
@@ -49,12 +51,12 @@ struct ReplyError<'a> {
     code: Code,
     message: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    hint: Option<&'a str>,
+    hint: Option<String>,
     #[serde(skip_serializing_if = "Map::is_empty")]
     details: &'a Map<String, Value>,
 }
 
-pub fn succeed(stream: Stream, data: Value, hint: Option<&str>) -> ExitCode {
+pub fn succeed(stream: Stream, data: Value, hint: Option<String>) -> ExitCode {
     let reply = Reply {
         protocol_version: PROTOCOL_VERSION,
         ok: true,
@@ -74,7 +76,7 @@ pub fn fail(stream: Stream, error: &Error) -> ExitCode {
         error: Some(ReplyError {
             code: error.code,
             message: &error.message,
-            hint: hint(error.code),
+            hint: hints::for_error(error),
             details: &error.details,
         }),
     };
@@ -96,37 +98,4 @@ fn print(stream: Stream, reply: &Reply, exit: ExitCode) -> ExitCode {
     };
     // Whoever asked did not get the answer.
     written.map_or(ExitCode::FAILURE, |()| exit)
-}
-
-/// The next step for whoever ran the command. Wording may change at any time.
-fn hint(code: Code) -> Option<&'static str> {
-    Some(match code {
-        Code::Usage => "Run adbuddy --help, or --help after a command.",
-        Code::AdbNotFound => {
-            "Install Android SDK Platform-Tools, or say where adb is with --adb, --sdk or ANDROID_HOME."
-        }
-        Code::AdbInvalid => "Correct the option or variable named in details, or leave it out.",
-        Code::Timeout => {
-            "Run adbuddy devices to see whether the device still answers. Use --timeout to wait longer."
-        }
-        Code::NoDevice => "Run adbuddy devices to see what is connected.",
-        Code::DeviceNotFound => {
-            "Run adbuddy devices to see what is connected. Without --device, the serial comes from ANDROID_SERIAL."
-        }
-        Code::DeviceAmbiguous => {
-            "Name one with --device. If they share a serial, disconnect all but one."
-        }
-        Code::DeviceNotReady => {
-            "Run adbuddy devices to see its state. If it is unauthorized, accept the prompt on the device."
-        }
-        Code::OutputExists => "Choose another file, or add --overwrite to replace it.",
-        Code::CaptureFailed | Code::InvalidImage => {
-            "Try again. If you used --display, check the ID. Do not use a partial file as a screenshot."
-        }
-        Code::AdbFailed
-        | Code::Canceled
-        | Code::UnsupportedDevice
-        | Code::AvdHomeUnreadable
-        | Code::OutputFailed => return None,
-    })
 }

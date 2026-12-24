@@ -6,15 +6,16 @@
 use std::time::Duration;
 
 use adbuddy_core::process::Cancel;
+use serde::Serialize;
 
-use crate::Result;
-use crate::error::{Code, Refusal};
+use crate::error::Refusal;
 use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Gone, Held, MARKER, NotOurs, Waivers};
-use crate::records::{Kind, LeaseState, Place, Record, Session, name_key};
-use crate::store::Store;
+use crate::records::{Kind, LeaseState, Owner, Place, Record, Session, name_key};
+use crate::store::{LOCK_WAIT, Store};
 use crate::time::Time;
 use crate::view::{CannotTell, Seen};
 use crate::world::World;
+use crate::{Code, Error, Result};
 
 pub struct Engine<'a> {
     pub world: &'a dyn World,
@@ -24,31 +25,39 @@ pub struct Engine<'a> {
 }
 
 /// A lease that was just found to be good.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Checked {
     pub lease: String,
     pub avd: String,
     pub serial: String,
     pub boot_id: String,
+    #[serde(flatten)]
     pub expires: Expiry,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Renewed {
     pub lease: String,
     pub avd: String,
+    #[serde(flatten)]
     pub expires: Expiry,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Expiry {
+    #[serde(rename = "expiresAt")]
     pub at: Time,
+    #[serde(rename = "expiresInSeconds")]
     pub in_seconds: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Released {
-    pub lease: String,
+    /// The lease that ended.
+    pub released: String,
     pub avd: String,
     /// Whether this release stopped the emulator.
     pub stopped: bool,
@@ -57,6 +66,27 @@ pub struct Released {
 impl Engine<'_> {
     pub(crate) fn is_canceled(&self) -> bool {
         self.cancel.is_some_and(Cancel::is_requested)
+    }
+
+    pub(crate) fn refuse_if_canceled(&self) -> Result<()> {
+        if self.is_canceled() {
+            return Err(Error::Canceled);
+        }
+        Ok(())
+    }
+
+    /// Pauses new leases, so that people can finish, or lets them begin again.
+    pub fn set_maintenance(&self, on: bool) -> Result<()> {
+        self.store.lock(LOCK_WAIT, self.cancel)?.set_maintenance(on)
+    }
+
+    pub(crate) fn refuse_if_paused(&self) -> Result<()> {
+        if self.store.maintenance()? {
+            return Err(
+                Refusal::new(Code::LeaseMaintenance, "Leases are paused for maintenance.").into(),
+            );
+        }
+        Ok(())
     }
 
     /// Makes sure that the caller still holds the lease and that its emulator is the one
@@ -139,7 +169,7 @@ impl Engine<'_> {
             .into());
         }
         // Last, because the reads above take time.
-        let expires = expiry(&fleet, terms.expires_at);
+        let expires = Expiry::new(terms.expires_at, fleet.now());
         if terms.expires_at <= fleet.now() {
             return Err(expired(lease, place).into());
         }
@@ -162,7 +192,7 @@ impl Engine<'_> {
         Ok(Renewed {
             lease: lease.into(),
             avd: held.avd.clone(),
-            expires: expiry(&fleet, until),
+            expires: Expiry::new(until, fleet.now()),
         })
     }
 
@@ -177,7 +207,7 @@ impl Engine<'_> {
         fleet.check_conflict(&path)?;
         let (held, _) = fleet.lease(lease)?;
         let released = |stopped: bool| Released {
-            lease: lease.into(),
+            released: lease.into(),
             avd: held.avd.clone(),
             stopped,
         };
@@ -187,6 +217,7 @@ impl Engine<'_> {
         if !stop && !held.is_stopping() {
             match &state {
                 Ok(DeviceState::Ours(_)) => {
+                    self.refuse_if_canceled()?;
                     held.clear_marker()
                         .map_err(|cannot| cannot.refusal().with("lease", lease))?;
                     held.into_idle()?;
@@ -290,9 +321,38 @@ pub(crate) fn expired(lease: &str, place: &Place) -> Refusal {
     .with("serial", place.serial.clone())
 }
 
-pub(crate) fn expiry(fleet: &Fleet, at: Time) -> Expiry {
-    Expiry {
-        at,
-        in_seconds: at.seconds_since(fleet.now()),
+impl Expiry {
+    pub(crate) fn new(at: Time, now: Time) -> Self {
+        Self {
+            at,
+            in_seconds: at.seconds_since(now),
+        }
     }
+}
+
+/// Why a lease with these terms is no longer in force, or `None` while it is.
+pub(crate) fn why_ended(world: &dyn World, owner: &Owner, until: Time) -> Option<&'static str> {
+    if until <= world.now() {
+        return Some("expired");
+    }
+    let deleted = owner.host.as_deref() == Some(&world.host_name())
+        && owner
+            .worktree
+            .as_deref()
+            .is_some_and(|path| !path.is_empty() && world.is_missing(path));
+    deleted.then_some("owner worktree deleted")
+}
+
+/// Who has a device, for others who ask. In an error it is not named `lease`: that is
+/// always the caller's own, which it may act on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Holder {
+    pub lease: String,
+    pub owner: Owner,
+    pub purpose: String,
+    #[serde(flatten)]
+    pub expires: Expiry,
+    /// Why the lease is no longer in force. `None` while it is.
+    pub stale_reason: Option<&'static str>,
 }

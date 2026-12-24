@@ -2,7 +2,8 @@
 
 use adbuddy_core::host::Host;
 
-use crate::{Code, Refusal, Result};
+use crate::error::Refusal;
+use crate::{Code, Result};
 
 /// The port of the local adb server. An emulator cannot register with any other kind.
 pub fn resolve(host: &Host) -> Result<u16> {

@@ -755,7 +755,7 @@ fn all_choose_the_same_adb_server_and_avd_folder() {
             };
             let endpoint = match endpoint::resolve(&host) {
                 Ok(port) => endpoint::key(port).into(),
-                Err(error) => json!({ "code": error.code().as_str() }),
+                Err(error) => json!({ "code": error.code() }),
             };
             json!({ "endpoint": endpoint, "home": avds::home(&host).unwrap() })
         })

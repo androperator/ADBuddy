@@ -6,17 +6,17 @@
 
 use std::time::Duration;
 
-use adbuddy_core::process::Cancel;
+use serde::Serialize;
 
 use crate::acquire::port_busy;
-use crate::engine::{Ended, Engine, Expiry, check_endpoint, end_emulator, expired, expiry};
-use crate::error::{Code, Refusal};
+use crate::engine::{Ended, Engine, Expiry, check_endpoint, end_emulator, expired};
+use crate::error::Refusal;
 use crate::fleet::{
     DeviceState, Fleet, GONE_WAIT, Held, MARKER, Started, Waivers, name_lease, not_found,
 };
 use crate::records::{Binary, Kind, Launch, Phase, Place, Session};
 use crate::view::{CannotTell, View};
-use crate::{Error, Result};
+use crate::{Code, Error, Result};
 
 const POLL: Duration = Duration::from_secs(3);
 /// How long someone who canceled still waits, to note that on the record.
@@ -86,17 +86,20 @@ impl Start {
 }
 
 /// A lease whose emulator is up and confirmed to be its own.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Ready {
     pub lease: String,
     pub avd: String,
     pub serial: String,
+    #[serde(flatten)]
     pub expires: Expiry,
     /// `None` if something else started the emulator.
     pub launch: Option<Launched>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Launched {
     pub id: String,
     pub pid: u64,
@@ -131,7 +134,7 @@ impl Ready {
             lease: held.id.clone(),
             avd: held.avd.clone(),
             serial: place.serial.clone(),
-            expires: expiry(fleet, terms.expires_at),
+            expires: Expiry::new(terms.expires_at, fleet.now()),
             launch: launch.as_ref().and_then(|launch| {
                 Some(Launched {
                     id: launch.id.clone(),
@@ -252,7 +255,6 @@ impl Engine<'_> {
                     format!("Something else runs {} now.", held.avd),
                 )
                 .with("lease", lease)
-                .with("avd", held.avd.clone())
                 .into());
             }
         };
@@ -280,11 +282,7 @@ impl Engine<'_> {
             Ok::<_, Error>(Binary { path, sha256 })
         };
         let id = fleet.random_hex()?;
-        // The last moment at which nothing has happened yet.
-        if self.is_canceled() {
-            return Err(Error::Canceled);
-        }
-        Ok(Launch {
+        let launch = Launch {
             mode: "lease".into(),
             process: None,
             host_boot: fleet.view.host_boot()?,
@@ -295,7 +293,10 @@ impl Engine<'_> {
             phase: Phase::Intent,
             registered: false,
             id,
-        })
+        };
+        // It takes a moment to read the programs, and nothing has happened yet.
+        self.refuse_if_canceled()?;
+        Ok(launch)
     }
 
     /// Waits for Android to be up, and makes the lease ready. If that fails, the emulator
@@ -316,7 +317,7 @@ impl Engine<'_> {
     }
 
     fn wait_for_boot(&self, boot: &Boot, limit: Duration) -> Result<Waited> {
-        let end = self.world.elapsed() + limit;
+        let end = self.world.elapsed().saturating_add(limit);
         let mut is_registered = false;
         let mut missed = 0;
         loop {
@@ -342,8 +343,15 @@ impl Engine<'_> {
 
     fn is_up(&self, boot: &Boot, is_registered: &mut bool) -> Result<bool> {
         let serial = &boot.place.serial;
-        if !View::new(self.world)?.lists(&boot.path, serial)? {
-            return Ok(false);
+        match View::new(self.world)?.lists(&boot.path, serial) {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(CannotTell::Fleet(_)) => {
+                // The ADB server may have ended, and nobody else may start another.
+                self.world.prepare(self.cancel)?;
+                return Ok(false);
+            }
+            Err(cannot) => return Err(cannot.into()),
         }
         if !*is_registered {
             let fleet = Fleet::open(self)?;
@@ -538,9 +546,7 @@ impl Engine<'_> {
         const STEP: Duration = Duration::from_millis(250);
         let mut left = time;
         while !left.is_zero() {
-            if self.cancel.is_some_and(Cancel::is_requested) {
-                return Err(Error::Canceled);
-            }
+            self.refuse_if_canceled()?;
             let step = left.min(STEP);
             self.world.sleep(step);
             left -= step;
@@ -550,13 +556,18 @@ impl Engine<'_> {
 }
 
 /// While an emulator starts, questions about it often have no answer yet, and the lock may
-/// be busy.
+/// be busy. The ADB server may also be away for a moment, and there may be no `adb` to start
+/// another: one that ran was enough so far.
 fn or_not_yet(answer: Result<bool>) -> Result<bool> {
     match answer {
         Err(error)
             if matches!(
                 error.code(),
-                Code::AdbQueryFailed | Code::LeaseBootUnconfirmed | Code::LeaseLockTimeout
+                Code::AdbQueryFailed
+                    | Code::AdbNotFound
+                    | Code::AdbInvalid
+                    | Code::LeaseBootUnconfirmed
+                    | Code::LeaseLockTimeout
             ) =>
         {
             Ok(false)

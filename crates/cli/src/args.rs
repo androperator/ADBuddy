@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::error::ErrorKind;
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
 /// Work with Android devices from scripts and coding agents.
 ///
@@ -27,6 +27,9 @@ pub enum Command {
     Avds,
     /// Save one screen as a PNG
     Screenshot(ScreenshotArgs),
+    /// Reserve phones and emulators, so that nobody else uses them meanwhile
+    #[command(subcommand, hide = !cfg!(feature = "test-leases"))]
+    Lease(Lease),
     /// Show which adbuddy this is
     Version,
     /// Show what this adbuddy can do
@@ -34,13 +37,19 @@ pub enum Command {
 }
 
 #[derive(Args)]
-pub struct AdbOptions {
+pub struct SdkOptions {
     /// Use this adb
-    #[arg(long, value_name = "FILE", conflicts_with = "sdk")]
+    #[arg(long, value_name = "FILE")]
     pub adb: Option<PathBuf>,
-    /// Use the adb in this Android SDK
+    /// Use the programs in this Android SDK
     #[arg(long, value_name = "FOLDER")]
     pub sdk: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct AdbOptions {
+    #[command(flatten)]
+    pub sdk: SdkOptions,
     /// Give up after this long, such as 10s or 2m
     #[arg(long, value_name = "TIME", value_parser = parse_time)]
     pub timeout: Option<Duration>,
@@ -68,9 +77,192 @@ pub struct ScreenshotArgs {
     pub adb: AdbOptions,
 }
 
+#[derive(Subcommand)]
+pub enum Lease {
+    /// Get a phone or an emulator for yourself. Starts the emulator if it is not running
+    Acquire(Box<AcquireArgs>),
+    /// Make sure that you still hold a lease and that its device answers
+    Check {
+        #[command(flatten)]
+        id: LeaseId,
+        /// Also make sure that this is its device
+        #[arg(long, value_name = "SERIAL", alias = "serial", value_parser = parse_text)]
+        device: Option<String>,
+        /// Also make sure that it is for this AVD, or one of these
+        #[arg(long, value_name = "NAME", value_parser = parse_text)]
+        avd: Vec<String>,
+        #[command(flatten)]
+        sdk: SdkOptions,
+    },
+    /// Keep a lease for longer
+    Renew {
+        #[command(flatten)]
+        id: LeaseId,
+        /// How long from now, such as 30m or 2h
+        #[arg(long, value_name = "TIME", default_value = "1h", value_parser = parse_long_time)]
+        ttl: Duration,
+        #[command(flatten)]
+        sdk: SdkOptions,
+    },
+    /// Start a lease's emulator again, such as when Android on it hangs
+    Restart {
+        #[command(flatten)]
+        id: LeaseId,
+        #[command(flatten)]
+        start: StartOptions,
+        #[command(flatten)]
+        sdk: SdkOptions,
+    },
+    /// End a lease. Its emulator keeps running for the next holder
+    Release {
+        #[command(flatten)]
+        id: LeaseId,
+        /// Stop the emulator too
+        #[arg(long)]
+        stop: bool,
+        #[command(flatten)]
+        sdk: SdkOptions,
+    },
+    /// Clear what ended leases left on an AVD. This can stop its emulator
+    Recover {
+        /// The AVD's name
+        #[arg(long, value_name = "NAME", value_parser = parse_text)]
+        avd: String,
+        #[command(flatten)]
+        sdk: SdkOptions,
+    },
+    /// Show every AVD and phone, and who has it
+    Status {
+        #[command(flatten)]
+        adb: AdbOptions,
+    },
+    /// Keep everyone off a phone, and end its lease. For the phone's owner
+    Hold {
+        #[command(flatten)]
+        phone: PhoneName,
+        /// Tell others why
+        #[arg(long, value_name = "TEXT", value_parser = parse_text)]
+        note: Option<String>,
+        #[command(flatten)]
+        sdk: SdkOptions,
+    },
+    /// End a hold on a phone. For the phone's owner
+    Unhold {
+        #[command(flatten)]
+        phone: PhoneName,
+        #[command(flatten)]
+        sdk: SdkOptions,
+    },
+    /// Pause new leases, or let them begin again. Holders can go on meanwhile
+    Maintenance {
+        state: Switch,
+        #[command(flatten)]
+        sdk: SdkOptions,
+    },
+}
+
+#[derive(Args)]
+pub struct LeaseId {
+    /// The ID that acquire returned
+    #[arg(long, value_name = "ID", value_parser = parse_lease)]
+    pub lease: String,
+}
+
+#[derive(Args)]
+pub struct PhoneName {
+    /// The phone's hardware serial, or a serial that adb has for it
+    #[arg(long, value_name = "SERIAL", value_parser = parse_text)]
+    pub phone: String,
+}
+
+#[derive(Args)]
+#[command(group = clap::ArgGroup::new("named").args(["avd", "phone"]))]
+pub struct AcquireArgs {
+    /// What you need it for. Others see this
+    #[arg(long, value_name = "TEXT", value_parser = parse_text)]
+    pub purpose: String,
+    /// Lease this AVD instead of any that is free
+    #[arg(long, value_name = "NAME", value_parser = parse_text, conflicts_with_all = ["api", "form", "playstore"])]
+    pub avd: Option<String>,
+    /// Lease this phone, by its hardware serial or a serial that adb has for it
+    #[arg(long, value_name = "SERIAL", value_parser = parse_text, conflicts_with_all = [
+        "api", "form", "playstore", "take_running", "port", "boot_timeout", "window", "audio",
+    ])]
+    pub phone: Option<String>,
+    /// Only an AVD with this Android API level
+    #[arg(long, value_name = "LEVEL", value_parser = clap::value_parser!(u32).range(1..))]
+    pub api: Option<u32>,
+    /// Only an AVD of this kind. Watches, TVs and cars are found only this way
+    #[arg(long, value_name = "FORM")]
+    pub form: Option<Form>,
+    /// Only an AVD with the Play Store
+    #[arg(long)]
+    pub playstore: bool,
+    /// Take over the AVD's emulator if it runs without a lease
+    #[arg(long, requires = "avd")]
+    pub take_running: bool,
+    /// Take over from a lease that has expired, failed or been abandoned
+    #[arg(long, requires = "named")]
+    pub reclaim: bool,
+    /// The emulator must use this port, an even number from 5554 to 5584
+    #[arg(long, value_name = "PORT", value_parser = parse_port)]
+    pub port: Option<u16>,
+    /// How long the lease lasts, such as 30m or 2h
+    #[arg(long, value_name = "TIME", default_value = "1h", value_parser = parse_long_time)]
+    pub ttl: Duration,
+    /// Wait this long for a device that is in use, such as 15m
+    #[arg(long, value_name = "TIME", value_parser = parse_long_time)]
+    pub wait: Option<Duration>,
+    #[command(flatten)]
+    pub start: StartOptions,
+    /// Who you are. Default: ANDROPERATOR_LEASE_OWNER, or the agent session's ID
+    #[arg(long, value_name = "NAME", value_parser = parse_text)]
+    pub owner: Option<String>,
+    /// The folder you work in. If it is deleted, others can take over the lease.
+    /// Default: this Git worktree, or else the current folder
+    #[arg(long, value_name = "FOLDER")]
+    pub worktree: Option<PathBuf>,
+    /// The computer you work on, if it is not this one
+    #[arg(long, value_name = "NAME", value_parser = parse_text)]
+    pub owner_host: Option<String>,
+    #[command(flatten)]
+    pub sdk: SdkOptions,
+}
+
+#[derive(Args)]
+pub struct StartOptions {
+    /// Give up if Android is not up after this long. Default: 3m
+    #[arg(long, value_name = "TIME", value_parser = parse_time)]
+    pub boot_timeout: Option<Duration>,
+    /// Show the emulator's window
+    #[arg(long)]
+    pub window: bool,
+    /// Let the emulator play sound
+    #[arg(long)]
+    pub audio: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Form {
+    Phone,
+    Fold,
+    Tablet,
+    Wear,
+    Tv,
+    Auto,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Switch {
+    On,
+    Off,
+}
+
+/// Leaves out what this build does not offer yet.
 pub fn command_names() -> Vec<String> {
     Cli::command()
         .get_subcommands()
+        .filter(|command| !command.is_hide_set())
         .map(|command| command.get_name().to_owned())
         .collect()
 }
@@ -101,21 +293,56 @@ pub fn describe(error: &clap::Error) -> String {
 }
 
 fn parse_time(text: &str) -> Result<Duration, String> {
-    let expected = "expected a time above zero, such as 10s or 2m";
+    parse_time_up_to(text, 1)
+}
+
+/// For leases, which last while people work.
+fn parse_long_time(text: &str) -> Result<Duration, String> {
+    parse_time_up_to(text, 7 * 24)
+}
+
+/// The limit is far beyond any use, and keeps clock arithmetic safe.
+fn parse_time_up_to(text: &str, hours: u64) -> Result<Duration, String> {
+    let expected = "expected a time above zero, such as 10s, 2m or 1h";
     let (number, unit) = text.split_at(text.len() - text.chars().last().map_or(0, char::len_utf8));
     let seconds = match unit {
         "s" => 1,
         "m" => 60,
+        "h" => 3600,
         _ => return Err(expected.into()),
     };
+    // Not a sign, which numbers may have in Rust.
+    if !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(expected.into());
+    }
     match number.parse::<u32>() {
-        // An hour is far beyond any command here, and keeps clock arithmetic safe.
-        Ok(number @ 1..) if u64::from(number) * seconds <= 3600 => {
+        Ok(number @ 1..) if u64::from(number) * seconds <= hours * 3600 => {
             Ok(Duration::from_secs(u64::from(number) * seconds))
         }
-        Ok(1..) => Err("the longest time is 60m".into()),
+        Ok(1..) => Err(format!("the longest time is {hours}h")),
         _ => Err(expected.into()),
     }
+}
+
+fn parse_text(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("it is blank".into());
+    }
+    Ok(text.into())
+}
+
+fn parse_lease(text: &str) -> Result<String, String> {
+    let is_digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    if text.len() != 8 || !text.bytes().all(is_digit) {
+        return Err("a lease ID has 8 of the characters 0-9 and a-f".into());
+    }
+    Ok(text.into())
+}
+
+fn parse_port(text: &str) -> Result<u16, String> {
+    let port = text.parse().ok();
+    port.filter(|port| (5554..=5584).contains(port) && port % 2 == 0)
+        .ok_or_else(|| "expected an even number from 5554 to 5584".into())
 }
 
 /// Display IDs do not fit in the numbers many JSON readers use, so they stay text.
@@ -138,14 +365,21 @@ mod tests {
     #[test]
     fn reads_times() {
         assert_eq!(parse_time("10s"), Ok(Duration::from_secs(10)));
-        assert_eq!(parse_time("60m"), Ok(Duration::from_secs(3600)));
+        for hour in ["60m", "1h"] {
+            assert_eq!(parse_time(hour), Ok(Duration::from_secs(3600)));
+        }
+        let week = Duration::from_secs(7 * 24 * 3600);
+        assert_eq!(parse_long_time("168h"), Ok(week));
+        assert!(parse_long_time("169h").is_err());
         for text in [
             "",
             "s",
             "10",
             "0s",
             "-1s",
-            "1h",
+            "+1s",
+            "2h",
+            "1d",
             "1.5s",
             "61m",
             "5é",

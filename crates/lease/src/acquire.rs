@@ -3,18 +3,19 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::avds::{Avd, Form};
 use crate::boot::{Boot, Ready, Start};
-use crate::engine::{Engine, check_endpoint, expiry};
-use crate::error::{Code, Refusal};
+use crate::engine::{Engine, Expiry, Holder, check_endpoint};
+use crate::error::Refusal;
 use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Gone, Held, Waivers};
 use crate::records::{Kind, Launch, LeaseState, Owner, Place, Record, Session, Terms, name_key};
 use crate::view::{CannotTell, emulator_port};
-use crate::{Error, Result};
+use crate::{Code, Error, Result};
 
-const RETRY: Duration = Duration::from_secs(10);
+pub(crate) const RETRY: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -47,8 +48,10 @@ pub enum Wanted {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Acquired {
+    #[serde(flatten)]
     pub ready: Ready,
     /// Whether the emulator was running already.
     pub adopted: bool,
@@ -89,7 +92,7 @@ impl Engine<'_> {
     /// Reserves an emulator for the caller, and returns once Android on it is up.
     pub fn acquire(&self, request: &Request) -> Result<Acquired> {
         let options = request.start.emulator_options()?;
-        let end = self.world.elapsed() + request.wait;
+        let end = self.world.elapsed().saturating_add(request.wait);
         loop {
             match self.try_to_acquire(request, &options)? {
                 Outcome::Acquired(acquired) => return Ok(acquired),
@@ -155,7 +158,7 @@ impl Engine<'_> {
                     return Err(refusal.into());
                 }
                 Answer::No(refusal) => {
-                    excluded.push(json!({ "avd": avd.name, "code": refusal.code.as_str() }));
+                    excluded.push(json!({ "avd": avd.name, "code": refusal.code }));
                 }
             }
         }
@@ -279,8 +282,14 @@ fn ask<'s>(fleet: &'s Fleet<'s>, avd: &Avd, request: &Request) -> Result<Answer<
                         Some(why) => format!("has a lease that is no longer in force ({why})."),
                     };
                     let refusal = refuse(Code::LeaseHeld, &what);
-                    let holder = holder(fleet, &held, terms, stale);
-                    return Ok(Answer::Later(refusal.with("holder", holder)));
+                    let holder = Holder {
+                        lease: held.id.clone(),
+                        owner: terms.owner.clone(),
+                        purpose: terms.purpose.clone(),
+                        expires: Expiry::new(terms.expires_at, fleet.now()),
+                        stale_reason: stale,
+                    };
+                    return Ok(Answer::Later(refusal.with("holder", json!(holder))));
                 }
                 check_endpoint(fleet, &held)?;
                 if held.is_stopping() {
@@ -295,7 +304,12 @@ fn ask<'s>(fleet: &'s Fleet<'s>, avd: &Avd, request: &Request) -> Result<Answer<
                 match state {
                     Ok(DeviceState::OwnUnregistered) => return Ok(Answer::No(not_gone())),
                     Err(cannot @ CannotTell::Guest { .. }) => {
-                        return Ok(Answer::No(cannot.refusal().with("recover", true)));
+                        return Ok(Answer::No(
+                            cannot
+                                .refusal()
+                                .with("avd", avd.name.clone())
+                                .with("recover", true),
+                        ));
                     }
                     Err(cannot) => return Err(cannot.into()),
                     Ok(_) => {}
@@ -335,24 +349,6 @@ fn ask<'s>(fleet: &'s Fleet<'s>, avd: &Avd, request: &Request) -> Result<Answer<
             Some(gone) => Answer::Yes(Offer::Boot(Some((held, gone)))),
             None => Answer::No(not_gone()),
         },
-    })
-}
-
-/// Who has an AVD. The ID is not called `lease`, because in an error that is always the
-/// caller's own, which it may act on.
-fn holder(fleet: &Fleet, held: &Held, terms: &Terms, stale: Option<&str>) -> Value {
-    let expires = expiry(fleet, terms.expires_at);
-    json!({
-        "lease": held.id,
-        "owner": {
-            "label": terms.owner.label,
-            "worktree": terms.owner.worktree,
-            "host": terms.owner.host,
-        },
-        "purpose": terms.purpose,
-        "expiresAt": expires.at.to_string(),
-        "expiresInSeconds": expires.in_seconds,
-        "staleReason": stale,
     })
 }
 
@@ -400,6 +396,8 @@ fn file_ready(
     session: Session,
     replaced: Option<Held>,
 ) -> Result<Outcome> {
+    // Marking it took time. The mark alone means nothing.
+    fleet.engine.refuse_if_canceled()?;
     let reclaimed = replaced.as_ref().and_then(leased_id);
     let state = LeaseState::Ready { session };
     let mut record = new_lease(fleet, avd, request, lease, place, None, state);

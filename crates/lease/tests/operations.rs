@@ -291,7 +291,7 @@ fn a_lease_can_be_kept_and_cleared_while_adb_is_broken() {
     let renew = json!({ "name": "renew", "lease": LEASE });
     assert_eq!(it.run(&renew)["ok"]["expiresInSeconds"], 600);
     // Its launch is ended, but without adb nothing shows that the emulator is gone.
-    assert_eq!(it.run(&recover())["code"], "LEASE_NOT_GONE");
+    assert_eq!(it.run(&recover())["code"], "ADB_QUERY_FAILED");
     assert_eq!(it.world.events(), ["SIGTERM 2000"]);
 }
 
@@ -619,6 +619,37 @@ fn a_boot_that_ends_while_adb_is_broken_leaves_a_lease_to_clear() {
 }
 
 #[test]
+fn a_boot_goes_on_while_the_adb_server_is_away() {
+    // With no `adb` that could start another server, too.
+    for fault in ["server", "adbProgram"] {
+        let it = free(json!({}));
+        it.world.on_sleep.replace(Some(Box::new(move |world| {
+            let is_away = (3..13).contains(&world.elapsed().as_secs());
+            let faults = if is_away { json!([fault]) } else { json!([]) };
+            world.replace("faults", faults);
+        })));
+        let result = it.run(&acquire(json!({})));
+        assert!(result["ok"]["lease"].is_string(), "{fault}: {result}");
+    }
+    // It went away for good. With no `adb`, someone else starts another one later.
+    for faults in [json!(["serverGone"]), json!(["serverGone", "adbProgram"])] {
+        let it = free(json!({}));
+        let at_3 = faults.clone();
+        it.world.on_sleep.replace(Some(Box::new(move |world| {
+            match world.elapsed().as_millis() {
+                3000 => drop(world.replace("faults", at_3.clone())),
+                13_000 if at_3.as_array().unwrap().len() == 2 => {
+                    world.replace("faults", json!([]));
+                }
+                _ => {}
+            }
+        })));
+        let result = it.run(&acquire(json!({})));
+        assert!(result["ok"]["lease"].is_string(), "{faults}: {result}");
+    }
+}
+
+#[test]
 fn an_error_during_a_boot_names_the_lease() {
     let it = free(json!({}));
     let leases = it.store.root().join("leases");
@@ -780,12 +811,113 @@ fn nothing_begins_once_it_is_canceled() {
     assert_eq!(it.records(), json!({}));
     assert_eq!(it.world.events(), Vec::<String>::new());
 
+    let it = phone_situation(Some("hold"));
+    let before = it.phone_records();
+    it.cancel.request();
+    let unhold = json!({ "name": "unhold", "phone": "PHONE1" });
+    assert_eq!(it.run(&unhold)["code"], "CANCELED");
+    assert_eq!(it.phone_records(), before);
+
     let it = situation("ready lease, adopted", "other emulator", json!({}));
     let before = it.records();
     it.cancel.request();
     assert_eq!(it.run(&restart())["code"], "CANCELED");
     assert_eq!(it.records(), before);
     assert_eq!(it.world.events(), Vec::<String>::new());
+}
+
+/// Cancels at every point of an operation in turn. As long as nothing has changed by then,
+/// nothing does, and no emulator is stopped or started unless that is on record already. The
+/// only exception is while a record is made, which takes no time. That is up to three steps,
+/// for its ID and times, and one more for a release, which clears its mark first.
+fn cancels_anywhere(new: impl Fn() -> Situation, name: &str, operation: &Value) {
+    let at = format!("{name} | {operation}");
+    let is_begun = |state: &Value| {
+        let mut records = state[0].as_object().unwrap().values();
+        records.any(|it| it["state"] == "stopping" || it["state"] == "booting")
+    };
+    let mut late = Vec::new();
+    for steps in 0.. {
+        let it = new();
+        let root = it.store.root().to_owned();
+        let state = move |world: &simulation::Simulation| {
+            let mut events = world.events();
+            events.retain(|event| !event.starts_with("read"));
+            let files = |name| Situation::files(root.join(name));
+            json!([files("leases"), files("phones"), events])
+        };
+        let first = state(&it.world);
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (then, cancel, look) = (seen.clone(), it.cancel.clone(), state.clone());
+        let on_step = move |world: &simulation::Simulation| {
+            cancel.request();
+            then.replace(Some(look(world)));
+        };
+        it.world.on_step.replace(Some((steps, Box::new(on_step))));
+        let result = it.run(operation);
+        let last = state(&it.world);
+        let Some(then) = seen.take() else {
+            assert!(steps > 0, "{at}: {result}");
+            assert!(result["code"].is_null() && last != first, "{at}: {result}");
+            assert!(late.len() <= 4, "{at}: {late:#?}");
+            return;
+        };
+        let changed = then == first && last != first;
+        let begun = !is_begun(&then) && then[2] != last[2];
+        if changed || begun {
+            late.push(format!("step {steps}: {result}, {last}"));
+        } else if last == first {
+            assert_eq!(result["code"], "CANCELED", "{at} | step {steps}");
+        }
+    }
+}
+
+/// A phone after `before`, if anything.
+fn phone_situation(before: Option<&str>) -> Situation {
+    let phones = json!([{ "serial": "PHONE1", "hardware": "PHONE1", "bootId": "boot" }]);
+    let world = world(&device("nothing"), json!({ "phones": phones }));
+    let it = Situation::new(&json!({ "records": {}, "world": world }));
+    if let Some(name) = before {
+        let done = it.run(&json!({ "name": name, "phone": "PHONE1" }));
+        assert!(done["ok"].is_object(), "{done}");
+    }
+    it
+}
+
+#[test]
+fn nothing_begins_after_a_cancel_at_any_point() {
+    let ready = "ready lease, seen launch";
+    let expired = "expired ready lease, seen launch";
+    let mut cases = Vec::new();
+    for device in ["launched emulator", "hung launched emulator"] {
+        cases.push((ready, device, release(true)));
+        cases.push((ready, device, restart()));
+        cases.push((expired, device, recover()));
+    }
+    let taking = json!({ "takeRunning": true, "reclaim": true });
+    cases.extend([
+        (ready, "launched emulator", release(false)),
+        ("idle", "other emulator", acquire(json!({}))),
+        (expired, "launched emulator", acquire(taking)),
+        (expired, "nothing", acquire(json!({ "reclaim": true }))),
+    ]);
+    std::thread::scope(|scope| {
+        for (lease, device, operation) in cases {
+            let new = move || situation(lease, device, json!({}));
+            scope.spawn(move || cancels_anywhere(new, device, &operation));
+        }
+        let new = || free(json!({}));
+        scope.spawn(move || cancels_anywhere(new, "free", &acquire(json!({}))));
+        for (before, name) in [
+            (None, "acquirePhone"),
+            (None, "hold"),
+            (Some("acquirePhone"), "hold"),
+        ] {
+            let operation = json!({ "name": name, "phone": "PHONE1" });
+            let new = move || phone_situation(before);
+            scope.spawn(move || cancels_anywhere(new, "phone", &operation));
+        }
+    });
 }
 
 #[test]
@@ -1006,4 +1138,35 @@ fn a_restart_that_cannot_work_stops_nothing() {
     assert_eq!(it.run(&take)["code"], "LEASE_HELD");
     assert_eq!(it.records(), before);
     assert_eq!(it.world.events(), [""; 0]);
+}
+
+#[test]
+fn recover_says_why_adb_did_not_start() {
+    // It is stopped, but only adb could show that it is gone.
+    let broken = json!({ "faults": ["server", "adb"] });
+    let it = situation(
+        "expired ready lease, seen launch",
+        "launched emulator",
+        broken,
+    );
+    let failed = it.run(&recover());
+    assert_eq!(it.world.events()[0], "SIGTERM 2000", "{failed}");
+    assert_eq!(failed["code"], "ADB_QUERY_FAILED");
+    assert_eq!(failed["details"]["records"][0]["code"], "LEASE_NOT_GONE");
+    assert_eq!(it.records()["P.json"]["state"], "stopping");
+
+    let broken = json!({ "faults": ["server", "adb"] });
+    let it = situation(
+        "expired ready lease, adopted",
+        "other emulator",
+        broken.clone(),
+    );
+    let failed = it.run(&recover());
+    assert_eq!(failed["details"]["adbServer"], "server", "{failed}");
+    let it = Situation::new(&json!({
+        "records": {}, "world": world(&device("nothing"), broken),
+    }));
+    let failed = it.run(&recover());
+    assert_eq!(failed["code"], "LEASE_NOT_FOUND");
+    assert_eq!(failed["details"]["adbServer"], "server");
 }

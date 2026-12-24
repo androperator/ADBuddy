@@ -4,6 +4,7 @@
 //! version 0.4 of `@androperator/emulator` is in use. A record that is not exactly right
 //! is corrupt: it blocks its device rather than being guessed at.
 
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::time::Time;
@@ -31,7 +32,7 @@ pub struct Session {
     pub process: Identity,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Owner {
     pub label: Option<String>,
     pub worktree: Option<String>,
@@ -673,7 +674,7 @@ impl Record {
             } => {
                 set("kind", "lease".into());
                 set_place(&mut set, place);
-                set("owner", owner_json(&terms.owner));
+                set("owner", json!(terms.owner));
                 set("purpose", terms.purpose.clone().into());
                 set("acquiredAt", terms.acquired_at.to_string().into());
                 set("expiresAt", terms.expires_at.to_string().into());
@@ -891,7 +892,7 @@ impl PhoneRecord {
                 "id": id,
                 "phone": self.phone,
                 "model": self.model,
-                "owner": owner_json(owner),
+                "owner": owner,
                 "purpose": purpose,
                 "acquiredAt": acquired_at.to_string(),
                 "expiresAt": expires_at.to_string(),
@@ -940,10 +941,6 @@ fn identity_json(identity: &Identity) -> Value {
 
 fn session_json(session: &Session) -> Value {
     json!({ "bootId": session.boot_id, "process": identity_json(&session.process) })
-}
-
-fn owner_json(owner: &Owner) -> Value {
-    json!({ "label": owner.label, "worktree": owner.worktree, "host": owner.host })
 }
 
 fn launch_json(launch: &Launch) -> Value {

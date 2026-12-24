@@ -151,7 +151,7 @@ fn mac(adb: &Path, emulator: &Path, adb_port: u16, avd_home: &Path) -> Mac {
     };
     let token = avd_home.with_file_name("console-token");
     std::fs::write(&token, "secret").unwrap();
-    Mac::new(adb, emulator.into(), &host)
+    Mac::new(Ok(adb), Ok(emulator.into()), &host)
         .unwrap()
         .with_console_token(token)
 }

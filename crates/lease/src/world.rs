@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use adbuddy_core::process::Cancel;
 use adbuddy_core::wire;
+use serde::Serialize;
 
 use crate::Result;
 use crate::avds::Avd;
@@ -20,9 +21,11 @@ use crate::time::Time;
 /// never the same as "no".
 pub type Answer<T> = std::result::Result<T, String>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Signal {
+    #[serde(rename = "SIGTERM")]
     Terminate,
+    #[serde(rename = "SIGKILL")]
     Kill,
 }
 
@@ -79,4 +82,7 @@ pub trait World {
     /// Tells that emulator to stop. Whether it did shows only in what runs afterwards.
     fn kill_emulator(&self, port: u16);
     fn shell(&self, serial: &str, command: &str) -> Answer<wire::ShellOutput>;
+    /// Asks several phones the same at once, so that one that hangs holds up nobody for
+    /// long. Never called with the lock.
+    fn shell_each(&self, serials: &[String], command: &str) -> Vec<Answer<wire::ShellOutput>>;
 }
