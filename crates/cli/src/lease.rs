@@ -1,9 +1,12 @@
 //! Runs `adbuddy lease`, on the computers that offer it.
 
 use adbuddy_core::Result;
+use adbuddy_core::adb::Adb;
+use adbuddy_core::host::Host;
+use adbuddy_core::process::Cancel;
 use serde_json::{Value, json};
 
-use crate::args::Lease;
+use crate::args::{Lease, LeaseUse};
 
 /// What `capabilities` says about leases.
 pub fn capability() -> Value {
@@ -29,6 +32,50 @@ pub fn unsupported() -> adbuddy_core::Error {
 
 #[cfg(target_os = "macos")]
 pub use mac::{store, with_engine};
+
+/// Makes sure that the caller may change this device: with a lease of theirs, or because
+/// nobody has it. Where there are no leases, everyone may.
+pub fn allow_change(
+    wanted: &LeaseUse,
+    serial: &str,
+    adb: &Adb,
+    host: &Host,
+    cancel: &Cancel,
+) -> Result<()> {
+    if wanted.ignore_lease {
+        return Ok(());
+    }
+    if !is_supported() {
+        return match &wanted.lease {
+            Some(_) => Err(unsupported()),
+            None => Ok(()),
+        };
+    }
+    #[cfg(target_os = "macos")]
+    return mac::allow_change(wanted.lease.as_deref(), serial, adb, host, cancel);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (serial, adb, host, cancel);
+        Ok(())
+    }
+}
+
+/// The caller's lease, if the environment names one. The second name is what the older tool
+/// calls it.
+#[cfg(target_os = "macos")]
+pub fn inherited(host: &Host) -> Result<Option<String>> {
+    let [ours, older] = ["ADBUDDY_LEASE", "EMULATOR_LEASE"]
+        .map(|name| host.var(name).map(|it| it.to_string_lossy().into_owned()));
+    if let (Some(ours), Some(older)) = (&ours, &older)
+        && ours != older
+    {
+        return Err(adbuddy_core::Error::new(
+            adbuddy_core::Code::Usage,
+            "ADBUDDY_LEASE and EMULATOR_LEASE name different leases.",
+        ));
+    }
+    Ok(ours.or(older))
+}
 
 pub fn is_supported() -> bool {
     #[cfg(target_os = "macos")]
@@ -78,6 +125,31 @@ mod mac {
             store,
             cancel: Some(cancel),
         })
+    }
+
+    pub(super) fn allow_change(
+        lease: Option<&str>,
+        serial: &str,
+        adb: &Adb,
+        host: &Host,
+        cancel: &Cancel,
+    ) -> Result<()> {
+        let no_emulator = Error::new(Code::AndroidSdkToolMissing, "This starts no emulator.");
+        let world = Mac::new(Ok(adb.clone()), Err(no_emulator), host)?;
+        let engine = Engine {
+            world: &world,
+            store: store(host)?,
+            cancel: Some(cancel),
+        };
+        let lease = match lease {
+            Some(lease) => Some(lease.to_owned()),
+            None => super::inherited(host)?,
+        };
+        match lease {
+            Some(lease) => engine.permit(&lease, Some(serial)).map(drop)?,
+            None => engine.refuse_if_taken(serial)?,
+        }
+        Ok(())
     }
 
     pub fn store(host: &Host) -> Result<Store> {

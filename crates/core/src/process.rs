@@ -150,6 +150,7 @@ pub(crate) struct Running {
     stderr_bytes: u64,
     drain_until: Option<Instant>,
     is_canceled: bool,
+    was_asked_to_end: bool,
 }
 
 pub(crate) enum Next {
@@ -196,6 +197,7 @@ impl Running {
             stderr_bytes: 0,
             drain_until: None,
             is_canceled: false,
+            was_asked_to_end: false,
         })
     }
 
@@ -234,8 +236,13 @@ impl Running {
                 exit_check
             };
             let wait = deadline.map_or(check, |deadline| check.min(deadline - now));
+            let canceling = if self.was_asked_to_end {
+                -1
+            } else {
+                cancel.reader.as_raw_fd()
+            };
             let mut fds = [
-                poll_fd(cancel.reader.as_raw_fd()),
+                poll_fd(canceling),
                 poll_fd(self.stdout.as_ref().map_or(-1, AsRawFd::as_raw_fd)),
                 poll_fd(self.stderr_pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd)),
             ];
@@ -268,6 +275,20 @@ impl Running {
                 }
             }
         }
+    }
+
+    pub(crate) fn id(&self) -> u32 {
+        self.group.child.id()
+    }
+
+    /// Asks the program itself, and not what it started, to come to an end. After this,
+    /// [`Running::next`] goes on as if nobody had canceled.
+    pub(crate) fn ask_to_end(&mut self) {
+        self.is_canceled = false;
+        self.was_asked_to_end = true;
+        // SAFETY: `kill` takes no pointers. The program has not been reaped, so its ID is
+        // still its own.
+        unsafe { libc::kill(self.id() as i32, libc::SIGTERM) };
     }
 
     /// Kills what is left of the group, and says how the program itself ended.
@@ -537,6 +558,32 @@ mod tests {
     fn reports_a_signal() {
         let output = run_script("kill -9 $$", LONG);
         assert_eq!(output.ending, Ending::Signaled(9));
+    }
+
+    #[test]
+    fn a_program_that_is_asked_to_end_can_still_finish() {
+        let cancel = Cancel::new().unwrap();
+        let script =
+            "trap 'sleep 0.2; echo saved; exit 4' TERM; echo ready; while :; do sleep 0.05; done";
+        let mut running = Running::start(&mut shell(script), Stdio::null()).unwrap();
+        let limit = Some(Instant::now() + LONG);
+        let mut said = Vec::new();
+        loop {
+            match running.next(limit, &cancel, EXIT_CHECK).unwrap() {
+                Next::Output(bytes) => {
+                    said.extend(bytes);
+                    if said == b"ready\n" {
+                        cancel.request();
+                    }
+                }
+                Next::Canceled => running.ask_to_end(),
+                Next::OutputClosed => {}
+                Next::Ended => break,
+                Next::TimedOut => panic!("it goes on"),
+            }
+        }
+        assert_eq!(text(&said), "ready\nsaved\n");
+        assert_eq!(running.finish(), Ending::Exited(4));
     }
 
     #[test]

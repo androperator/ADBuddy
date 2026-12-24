@@ -198,6 +198,14 @@ fn next_step(error: &Error) -> Option<String> {
         Code::MediaHelperMissing | Code::ImageProcessingFailed => {
             "Leave out --frame, --label and --half-size to get the image as it is on the device."
         }
+        Code::RecorderMissing => {
+            "Run the adbuddy in ADBuddy.app, at Contents/Helpers/adbuddy. Without a window, use \
+             adbuddy screenshot."
+        }
+        Code::MirrorFailed => {
+            "details.recorderOutput has the reason. If the device restarted or was busy, try once \
+             more."
+        }
         Code::CaptureFailed | Code::InvalidImage => {
             "Try again. If you used --display, check the ID. Do not use a partial file as a \
              screenshot."

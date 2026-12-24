@@ -528,6 +528,86 @@ fn only_one_of_two_makes_an_avd() {
 
 // The guard
 
+/// Changing a device, for which `mirror` stands here.
+#[test]
+fn only_the_holder_may_change_a_leased_device() {
+    let fixture = Fixture::new();
+    let folder = fixture.folder.path();
+    let write = |name: &str, text: &str| {
+        let file = folder.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    write(
+        "adb",
+        "#!/bin/sh\nprintf 'List of devices attached\\nPHONE1 device model:M transport_id:1\\n\\n'\n",
+    );
+    write("MacOS/scrcpy-arm64", "#!/bin/sh\necho shown >>\"$0.log\"\n");
+    write("Resources/Recording/arm64/scrcpy-server", "");
+    write("Helpers/none", "");
+    std::fs::hard_link(
+        env!("CARGO_BIN_EXE_adbuddy"),
+        folder.join("Helpers/adbuddy"),
+    )
+    .unwrap();
+    let mirror = |args: &[&str], lease: Option<&str>| {
+        let like = fixture.command("status");
+        let mut command = Command::new(folder.join("Helpers/adbuddy"));
+        command.arg("mirror").args(args).env_clear();
+        command.envs(
+            like.get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        );
+        command.env("ADB_PATH", folder.join("adb"));
+        command.stdin(Stdio::null());
+        if let Some(lease) = lease {
+            command.env("ADBUDDY_LEASE", lease);
+        }
+        let output = command.output().unwrap();
+        let last = output.stdout.split(|byte| *byte == b'\n').rev().nth(1);
+        let last: Value = serde_json::from_slice(last.unwrap()).unwrap();
+        let log = folder.join("MacOS/scrcpy-arm64.log");
+        let was_shown = std::fs::remove_file(log).is_ok();
+        assert_eq!(last["ok"], was_shown, "{last}");
+        last["error"].clone()
+    };
+    let records = || {
+        let mut files = Vec::new();
+        for part in ["leases", "phones"] {
+            for file in std::fs::read_dir(fixture.root().join(part)).unwrap() {
+                let file = file.unwrap().path();
+                files.push((file.clone(), std::fs::read(file).unwrap()));
+            }
+        }
+        files
+    };
+
+    assert_eq!(mirror(&[], None), Value::Null);
+    let lease = fixture.data("acquire --phone PHONE1 --purpose tests")["lease"].clone();
+    let lease = lease.as_str().unwrap();
+    let before = records();
+
+    let refused = mirror(&[], None);
+    assert_eq!(refused["code"], "LEASE_HELD");
+    assert_eq!(refused["details"]["holder"]["purpose"], "tests");
+    let hint = refused["hint"].as_str().unwrap();
+    assert!(!hint.contains("ignore") && !hint.contains(lease), "{hint}");
+
+    assert_eq!(mirror(&["--lease", lease], None), Value::Null);
+    assert_eq!(mirror(&[], Some(lease)), Value::Null);
+    assert_eq!(mirror(&["--view-only"], None), Value::Null);
+    assert_eq!(mirror(&["--ignore-lease"], None), Value::Null);
+    let unknown = mirror(&["--lease", "00000000"], Some(lease));
+    assert_eq!(unknown["code"], "LEASE_NOT_FOUND");
+    assert_eq!(records(), before);
+
+    fixture.data("hold --phone PHONE1");
+    assert_eq!(mirror(&[], None)["code"], "PHONE_ON_HOLD");
+    assert_eq!(mirror(&[], Some(lease))["code"], "PHONE_ON_HOLD");
+    assert_eq!(mirror(&["--view-only"], None), Value::Null);
+}
+
 /// A folder with the guard, and an `adb` that says how it was called.
 struct Guard {
     fixture: Fixture,

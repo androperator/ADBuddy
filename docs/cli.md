@@ -10,14 +10,15 @@ It is under development. Its commands can still change between development build
 | `adbuddy devices` | Lists connected phones and emulators |
 | `adbuddy avds` | Lists configured Android Virtual Devices |
 | `adbuddy screenshot --output FILE` | Saves one screen as a PNG. With `--folder` it picks the name, and can add a frame and a label |
+| `adbuddy mirror` | Shows a device in a window, and controls it from there. Only in the Mac app's `adbuddy` |
 | `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. Other `emulator` commands stop, create and delete AVDs and download system images |
 | `adbuddy lease …` | Keeps a phone or emulator for you while you use it. Needs a Mac with Apple silicon |
 | `adbuddy guard …` | Makes `adb` refuse devices that you have not leased. Needs a Mac with Apple silicon |
 | `adbuddy version` | Shows which `adbuddy` this is |
 | `adbuddy capabilities` | Shows what this `adbuddy` can do |
 
-Only `emulator` and `lease` change anything on a device or an AVD, and what you do with the `adb` of
-`guard`. Run a command with `--help` for its options.
+Only `emulator`, `lease` and `mirror` change anything on a device or an AVD, and what you do with the
+`adb` of `guard`. Run a command with `--help` for its options.
 
 ## Installing
 
@@ -52,7 +53,7 @@ with `curl`: macOS blocks a copy that a browser downloaded.
 ## Results
 
 Every command prints one JSON object on one line. Only [`devices --watch`](#devices---watch)
-prints lines before that.
+and [`mirror`](#mirror) print lines before that.
 
 ```json
 {"protocolVersion":1,"ok":true,"data":{}}
@@ -217,6 +218,40 @@ taken, it adds `-2` and so on. It gives up after 60 seconds instead of 30.
 - They need the program `adbuddy-media` beside `adbuddy`, which so far only the Mac app has.
   `capabilities` says in `framing` whether it is there.
 
+## `mirror`
+
+```sh
+adbuddy mirror --device emulator-5554
+adbuddy mirror --view-only
+```
+
+Opens a window with the device's screen, where the mouse and keyboard work as on the device.
+It runs until the window closes. The device is chosen as for `screenshot`. There is no sound,
+and the two clipboards stay apart.
+
+This needs the scrcpy that ADBuddy.app contains, so it works only with the app's own command,
+`ADBuddy.app/Contents/Helpers/adbuddy`. Elsewhere the result is `RECORDER_MISSING`.
+
+```json
+{"protocolVersion":1,"event":"started","data":{"device":{"serial":"PHONE1","kind":"physical"},"pid":4711}}
+{"protocolVersion":1,"ok":true,"data":{"ended":"closed"}}
+```
+
+- `pid` is the process that has the window, for bringing it to the front. The window itself
+  can take a few seconds more. If it cannot open, an error follows.
+- `ended` is `closed` if somebody closed the window, and `requested` after Ctrl-C, SIGTERM or
+  SIGHUP, or once a pipe it was given as input closes. A window that does not close within 5
+  seconds is ended.
+- Unlike `devices --watch`, it goes on with `</dev/null`.
+- If the device is unplugged, the result is `DEVICE_NOT_READY`.
+- Another mirror of the same device opens another window.
+- DroidSim has a window of its own already.
+
+**Leases:** a device that somebody else has leased, reserved or put on hold is refused, before
+anything is shown. Name your own lease with `--lease ID` or `ADBUDDY_LEASE`. `--view-only`
+sends nothing to the device, so it needs no lease. `--ignore-lease` is for an app that has
+asked a person. A lease that somebody gets later does not close a window that is open.
+
 ## `emulator`
 
 ```sh
@@ -376,7 +411,8 @@ server) and `root` (the folder of the records):
 
 - `version`: `version`, `commit` (`null` unless it was set when building) and
   `platform` (`{os, arch}`).
-- `capabilities`: `platform`, `commands`, and `leases` and `framing` (`{available, reason}`).
+- `capabilities`: `platform`, `commands`, and `leases`, `framing` and `mirroring`
+  (`{available, reason}`).
 
 ## `guard`
 
@@ -454,6 +490,8 @@ device.
 | `OUTPUT_FAILED` | The image could not be saved |
 | `IMAGE_PROCESSING_FAILED` | A frame, label or smaller copy could not be made. `details.step` is `frame`, `label`, `halfSize` or `helper` |
 | `MEDIA_HELPER_MISSING` | The program for frames, labels and smaller copies is not beside this `adbuddy` |
+| `RECORDER_MISSING` | This `adbuddy` is not the one inside ADBuddy.app, which has the program for this |
+| `MIRROR_FAILED` | The screen could not be shown. `details.recorderOutput` has the reason, if scrcpy gave one |
 | `ADB_QUERY_FAILED` | This Mac or `adb` could not answer something that the lease depends on. Nothing was decided |
 | `ANDROID_AVD_ALREADY_EXISTS` | There is an AVD of this name already |
 | `ANDROID_AVD_CREATE_FAILED` | The AVD could not be made. Nothing was changed, unless `details.notPutBack` lists files that could not be put back, or `details.made` says that the AVD was made but could not be read |

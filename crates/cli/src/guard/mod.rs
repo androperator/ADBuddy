@@ -25,8 +25,6 @@ use crate::{hints, lease, signals};
 
 /// Set for whatever the guard runs. An `adb` that is a script may lead back to the guard.
 const GUARDED: &str = "ADBUDDY_GUARDED";
-/// The second is what the older tool calls it.
-const LEASE: [&str; 2] = ["ADBUDDY_LEASE", "EMULATOR_LEASE"];
 const ANSWER: Duration = Duration::from_secs(10);
 
 /// Whether this was started under the name `adb`.
@@ -159,23 +157,15 @@ fn check_kind(rule: Rule, permit: &Permit) -> Result<(), Refused> {
 }
 
 fn named_lease(host: &Host) -> Result<String, Refused> {
-    let [ours, older] = LEASE.map(|name| host.var(name).map(|it| it.to_string_lossy()));
-    if let (Some(ours), Some(older)) = (&ours, &older)
-        && ours != older
-    {
-        return Err(Refused::new(
-            "ADBUDDY_LEASE and EMULATOR_LEASE name different leases.",
-            "Set only ADBUDDY_LEASE.",
-        ));
-    }
-    let lease = ours.or(older).ok_or_else(|| {
+    let named = lease::inherited(host)
+        .map_err(|error| Refused::new(error.message, "Set only ADBUDDY_LEASE."))?;
+    named.ok_or_else(|| {
         Refused::new(
             "This needs a device that you have leased, and no lease is named.",
             "Run `adbuddy lease acquire --purpose P`, then set ADBUDDY_LEASE to its lease ID for \
              each adb command.",
         )
-    })?;
-    Ok(lease.into_owned())
+    })
 }
 
 /// The process that serves `port`, if this account can see one.
