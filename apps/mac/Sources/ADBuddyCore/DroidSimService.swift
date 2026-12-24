@@ -262,15 +262,12 @@ enum DroidSimInstanceName {
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
     )
 
-    /// The prefix keeps ADBuddy's app data apart from instances made elsewhere.
+    /// The prefix keeps ADBuddy's app data apart from instances made elsewhere. The adbuddy
+    /// command leaves it out of the device's name.
     static func make(app: String, profile: String) -> String {
         let suffix = "-" + sanitized(profile).prefix(20)
         let availableLength = maximumLength - prefix.count - suffix.count
         return prefix + sanitized(app).suffix(availableLength) + suffix
-    }
-
-    static func displayName(for instance: String) -> String {
-        instance.hasPrefix(prefix) ? String(instance.dropFirst(prefix.count)) : instance
     }
 
     private static func sanitized(_ value: String) -> String {

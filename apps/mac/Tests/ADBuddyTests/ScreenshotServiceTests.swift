@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 import XCTest
 @testable import ADBuddy
 @testable import ADBuddyCore
+import MediaFraming
 
 final class ScreenshotServiceTests: XCTestCase {
     func testSavesValidPNGToUniqueDestination() async {
@@ -126,14 +127,13 @@ final class ScreenshotServiceTests: XCTestCase {
             sdkRootPath: fixture.sdkRootURL.path,
             processRunner: ScriptedScreenshotProcessRunner(results: [
                 successfulProcessResult(standardOutput: fixture.screenshotData),
-                successfulProcessResult(standardOutput: "\(fixture.avdDirectoryURL.path)\nOK\n"),
             ]),
             fileManager: fileManager
         )
         let destination = URL(fileURLWithPath: "/tmp/screenshots", isDirectory: true)
 
         let result = await service.capture(
-            device: emulatorDevice,
+            device: emulator(in: fixture),
             destination: destination,
             framing: ScreenshotFramingOptions(addsFrame: true, alsoSavesOriginal: false),
             date: Date(timeIntervalSince1970: 0)
@@ -168,11 +168,10 @@ final class ScreenshotServiceTests: XCTestCase {
             sdkRootPath: fixture.sdkRootURL.path,
             processRunner: ScriptedScreenshotProcessRunner(results: [
                 successfulProcessResult(standardOutput: screenshotData),
-                successfulProcessResult(standardOutput: "\(fixture.avdDirectoryURL.path)\nOK\n"),
             ]),
             fileManager: fileManager
         ).capture(
-            device: emulatorDevice,
+            device: emulator(in: fixture),
             destination: URL(fileURLWithPath: "/tmp/screenshots", isDirectory: true),
             framing: ScreenshotFramingOptions(addsFrame: true, alsoSavesOriginal: false)
         )
@@ -209,11 +208,10 @@ final class ScreenshotServiceTests: XCTestCase {
             sdkRootPath: fixture.sdkRootURL.path,
             processRunner: ScriptedScreenshotProcessRunner(results: [
                 successfulProcessResult(standardOutput: screenshotData),
-                successfulProcessResult(standardOutput: "\(fixture.avdDirectoryURL.path)\nOK\n"),
             ]),
             fileManager: fileManager
         ).capture(
-            device: emulatorDevice,
+            device: emulator(in: fixture),
             destination: URL(fileURLWithPath: "/tmp/screenshots", isDirectory: true),
             framing: ScreenshotFramingOptions(addsFrame: true, alsoSavesOriginal: false)
         )
@@ -274,11 +272,10 @@ final class ScreenshotServiceTests: XCTestCase {
             sdkRootPath: fixture.sdkRootURL.path,
             processRunner: ScriptedScreenshotProcessRunner(results: [
                 successfulProcessResult(standardOutput: fixture.screenshotData),
-                successfulProcessResult(standardOutput: "\(fixture.avdDirectoryURL.path)\nOK\n"),
             ]),
             fileManager: fileManager
         ).capture(
-            device: emulatorDevice,
+            device: emulator(in: fixture),
             destination: URL(fileURLWithPath: "/tmp/screenshots", isDirectory: true),
             framing: ScreenshotFramingOptions(addsFrame: true, alsoSavesOriginal: true),
             date: Date(timeIntervalSince1970: 0)
@@ -440,11 +437,10 @@ final class ScreenshotServiceTests: XCTestCase {
             sdkRootPath: fixture.sdkRootURL.path,
             processRunner: ScriptedScreenshotProcessRunner(results: [
                 successfulProcessResult(standardOutput: screenshotData),
-                successfulProcessResult(standardOutput: "\(fixture.avdDirectoryURL.path)\nOK\n"),
             ]),
             fileManager: unannotatedFileManager
         ).capture(
-            device: emulatorDevice,
+            device: emulator(in: fixture),
             destination: URL(fileURLWithPath: "/tmp/screenshots", isDirectory: true),
             framing: ScreenshotFramingOptions(addsFrame: true, alsoSavesOriginal: false)
         )
@@ -457,11 +453,10 @@ final class ScreenshotServiceTests: XCTestCase {
                 successfulProcessResult(standardOutput: screenshotData),
                 successfulProcessResult(standardOutput: "16\n"),
                 successfulProcessResult(standardOutput: "36\n"),
-                successfulProcessResult(standardOutput: "\(fixture.avdDirectoryURL.path)\nOK\n"),
             ]),
             fileManager: annotatedFileManager
         ).capture(
-            device: emulatorDevice,
+            device: emulator(in: fixture),
             destination: URL(fileURLWithPath: "/tmp/screenshots", isDirectory: true),
             framing: ScreenshotFramingOptions(
                 addsFrame: true,
@@ -526,7 +521,15 @@ final class ScreenshotServiceTests: XCTestCase {
         )
     }
 
+    private func emulator(in fixture: ScreenshotFrameFixture) -> AndroidDevice {
+        emulator(avd: RunningAVD(name: "Pixel_Test", path: fixture.avdDirectoryURL.path))
+    }
+
     private var emulatorDevice: AndroidDevice {
+        emulator(avd: nil)
+    }
+
+    private func emulator(avd: RunningAVD?) -> AndroidDevice {
         AndroidDevice(
             serial: "emulator-5554",
             displayName: "Pixel 9 Pro",
@@ -535,7 +538,8 @@ final class ScreenshotServiceTests: XCTestCase {
             model: "sdk_gphone64_arm64",
             product: "sdk_gphone64_arm64",
             deviceCodeName: "emu64a",
-            transportID: nil
+            transportID: nil,
+            avd: avd
         )
     }
 
@@ -679,7 +683,7 @@ private struct PixelImage {
     }
 }
 
-private struct ScreenshotFrameFixture {
+struct ScreenshotFrameFixture {
     let temporaryDirectory: URL
     let sdkRootURL: URL
     let avdDirectoryURL: URL

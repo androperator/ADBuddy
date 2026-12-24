@@ -84,6 +84,7 @@ class ReleaseNotesTests(unittest.TestCase):
             ("test: fixture", "apps/mac/Tests/ADBuddyTests/Test.swift", "drop:infra", None),
             ("feat(cli): command", "crates/cli/src/main.rs", "keep", "app mcp"),
             ("test(cli): command", "crates/cli/tests/cli.rs", "drop:infra", None),
+            ("feat: frame", "helpers/mac-media/Sources/MediaFraming/ImageJob.swift", "keep", "app mcp"),
             ("chore: library", "Cargo.lock", "drop:no-src", "app mcp"),
             ("chore: library", "crates/core/Cargo.toml", "drop:no-src", "app mcp"),
             ("chore: scripts", "apps/mac/scripts/tool.sh", "drop:infra", None),

@@ -5,22 +5,22 @@ mod guard;
 mod hints;
 mod lease;
 mod reply;
+mod screenshot;
 mod signals;
 mod watch;
 
-use std::os::fd::AsFd;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use adbuddy_core::adb::{Adb, Choice, Session};
 use adbuddy_core::host::Host;
-use adbuddy_core::process::{self, Cancel, Stopped};
-use adbuddy_core::screenshot::{self, Target};
+use adbuddy_core::media::Helper;
+use adbuddy_core::process::Cancel;
 use adbuddy_core::{Code, Error, Result, avds, devices};
 use clap::Parser;
 use serde_json::{Value, json};
 
-use args::{AdbOptions, Cli, Command, Guard, ScreenshotArgs, SdkOptions};
+use args::{AdbOptions, Cli, Command, Guard, SdkOptions};
 use reply::{Stream, fail, succeed};
 
 fn main() -> ExitCode {
@@ -51,7 +51,7 @@ fn main() -> ExitCode {
         Command::Avds => answer(avds::list(&Host::from_process()).map(|list| json!(list))),
         Command::Screenshot(args) => {
             let stream = Stream::for_results(args.stdout);
-            match take_screenshot(&args) {
+            match screenshot::run(&args) {
                 Ok(data) => succeed(stream, data, None),
                 Err(error) => fail(stream, &error),
             }
@@ -124,62 +124,6 @@ fn list_devices(options: &AdbOptions) -> Result<Value> {
     })
 }
 
-fn take_screenshot(args: &ScreenshotArgs) -> Result<Value> {
-    let target = args
-        .output
-        .as_deref()
-        .map(|path| Target::new(path, args.overwrite))
-        .transpose()?;
-    with_adb(&args.adb, Duration::from_secs(30), |adb, host, session| {
-        let inherited = host
-            .var("ANDROID_SERIAL")
-            .map(|serial| serial.to_string_lossy().trim().to_owned());
-        let serial = args.device.as_deref().or(inherited.as_deref());
-        let device = screenshot::find_device(adb, serial, session)?;
-
-        // Data that cannot be delivered is kept beside the file it was meant for.
-        let keep = |error: Error, bytes: &[u8]| match &target {
-            Some(target) if !bytes.is_empty() => match target.save_partial(bytes) {
-                Ok(path) => error.with("partialPath", path.to_string_lossy()),
-                Err(problem) => error.with("partialError", problem.message),
-            },
-            _ => error,
-        };
-        let image = screenshot::capture(adb, &device, args.display.as_deref(), session)
-            .map_err(|failed| keep(failed.error, &failed.partial))?;
-        match &target {
-            Some(target) => target
-                .save(&image.png)
-                .map_err(|error| keep(error, &image.png))?,
-            None => process::write_all(
-                std::io::stdout().as_fd(),
-                &image.png,
-                session.deadline,
-                Some(session.cancel),
-            )
-            .map_err(|stopped| match stopped {
-                Stopped::Canceled => Error::new(Code::Canceled, "Canceled."),
-                Stopped::TimedOut => {
-                    Error::new(Code::Timeout, "Nothing read the image from stdout in time.")
-                }
-                Stopped::Failed(error) => Error::new(
-                    Code::OutputFailed,
-                    format!("Could not write the image: {error}"),
-                ),
-            })?,
-        }
-        Ok(json!({
-            "device": { "serial": device.serial, "kind": device.kind },
-            "output": target.as_ref().map(|target| target.path().to_string_lossy()),
-            "display": args.display,
-            "width": image.width,
-            "height": image.height,
-            "bytes": image.png.len(),
-            "diagnosticBytes": image.diagnostic_bytes,
-        }))
-    })
-}
-
 fn platform() -> Value {
     json!({ "os": std::env::consts::OS, "arch": std::env::consts::ARCH })
 }
@@ -192,10 +136,20 @@ fn version() -> Value {
     })
 }
 
+/// Frames, labels and copies of half the size.
+fn framing() -> Value {
+    let problem = Helper::locate(&Host::from_process()).err();
+    json!({
+        "available": problem.is_none(),
+        "reason": problem.map(|error| error.message),
+    })
+}
+
 fn capabilities() -> Value {
     json!({
         "platform": platform(),
         "commands": args::command_names(),
         "leases": lease::capability(),
+        "framing": framing(),
     })
 }

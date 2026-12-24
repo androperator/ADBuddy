@@ -70,7 +70,7 @@ path_type() {
   # The app includes the command-line tool, whose own guide is for people who install it alone.
   case "$1" in
     docs/cli.md) printf 'infra'; return ;;
-    crates/*/src/**) printf 'src'; return ;;
+    crates/*/src/** | helpers/*/Sources/**) printf 'src'; return ;;
     Cargo.toml|Cargo.lock|crates/*/Cargo.toml) printf 'config'; return ;;
   esac
   case "$(app_relative_path "$1")" in
@@ -148,7 +148,7 @@ while IFS= read -r sha; do
     case "$type" in
       src|generated|config)
         case "$(app_relative_path "$path")" in
-          crates/**|Cargo.toml|Cargo.lock)
+          crates/**|helpers/**|Cargo.toml|Cargo.lock)
             has_app=1
             has_mcp=1
             has_named_surface=1

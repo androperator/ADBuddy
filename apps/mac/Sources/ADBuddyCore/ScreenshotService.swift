@@ -1,4 +1,5 @@
 import Foundation
+import MediaFraming
 
 public enum ScreenshotCaptureResult: Equatable, Sendable {
     case success(ScreenshotCaptureOutput)
@@ -136,7 +137,7 @@ public struct ScreenshotService: Sendable {
         let annotatedScreenshotData: Data
         if let deviceDetails {
             guard let overlayData = ScreenshotDeviceDetailsOverlayRenderer.overlay(
-                deviceDetails: deviceDetails,
+                text: deviceDetails.screenshotOverlayText,
                 on: screenshotData
             ) else {
                 return .failure(.unableToAddDeviceDetails)
@@ -149,23 +150,24 @@ public struct ScreenshotService: Sendable {
         let framingData: Data?
         if framing.addsFrame {
             guard let unannotatedFrameData = await ScreenshotFrameRenderer(
-                adbPath: adbPath,
-                sdkRootPath: sdkRootPath,
-                processRunner: processRunner
-            ).framedPNG(from: screenshotData, for: device) else {
+                skinsURL: sdkRootPath.map {
+                    URL(fileURLWithPath: $0).appendingPathComponent("skins", isDirectory: true)
+                },
+                avdURL: device.avd.map { URL(fileURLWithPath: $0.path, isDirectory: true) }
+            ).framedPNG(from: screenshotData) else {
                 return .failure(.unableToAddFrame)
             }
 
             if let deviceDetails {
                 guard let frameWithOverlayData = ScreenshotDeviceDetailsOverlayRenderer.overlay(
-                    deviceDetails: deviceDetails,
-                    on: unannotatedFrameData
+                    text: deviceDetails.screenshotOverlayText,
+                    on: unannotatedFrameData.png
                 ) else {
                     return .failure(.unableToAddDeviceDetails)
                 }
                 framingData = frameWithOverlayData
             } else {
-                framingData = unannotatedFrameData
+                framingData = unannotatedFrameData.png
             }
         } else {
             framingData = nil

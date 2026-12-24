@@ -4,41 +4,9 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-public struct ScreenshotFramingOptions: Equatable, Sendable {
-    public static let disabled = ScreenshotFramingOptions(
-        addsFrame: false,
-        alsoSavesOriginal: false,
-        overlaysDeviceDetails: false
-    )
-
-    public let addsFrame: Bool
-    public let alsoSavesOriginal: Bool
-    public let overlaysDeviceDetails: Bool
-
-    public init(
-        addsFrame: Bool,
-        alsoSavesOriginal: Bool,
-        overlaysDeviceDetails: Bool = false
-    ) {
-        self.addsFrame = addsFrame
-        self.alsoSavesOriginal = addsFrame && alsoSavesOriginal
-        self.overlaysDeviceDetails = overlaysDeviceDetails
-    }
-}
-
-public struct ScreenshotOutputOptions: Equatable, Sendable {
-    public static let standard = ScreenshotOutputOptions(alsoSavesFiftyPercentCopy: false)
-
-    public let alsoSavesFiftyPercentCopy: Bool
-
-    public init(alsoSavesFiftyPercentCopy: Bool) {
-        self.alsoSavesFiftyPercentCopy = alsoSavesFiftyPercentCopy
-    }
-}
-
-struct ScreenshotDeviceDetailsOverlayRenderer {
-    static func overlay(
-        deviceDetails: AndroidDeviceDetails,
+public struct ScreenshotDeviceDetailsOverlayRenderer {
+    public static func overlay(
+        text label: String,
         on screenshotData: Data
     ) -> Data? {
         guard let screenshot = PNGImageCodec.image(from: screenshotData),
@@ -55,7 +23,7 @@ struct ScreenshotDeviceDetailsOverlayRenderer {
         let font = CTFontCreateUIFontForLanguage(.system, fontSize, nil)
             ?? CTFontCreateWithName("HelveticaNeue-Medium" as CFString, fontSize, nil)
         let text = NSAttributedString(
-            string: deviceDetails.screenshotOverlayText,
+            string: label,
             attributes: [
                 kCTFontAttributeName as NSAttributedString.Key: font,
                 kCTForegroundColorAttributeName as NSAttributedString.Key: CGColor(gray: 1, alpha: 1),
@@ -91,8 +59,8 @@ struct ScreenshotDeviceDetailsOverlayRenderer {
     }
 }
 
-struct ScreenshotImageResizer {
-    static func fiftyPercentPNG(from screenshotData: Data) -> Data? {
+public struct ScreenshotImageResizer {
+    public static func fiftyPercentPNG(from screenshotData: Data) -> Data? {
         guard let screenshot = PNGImageCodec.image(from: screenshotData) else {
             return nil
         }
@@ -112,71 +80,46 @@ struct ScreenshotImageResizer {
     }
 }
 
-public struct ScreenshotCaptureOutput: Equatable, Sendable {
-    public let primaryFileURL: URL
-    public let originalFileURL: URL?
-    public let fiftyPercentFileURL: URL?
-
-    public init(
-        primaryFileURL: URL,
-        originalFileURL: URL?,
-        fiftyPercentFileURL: URL? = nil
-    ) {
-        self.primaryFileURL = primaryFileURL
-        self.originalFileURL = originalFileURL
-        self.fiftyPercentFileURL = fiftyPercentFileURL
-    }
-
-    public var savedFileURLs: [URL] {
-        [originalFileURL, primaryFileURL, fiftyPercentFileURL].compactMap { $0 }
-    }
+public struct FramedScreenshot: Sendable {
+    public let png: Data
+    /// Whether the frame is a skin of the Android SDK. Otherwise it is a generic one.
+    public let usesSkin: Bool
 }
 
-struct ScreenshotFrameRenderer: Sendable {
-    private let adbPath: String
-    private let sdkRootURL: URL?
-    private let processRunner: any ProcessRunning
+public struct ScreenshotFrameRenderer: Sendable {
+    private let skins: AndroidSDKSkinResolver?
 
-    init(
-        adbPath: String,
-        sdkRootPath: String?,
-        processRunner: any ProcessRunning
-    ) {
-        self.adbPath = adbPath
-        sdkRootURL = sdkRootPath.map(URL.init(fileURLWithPath:))
-        self.processRunner = processRunner
+    /// Without both folders, or a skin that fits, the frame is a generic one.
+    public init(skinsURL: URL?, avdURL: URL?) {
+        if let skinsURL, let avdURL {
+            skins = AndroidSDKSkinResolver(skinsURL: skinsURL, avdURL: avdURL)
+        } else {
+            skins = nil
+        }
     }
 
-    func framedPNG(from screenshotData: Data, for device: AndroidDevice) async -> Data? {
+    public func framedPNG(from screenshotData: Data) async -> FramedScreenshot? {
         guard let screenshot = PNGImageCodec.image(from: screenshotData) else {
             return nil
         }
 
-        if device.kind == .emulator,
-           let sdkRootURL,
-           let frameLayout = await AndroidSDKSkinResolver(
-               adbPath: adbPath,
-               sdkRootURL: sdkRootURL,
-               processRunner: processRunner
-           ).matchingLayout(
-                for: device,
-                displayWidth: screenshot.width,
-                displayHeight: screenshot.height
+        if let frameLayout = await skins?.matchingLayout(
+               displayWidth: screenshot.width,
+               displayHeight: screenshot.height
            ),
            let framedImage = AndroidSDKSkinFrameRenderer.render(
                screenshot,
                using: frameLayout
            ),
            let framedData = PNGImageCodec.data(from: framedImage) {
-            AppLogger.screenshot.debug("Applied an Android SDK emulator frame")
-            return framedData
+            return FramedScreenshot(png: framedData, usesSkin: true)
         }
 
-        guard let genericFrame = GenericScreenshotFrameRenderer.render(screenshot) else {
+        guard let genericFrame = GenericScreenshotFrameRenderer.render(screenshot),
+              let framedData = PNGImageCodec.data(from: genericFrame) else {
             return nil
         }
-        AppLogger.screenshot.debug("Applied a generic screenshot frame")
-        return PNGImageCodec.data(from: genericFrame)
+        return FramedScreenshot(png: framedData, usesSkin: false)
     }
 }
 
@@ -185,8 +128,7 @@ private actor AndroidSDKSkinIndexCache {
 
     private var cachedIndexes: [String: CachedSkinIndex] = [:]
 
-    func index(for sdkRootURL: URL) -> AndroidSDKSkinIndex {
-        let skinsDirectoryURL = sdkRootURL.appendingPathComponent("skins", isDirectory: true)
+    func index(for skinsDirectoryURL: URL) -> AndroidSDKSkinIndex {
         let modificationDate = (try? FileManager.default.attributesOfItem(
             atPath: skinsDirectoryURL.path
         ))?[.modificationDate] as? Date
@@ -196,7 +138,7 @@ private actor AndroidSDKSkinIndexCache {
             return cachedIndex.index
         }
 
-        let index = AndroidSDKSkinIndex.load(from: sdkRootURL)
+        let index = AndroidSDKSkinIndex.load(from: skinsDirectoryURL)
         cachedIndexes[skinsDirectoryURL.path] = CachedSkinIndex(
             modificationDate: modificationDate,
             index: index
@@ -210,33 +152,24 @@ private struct CachedSkinIndex {
     let index: AndroidSDKSkinIndex
 }
 
-struct AndroidSDKSkinResolver: Sendable {
-    let adbPath: String
-    let sdkRootURL: URL
-    let processRunner: any ProcessRunning
+public struct AndroidSDKSkinResolver: Sendable {
+    private let skinsURL: URL
+    private let avdURL: URL
 
-    func matchingLayout(
-        for device: AndroidDevice,
+    public init(skinsURL: URL, avdURL: URL) {
+        self.skinsURL = skinsURL
+        self.avdURL = avdURL
+    }
+
+    public func matchingLayout(
         displayWidth: Int,
         displayHeight: Int
     ) async -> AndroidSDKSkinFrameLayout? {
-        let avdPathResult = await processRunner.run(
-            executablePath: adbPath,
-            arguments: ["-s", device.serial, "emu", "avd", "path"]
-        )
-        guard avdPathResult.succeeded,
-              let avdDirectoryPath = AndroidEmulatorConsoleParser.firstValue(
-                  from: String(decoding: avdPathResult.standardOutput, as: UTF8.self)
-              ) else {
-            return nil
-        }
-
         let configuration = AndroidEmulatorAVDConfiguration.load(
-            from: URL(fileURLWithPath: avdDirectoryPath, isDirectory: true)
-                .appendingPathComponent("config.ini")
+            from: avdURL.appendingPathComponent("config.ini")
         )
         let preferredSkinIdentifiers = configuration.preferredSkinIdentifiers
-        let index = await AndroidSDKSkinIndexCache.shared.index(for: sdkRootURL)
+        let index = await AndroidSDKSkinIndexCache.shared.index(for: skinsURL)
         return index.bestLayout(
             forScreenshotWidth: displayWidth,
             height: displayHeight,
@@ -284,8 +217,7 @@ private struct AndroidEmulatorAVDConfiguration {
 private struct AndroidSDKSkinIndex: Sendable {
     let layouts: [AndroidSDKSkinFrameLayout]
 
-    static func load(from sdkRootURL: URL) -> AndroidSDKSkinIndex {
-        let skinsDirectoryURL = sdkRootURL.appendingPathComponent("skins", isDirectory: true)
+    static func load(from skinsDirectoryURL: URL) -> AndroidSDKSkinIndex {
         guard let skinDirectoryURLs = try? FileManager.default.contentsOfDirectory(
             at: skinsDirectoryURL,
             includingPropertiesForKeys: [.isDirectoryKey],
@@ -346,15 +278,35 @@ private struct AndroidSDKSkinIndex: Sendable {
     }
 }
 
-struct AndroidSDKSkinFrameLayout: Sendable {
-    let skinIdentifier: String
-    let canvasSize: CGSize
-    let displayRect: CGRect
-    let displayCornerRadius: CGFloat
-    let backdropImageURLs: [PositionedSkinAsset]
-    let displayMaskImageURLs: [PositionedSkinAsset]
-    let overlayImageURLs: [PositionedSkinAsset]
-    let frameOverlayImageURLs: [PositionedSkinAsset]
+public struct AndroidSDKSkinFrameLayout: Sendable {
+    public let skinIdentifier: String
+    public let canvasSize: CGSize
+    public let displayRect: CGRect
+    public let displayCornerRadius: CGFloat
+    public let backdropImageURLs: [PositionedSkinAsset]
+    public let displayMaskImageURLs: [PositionedSkinAsset]
+    public let overlayImageURLs: [PositionedSkinAsset]
+    public let frameOverlayImageURLs: [PositionedSkinAsset]
+
+    public init(
+        skinIdentifier: String,
+        canvasSize: CGSize,
+        displayRect: CGRect,
+        displayCornerRadius: CGFloat,
+        backdropImageURLs: [PositionedSkinAsset],
+        displayMaskImageURLs: [PositionedSkinAsset],
+        overlayImageURLs: [PositionedSkinAsset],
+        frameOverlayImageURLs: [PositionedSkinAsset]
+    ) {
+        self.skinIdentifier = skinIdentifier
+        self.canvasSize = canvasSize
+        self.displayRect = displayRect
+        self.displayCornerRadius = displayCornerRadius
+        self.backdropImageURLs = backdropImageURLs
+        self.displayMaskImageURLs = displayMaskImageURLs
+        self.overlayImageURLs = overlayImageURLs
+        self.frameOverlayImageURLs = frameOverlayImageURLs
+    }
 
     func isCompatible(screenshotWidth: Int, height screenshotHeight: Int) -> Bool {
         guard screenshotWidth > 0, screenshotHeight > 0 else {
@@ -588,9 +540,14 @@ private struct SkinLayoutNode {
     }
 }
 
-struct PositionedSkinAsset: Sendable {
-    let url: URL
-    let origin: CGPoint
+public struct PositionedSkinAsset: Sendable {
+    public let url: URL
+    public let origin: CGPoint
+
+    public init(url: URL, origin: CGPoint) {
+        self.url = url
+        self.origin = origin
+    }
 }
 
 private extension URL {
@@ -599,8 +556,8 @@ private extension URL {
     }
 }
 
-enum AndroidSDKSkinFrameRenderer {
-    static func backdropImage(
+public enum AndroidSDKSkinFrameRenderer {
+    public static func backdropImage(
         using layout: AndroidSDKSkinFrameLayout,
         scale: CGFloat
     ) -> CGImage? {
@@ -621,7 +578,7 @@ enum AndroidSDKSkinFrameRenderer {
         return context.makeImage()
     }
 
-    static func overlayImage(
+    public static func overlayImage(
         using layout: AndroidSDKSkinFrameLayout,
         scale: CGFloat
     ) -> CGImage? {
@@ -651,7 +608,7 @@ enum AndroidSDKSkinFrameRenderer {
         return context.makeImage()
     }
 
-    static func displayMaskImage(
+    public static func displayMaskImage(
         using layout: AndroidSDKSkinFrameLayout,
         scale: CGFloat
     ) -> CGImage? {
@@ -960,8 +917,8 @@ private enum PNGImageCodec {
     }
 }
 
-enum ImageCanvas {
-    static func makeContext(width: Int, height: Int) -> CGContext? {
+public enum ImageCanvas {
+    public static func makeContext(width: Int, height: Int) -> CGContext? {
         guard width > 0, height > 0 else {
             return nil
         }

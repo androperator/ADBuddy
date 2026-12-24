@@ -21,9 +21,13 @@ let package = Package(
             targets: ["ADBuddyMCP"]
         ),
     ],
+    dependencies: [
+        .package(path: "../../helpers/mac-media"),
+    ],
     targets: [
         .target(
             name: "ADBuddyCore",
+            dependencies: [.product(name: "MediaFraming", package: "mac-media")],
             path: "Sources/ADBuddyCore"
         ),
         .executableTarget(

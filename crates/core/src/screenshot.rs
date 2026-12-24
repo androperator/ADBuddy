@@ -5,13 +5,15 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 
 use crate::adb::{self, Adb, Session};
-use crate::devices::{self, Device, Kind};
-use crate::process::{Ending, Output};
+use crate::devices::{self, Device};
+use crate::host::Host;
+use crate::process::{self, Ending, Limits, Output};
 use crate::{Code, Error, Result};
 
 const IMAGE_LIMIT: usize = 64 * 1024 * 1024;
@@ -106,8 +108,8 @@ pub fn find_device(adb: &Adb, serial: Option<&str>, session: Session) -> Result<
     choose_device(devices::list(adb, session)?, serial)
 }
 
-/// Captures one screen. `display` is a physical display ID; without it the device
-/// chooses.
+/// Captures one screen of a phone or an emulator. `display` is a physical display ID; without
+/// it the device chooses.
 pub fn capture(
     adb: &Adb,
     device: &Device,
@@ -118,24 +120,114 @@ pub fn capture(
         error,
         partial: Vec::new(),
     };
-    if device.kind == Kind::DroidSim {
-        return Err(refuse(Error::new(
-            Code::UnsupportedDevice,
-            "Screenshots of DroidSim are not supported yet.",
-        )));
-    }
     // The connection's own number, so an emulator that has since taken over this serial
     // cannot be captured by mistake.
-    let mut args = match &device.transport_id {
-        Some(id) => vec!["-t", id],
-        None => vec!["-s", &device.serial],
+    let args = adb::target(device.transport_id.as_deref(), &device.serial);
+    let mut screencap = vec!["screencap", "-p"];
+    if let Some(display) = display {
+        screencap.extend(["-d", display]);
+    }
+    let run = |how: &[&str]| {
+        let args = [&args[..], how, &screencap[..]].concat();
+        adb.run(&args, IMAGE_LIMIT, session).map_err(refuse)
     };
     // Without a terminal, the device keeps its messages apart from the image.
-    args.extend(["shell", "-T", "screencap", "-p"]);
-    if let Some(display) = display {
-        args.extend(["-d", display]);
+    let mut output = run(&["shell", "-T"])?;
+    if is_too_old(&output) {
+        output = run(&["exec-out"])?;
     }
-    let output = adb.run(&args, IMAGE_LIMIT, session).map_err(refuse)?;
+    check(output, |output| capture_failure(output, device))
+}
+
+/// Android 6 and earlier can only mix messages into the image, which is then refused.
+fn is_too_old(output: &Output) -> bool {
+    let said = String::from_utf8_lossy(&output.stderr);
+    // The second is how older versions of adb say it.
+    let refusals = ["only supports allocating a pty", "doesn't support PTY args"];
+    matches!(output.ending, Ending::Exited(status) if status != 0)
+        && output.stdout.is_empty()
+        && refusals.iter().any(|refusal| said.contains(refusal))
+}
+
+/// Captures the window of a DroidSim unit, which adb cannot do.
+pub fn capture_droidsim(
+    device: &Device,
+    host: &Host,
+    session: Session,
+) -> std::result::Result<Screenshot, CaptureError> {
+    let refuse = |error| CaptureError {
+        error,
+        partial: Vec::new(),
+    };
+    let Some(droidsim) = &device.droidsim else {
+        let error = Error::new(
+            Code::DeviceNotReady,
+            format!("{} did not say which DroidSim unit it is.", device.serial),
+        );
+        return Err(refuse(error));
+    };
+    let Some(program) = droidsim_program(host) else {
+        let error = Error::new(Code::UnsupportedDevice, "DroidSim is not set up here.");
+        return Err(refuse(error));
+    };
+    let mut command = Command::new(&program);
+    command
+        .args(["apksim", "--", "screenshot", "--instance"])
+        .args([&droidsim.instance, "-"])
+        .env("ANDROID_CLI_APKSIM", "1");
+    let limits = Limits {
+        deadline: session.deadline,
+        stdout: IMAGE_LIMIT,
+        cancel: session.cancel,
+    };
+    let output = process::run(&mut command, limits).map_err(|error| {
+        let message = format!("Could not run DroidSim: {error}");
+        refuse(Error::new(Code::CaptureFailed, message))
+    })?;
+    check(output, |output| match output.ending {
+        // It says so with this status.
+        Ending::Exited(3) => Error::new(
+            Code::DeviceNotReady,
+            "No app is running in this DroidSim window.",
+        ),
+        Ending::Canceled => adb::failure(output.ending, Code::CaptureFailed),
+        Ending::TimedOut => Error::new(Code::Timeout, "DroidSim did not finish in time."),
+        ending => {
+            let message = droidsim_message(&output.stderr)
+                .unwrap_or_else(|| "DroidSim could not capture the window.".into());
+            let error = Error::new(Code::CaptureFailed, message);
+            match ending {
+                Ending::Exited(status) => error.with("exitCode", status),
+                _ => error,
+            }
+        }
+    })
+}
+
+/// What DroidSim itself said. Other lines are from the app that runs in it, and can be private.
+fn droidsim_message(stderr: &[u8]) -> Option<String> {
+    let starts = ["droidsim: ", "droidsim adbd: ", "droidsim ctl: "];
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .find_map(|line| starts.iter().find_map(|start| line.strip_prefix(start)))
+        .map(str::to_owned)
+}
+
+/// Without a pack that is there already, `android-cli` could start to download one.
+fn droidsim_program(host: &Host) -> Option<PathBuf> {
+    let android = host.home.as_ref()?.join(".android");
+    let program = android.join("bin/android-cli");
+    let has_pack = fs::read_dir(android.join("cli/packs"))
+        .ok()?
+        .filter_map(std::result::Result::ok)
+        .any(|pack| adb::is_program(&pack.path().join("apksim/bin/apksim")));
+    (has_pack && adb::is_program(&program)).then_some(program)
+}
+
+fn check(
+    output: Output,
+    failure: impl Fn(&Output) -> Error,
+) -> std::result::Result<Screenshot, CaptureError> {
     let error = if output.succeeded() {
         match png_size(&output.stdout) {
             Ok((width, height)) => {
@@ -152,7 +244,7 @@ pub fn capture(
             ),
         }
     } else {
-        capture_failure(&output, device)
+        failure(&output)
     };
     Err(CaptureError {
         error: error
@@ -166,13 +258,11 @@ pub fn capture(
 fn capture_failure(output: &Output, device: &Device) -> Error {
     let said = String::from_utf8_lossy(&output.stderr);
     if matches!(output.ending, Ending::Exited(_)) && output.stdout.is_empty() {
-        if said.contains("doesn't support PTY args") {
-            return Error::new(
-                Code::UnsupportedDevice,
-                "Screenshots need Android 7 or later.",
-            );
-        }
-        let gone = ["error: no device with transport id", "error: device "];
+        let gone = [
+            "error: no device with transport id",
+            "error: device '",
+            "error: device offline",
+        ];
         if gone
             .iter()
             .any(|start| said.trim_start().starts_with(start))
@@ -187,7 +277,7 @@ fn capture_failure(output: &Output, device: &Device) -> Error {
 }
 
 /// Checks that `bytes` is one complete PNG and nothing else, and returns its size.
-fn png_size(bytes: &[u8]) -> std::result::Result<(u32, u32), &'static str> {
+pub fn png_size(bytes: &[u8]) -> std::result::Result<(u32, u32), &'static str> {
     let mut rest = bytes
         .strip_prefix(b"\x89PNG\r\n\x1a\n")
         .ok_or("it is not a PNG")?;

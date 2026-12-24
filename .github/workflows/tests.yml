@@ -54,6 +54,8 @@ jobs:
             -c 'Add :CFBundleIdentifier string com.androperator.adbuddy' \
             -c 'Add :CFBundlePackageType string APPL' "$app/Contents/Info.plist"
           apps/mac/scripts/prepare_command_line.sh "$app/Contents" universal
+          codesign --force --options runtime --identifier com.androperator.adbuddy.media \
+            --sign - "$app/Contents/Helpers/adbuddy-media"
           codesign --force --options runtime --identifier com.androperator.adbuddy.command-line \
             --sign - "$app/Contents/Helpers/adbuddy"
           codesign --force --options runtime --sign - "$app"

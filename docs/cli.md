@@ -9,7 +9,7 @@ It is under development. Its commands can still change between development build
 | --- | --- |
 | `adbuddy devices` | Lists connected phones and emulators |
 | `adbuddy avds` | Lists configured Android Virtual Devices |
-| `adbuddy screenshot --output FILE` | Saves one screen as a PNG |
+| `adbuddy screenshot --output FILE` | Saves one screen as a PNG. With `--folder` it picks the name, and can add a frame and a label |
 | `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. Other `emulator` commands stop, create and delete AVDs and download system images |
 | `adbuddy lease …` | Keeps a phone or emulator for you while you use it. Needs a Mac with Apple silicon |
 | `adbuddy guard …` | Makes `adb` refuse devices that you have not leased. Needs a Mac with Apple silicon |
@@ -111,7 +111,7 @@ restart the shared `adb` server and interrupt other tools.
 | `state` | `device` (ready), `unauthorized`, `authorizing`, `offline`, `connecting`, `bootloader`, `recovery`, `rescue`, `sideload`, `host`, `detached`, `noPermissions` or `unknown` |
 | `adbState` | The state in `adb`'s own words |
 | `kind` | `physical`, `emulator` or `droidsim` |
-| `name` | A name for people: the AVD, DroidSim instance or model, else the serial |
+| `name` | A name for people: the AVD, DroidSim instance (without the `adbuddy-` that the Mac app puts first) or model, else the serial |
 | `model`, `product`, `device` | As `adb` reports them |
 | `transportId` | This connection's number, as text. It is only valid until the `adb` server restarts |
 | `avd` | `{name, path}` of the AVD an emulator runs |
@@ -173,15 +173,17 @@ The list can differ from `emulator -list-avds`. The emulator ignores
 ```sh
 adbuddy screenshot --output screen.png
 adbuddy screenshot --device emulator-5554 --stdout > screen.png
+adbuddy screenshot --folder shots --frame --label
 ```
 
 Without `--device`, `ANDROID_SERIAL` is used, else the only device that is ready. If
 several are ready, or several share the serial you named, the result is
 `DEVICE_AMBIGUOUS`.
 
-- `data` has `device` (`{serial, kind}`), `output`, `display`, `width`, `height`, `bytes` and
-  `diagnosticBytes`. The last is how much text the device wrote besides the image.
-  That text can be private, so it is never repeated.
+- `data` has `device` (`{serial, kind}`), `output`, `display`, `width`, `height`, `bytes`,
+  `diagnosticBytes`, `original`, `halfSize` and `frame`. The size is that of the image in
+  `output`. `diagnosticBytes` is how much text the device wrote besides the image. That text
+  can be private, so it is never repeated. The last three are for `--folder`.
 - The file appears complete or not at all. On a disk without hard links, such as exFAT,
   an empty file holds the name for a moment first. An existing file is replaced only with
   `--overwrite`. If it is a symbolic link, the link itself is replaced.
@@ -192,8 +194,28 @@ several are ready, or several share the serial you named, the result is
   the image is cut short if you stop reading or the time runs out.
 - `--display ID` picks a physical display by the ID that
   `adb shell dumpsys SurfaceFlinger --display-id` shows.
-- It needs Android 7 or later. DroidSim is not supported yet.
+- DroidSim needs its Android CLI in `~/.android/bin`. It has only one display.
 - The image is checked for completeness, not for content. A dark screen is a valid image.
+
+### In a folder
+
+`--folder FOLDER` makes the folder if necessary, and names the file after the device and the
+time here, such as `Pixel-9_2026-12-25_093005_042.png`. It never replaces a file: if a name is
+taken, it adds `-2` and so on. It gives up after 60 seconds instead of 30.
+
+| Option | Effect |
+| --- | --- |
+| `--frame` | Draws a frame around the image. An emulator gets its skin from the Android SDK if one fits, and `frame` is `skin`. Otherwise `frame` is `generic`. The name ends in `_framed` |
+| `--original` | With `--frame`: also saves the image without the frame, named by `original` |
+| `--label` | Writes the Android version and API level on every image |
+| `--half-size` | Also saves a copy of half the width and height, named by `halfSize`. The name ends in `_50` |
+
+- All files of one screenshot have the same number.
+- Nothing appears in the folder until every image is ready, and a failure or Ctrl-C before
+  that leaves nothing. If saving itself fails, `details.saved` lists the files that are there.
+- Without these options, the file is exactly what the device sent.
+- They need the program `adbuddy-media` beside `adbuddy`, which so far only the Mac app has.
+  `capabilities` says in `framing` whether it is there.
 
 ## `emulator`
 
@@ -354,7 +376,7 @@ server) and `root` (the folder of the records):
 
 - `version`: `version`, `commit` (`null` unless it was set when building) and
   `platform` (`{os, arch}`).
-- `capabilities`: `platform`, `commands`, and `leases` (`{available, reason}`).
+- `capabilities`: `platform`, `commands`, and `leases` and `framing` (`{available, reason}`).
 
 ## `guard`
 
@@ -418,7 +440,7 @@ device.
 | `ADB_NOT_FOUND` | No `adb` in any of the places in `details.searched` |
 | `ADB_INVALID` | The `adb` or SDK you named cannot be used |
 | `ADB_FAILED` | `adb` could not run or reported a failure |
-| `TIMEOUT` | It took longer than `--timeout` (10 seconds for `devices`, 30 for `screenshot`) |
+| `TIMEOUT` | It took longer than `--timeout` (10 seconds for `devices`, 30 for `screenshot`, 60 with `--folder`) |
 | `CANCELED` | It was interrupted |
 | `NO_DEVICE` | No device is ready |
 | `DEVICE_NOT_FOUND` | The device you named is not connected |
@@ -430,6 +452,8 @@ device.
 | `INVALID_IMAGE` | What arrived is not one complete PNG |
 | `OUTPUT_EXISTS` | The output file is already there |
 | `OUTPUT_FAILED` | The image could not be saved |
+| `IMAGE_PROCESSING_FAILED` | A frame, label or smaller copy could not be made. `details.step` is `frame`, `label`, `halfSize` or `helper` |
+| `MEDIA_HELPER_MISSING` | The program for frames, labels and smaller copies is not beside this `adbuddy` |
 | `ADB_QUERY_FAILED` | This Mac or `adb` could not answer something that the lease depends on. Nothing was decided |
 | `ANDROID_AVD_ALREADY_EXISTS` | There is an AVD of this name already |
 | `ANDROID_AVD_CREATE_FAILED` | The AVD could not be made. Nothing was changed, unless `details.notPutBack` lists files that could not be put back, or `details.made` says that the AVD was made but could not be read |

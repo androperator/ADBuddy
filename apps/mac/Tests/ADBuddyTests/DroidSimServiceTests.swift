@@ -112,8 +112,6 @@ final class DroidSimServiceTests: XCTestCase {
         let long = DroidSimInstanceName.make(app: String(repeating: "a", count: 90) + ".end", profile: "phone-small")
         XCTAssertEqual(long.count, 64)
         XCTAssertTrue(long.hasSuffix(".end-phone-small"))
-        XCTAssertEqual(DroidSimInstanceName.displayName(for: instance), "com.example-tablet")
-        XCTAssertEqual(DroidSimInstanceName.displayName(for: "iso"), "iso")
     }
 
     func testNamesTheInstanceAfterThePackageOrElseTheFile() async {

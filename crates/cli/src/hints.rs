@@ -195,6 +195,9 @@ fn next_step(error: &Error) -> Option<String> {
              device."
         }
         Code::OutputExists => "Choose another file, or add --overwrite to replace it.",
+        Code::MediaHelperMissing | Code::ImageProcessingFailed => {
+            "Leave out --frame, --label and --half-size to get the image as it is on the device."
+        }
         Code::CaptureFailed | Code::InvalidImage => {
             "Try again. If you used --display, check the ID. Do not use a partial file as a \
              screenshot."
