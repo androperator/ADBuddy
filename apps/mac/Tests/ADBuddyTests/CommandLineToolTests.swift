@@ -284,8 +284,10 @@ final class CommandLineToolTests: XCTestCase {
         head -n 1 "$contract/mirror.jsonl"; echo yes >"$folder/started"
         cat >/dev/null; sleep 0.3; echo yes >"$folder/ended"; tail -n 1 "$contract/mirror.jsonl"
         """#)
-        let (tool, sdk) = (tool, sdk)
-        let mirroring = Task { await Self.mirror(tool, sdk) }
+        let tool = tool
+        let sdk = sdk
+        // Swift 6.3 cannot compile this with `Self`.
+        let mirroring = Task { await CommandLineToolTests.mirror(tool, sdk) }
         try await wait(for: "started")
         mirroring.cancel()
         let (started, result) = await mirroring.value
