@@ -198,7 +198,7 @@ private struct ListedDevice: Decodable {
     var androidDevice: AndroidDevice {
         AndroidDevice(
             serial: serial,
-            displayName: droidsim.map { DroidSimInstanceName.displayName(for: $0.instance) } ?? name,
+            displayName: name,
             connectionState: DeviceConnectionState(adbValue: adbState),
             kind: Self.kinds[kind] ?? .physical,
             model: model,

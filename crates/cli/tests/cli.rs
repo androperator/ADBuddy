@@ -58,14 +58,28 @@ impl Fixture {
     }
 
     fn add_adb(&self, name: &str) {
+        self.link("adb", name);
+    }
+
+    fn link(&self, script: &str, name: &str) {
         fs::create_dir_all(self.path(name).parent().unwrap()).unwrap();
-        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/adb");
+        let real = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(script);
         symlink(real, self.path(name)).unwrap();
+    }
+
+    /// Puts a program that draws on images beside a program of our own.
+    fn add_media(&self, scenario: &str) {
+        self.link("media", "bin/adbuddy-media");
+        fs::hard_link(PROGRAM, self.path("bin/adbuddy")).unwrap();
+        self.write("media", scenario);
     }
 
     /// The program with nothing inherited from whoever runs the tests.
     fn bare(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(PROGRAM);
+        let own = self.path("bin/adbuddy");
+        let mut command = Command::new(if own.exists() { own } else { PROGRAM.into() });
         command
             .args(args)
             .env_clear()
@@ -198,8 +212,13 @@ fn signal(child: &Child, signal: i32) {
 
 /// A complete 2 × 3 image. The checksums are not real; nothing here decodes it.
 fn png() -> Vec<u8> {
-    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
-    bytes.extend(b"\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x03\x08\x06\0\0\0crc!");
+    png_of(2, 3)
+}
+
+fn png_of(width: u8, height: u8) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    bytes.extend([0, 0, 0, width, 0, 0, 0, height]);
+    bytes.extend(b"\x08\x06\0\0\0crc!");
     bytes.extend(b"\0\0\0\x04IDATdatacrc!");
     bytes.extend(b"\0\0\0\0IENDcrc!");
     bytes
@@ -229,6 +248,10 @@ fn reports_wrong_usage_as_json() {
         &["devices", "--watch", "--timeout", "5s"],
         &["screenshot"],
         &["screenshot", "--output", "a", "--display", "x; reboot"],
+        &["screenshot", "--output", "a", "--folder", "b"],
+        &["screenshot", "--output", "a", "--label"],
+        &["screenshot", "--folder", "a", "--original"],
+        &["screenshot", "--folder", "a", "--overwrite"],
         &["emulator"],
         &["emulator", "start"],
         &["emulator", "start", "A", "B"],
@@ -858,6 +881,7 @@ fn saves_a_screenshot() {
             "device": { "serial": "PHONE1", "kind": "physical" },
             "output": fixture.path("out/shot.png"), "display": null,
             "width": 2, "height": 3, "bytes": png().len(), "diagnosticBytes": 8,
+            "original": null, "halfSize": null, "frame": null,
         })
     );
     assert_eq!(fs::read(fixture.path("out/shot.png")).unwrap(), png());
@@ -930,8 +954,6 @@ fn chooses_the_device() {
         reply.error("DEVICE_NOT_READY")["details"]["state"],
         "unauthorized"
     );
-    let sim = "emulator-5585 device device:droidsim transport_id:9";
-    run(&[sim], None, None).error("UNSUPPORTED_DEVICE");
 }
 
 #[test]
@@ -973,10 +995,6 @@ fn leaves_nothing_behind_when_nothing_was_received() {
         ("exit 1", "CAPTURE_FAILED"),
         ("true", "INVALID_IMAGE"),
         (
-            "echo \"error: target doesn't support PTY args -Tt\" >&2; exit 1",
-            "UNSUPPORTED_DEVICE",
-        ),
-        (
             "echo \"error: no device with transport id '7'\" >&2; exit 1",
             "DEVICE_NOT_READY",
         ),
@@ -985,6 +1003,30 @@ fn leaves_nothing_behind_when_nothing_was_received() {
         fixture.run(&SAVE).error(code);
         assert!(fixture.outputs().is_empty(), "{scenario}");
     }
+}
+
+#[test]
+fn asks_old_android_in_another_way() {
+    let refusal = "echo \"error: target doesn't support PTY args -Tt\" >&2; exit 1";
+    let fixture = phone(&format!(
+        "case \"$*\" in *exec-out*) {SEND_IMAGE};; *) {refusal};; esac"
+    ));
+    fixture
+        .run(&[&SAVE[..], &["--display", "7"]].concat())
+        .data();
+    assert_eq!(fs::read(fixture.path("out/shot.png")).unwrap(), png());
+    assert_eq!(
+        fixture.lines("calls")[1..],
+        [
+            "-t 7 shell -T screencap -p -d 7",
+            "-t 7 exec-out screencap -p -d 7"
+        ]
+    );
+    // Messages that are mixed into the image are not cut out of it.
+    let fixture = phone(&format!(
+        "case \"$*\" in *exec-out*) echo note; {SEND_IMAGE};; *) {refusal};; esac"
+    ));
+    fixture.run(&SAVE).error("INVALID_IMAGE");
 }
 
 #[test]
@@ -1058,7 +1100,12 @@ fn writes_only_a_whole_image_to_stdout() {
     assert_eq!(reply["error"]["code"], "CAPTURE_FAILED");
     assert_eq!(reply["error"]["details"]["receivedBytes"], png().len());
 
-    for wrong in [["--output", "a"], ["--timeout", "0s"]] {
+    for wrong in [
+        ["--output", "a"],
+        ["--timeout", "0s"],
+        ["--frame", "--label"],
+        ["--overwrite", "--timeout=9s"],
+    ] {
         let output = fixture
             .command(&[&args[..], &wrong].concat())
             .output()
@@ -1154,6 +1201,360 @@ fn refuses_a_serial_that_two_devices_share() {
     let error = reply.error("DEVICE_AMBIGUOUS");
     assert_eq!(error["details"]["transportIds"], json!(["1", "2"]));
     assert_eq!(fixture.lines("calls"), ["devices -l"]);
+}
+
+// Screenshots in a folder
+
+const PROPERTIES: &str = "case \"$*\" in
+*screencap*) cat \"$folder/image.png\"; exit;;
+*version.release*) echo 16; exit;;
+*version.sdk*) echo 36; exit;;
+*'avd name'*) printf 'My_Tablet\\r\\nOK\\r\\n'; exit;;
+*'avd path'*) printf '/avds/My_Tablet.avd\\r\\nOK\\r\\n'; exit;;
+esac";
+const EVERYTHING: [&str; 7] = [
+    "screenshot",
+    "--folder",
+    "out",
+    "--frame",
+    "--original",
+    "--label",
+    "--half-size",
+];
+const DRAW: &str =
+    "cp \"$folder/labeled.png\" \"$folder/output.png\" \"$folder/half.png\" \"$made\"
+echo '{\"version\":1,\"ok\":true,\"frame\":\"skin\"}'";
+
+/// One device, and a program that draws on images. Temporary files go to `tmp`.
+fn studio(device: &str, media: &str) -> Fixture {
+    let fixture = Fixture::listing(&[device], PROPERTIES);
+    fixture.add_media(media);
+    fixture.write("image.png", png());
+    fixture.write("labeled.png", png_of(2, 4));
+    fixture.write("output.png", png_of(8, 9));
+    fixture.write("half.png", png_of(4, 5));
+    fs::create_dir(fixture.path("tmp")).unwrap();
+    fixture
+}
+
+impl Fixture {
+    fn studio_command(&self, args: &[&str]) -> Command {
+        let mut command = self.command(args);
+        command.env("TMPDIR", self.path("tmp"));
+        command
+    }
+
+    #[track_caller]
+    fn shoot(&self, args: &[&str]) -> Reply {
+        let reply = Reply::from(self.studio_command(args).output().unwrap());
+        let left = fs::read_dir(self.path("tmp")).unwrap().count();
+        assert_eq!(left, 0, "temporary files are left");
+        reply
+    }
+}
+
+/// What `time` is in `name`, once everything around it is right.
+#[track_caller]
+fn time_in<'a>(name: &'a str, start: &str, end: &str) -> &'a str {
+    let time = name.strip_prefix(start).and_then(|it| it.strip_suffix(end));
+    let time = time.unwrap_or_else(|| panic!("{name}"));
+    let shape: String = time
+        .chars()
+        .map(|it| if it.is_ascii_digit() { '0' } else { it })
+        .collect();
+    assert_eq!(shape, "0000-00-00_000000_000", "{name}");
+    time
+}
+
+#[test]
+fn names_a_screenshot_itself() {
+    let fixture = Fixture::listing(&[PHONE], PROPERTIES);
+    fixture.write("image.png", png());
+    // The time zone is not this computer's, so that a mistake shows.
+    let before = Command::new("date")
+        .arg("+%Y-%m-%d_%H%M%S")
+        .env("TZ", "Asia/Kolkata")
+        .output()
+        .unwrap();
+    let output = fixture
+        .command(&["screenshot", "--folder", "out/new/deep"])
+        .env("TZ", "Asia/Kolkata")
+        .output()
+        .unwrap();
+    let reply = Reply::from(output);
+    let data = reply.data();
+    let path = PathBuf::from(data["output"].as_str().unwrap());
+    assert_eq!(path.parent(), Some(&*fixture.path("out/new/deep")));
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let time = time_in(name, "Pixel-9_", ".png");
+    let before = String::from_utf8(before.stdout).unwrap();
+    assert!(
+        time >= before.trim() && time[..10] == before[..10],
+        "{time} {before}"
+    );
+    // Without anything to draw, it is what the device sent, and needs no other program.
+    assert_eq!(fs::read(&path).unwrap(), png());
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    assert_eq!(
+        *data,
+        json!({
+            "device": { "serial": "PHONE1", "kind": "physical" },
+            "output": path, "display": null,
+            "width": 2, "height": 3, "bytes": png().len(), "diagnosticBytes": 0,
+            "original": null, "halfSize": null, "frame": null,
+        })
+    );
+}
+
+#[test]
+fn saves_every_image_it_was_asked_for() {
+    let fixture = studio(EMULATOR, DRAW);
+    fixture.add_adb("sdk/platform-tools/adb");
+    fs::copy(
+        fixture.path("scenario"),
+        fixture.path("sdk/platform-tools/scenario"),
+    )
+    .unwrap();
+    fixture.write("sdk/platform-tools/image.png", png());
+    let reply = fixture.shoot(&[&EVERYTHING[..], &["--sdk", "sdk"]].concat());
+    let data = reply.data();
+    let names = fixture.outputs();
+    let time = time_in(&names[0], "My-Tablet_", ".png");
+    let name = |end: &str| format!("My-Tablet_{time}{end}.png");
+    assert_eq!(names, [name(""), name("_framed"), name("_framed_50")]);
+    for (field, name, image) in [
+        ("original", &names[0], png_of(2, 4)),
+        ("output", &names[1], png_of(8, 9)),
+        ("halfSize", &names[2], png_of(4, 5)),
+    ] {
+        let path = fixture.path("out").join(name);
+        assert_eq!(data[field], json!(path), "{field}");
+        assert_eq!(fs::read(path).unwrap(), image, "{field}");
+    }
+    assert_eq!((&data["width"], &data["height"]), (&json!(8), &json!(9)));
+    assert_eq!(data["frame"], "skin");
+    let request: Value = serde_json::from_str(&fixture.lines("requests")[0]).unwrap();
+    let folder = Path::new(request["folder"].as_str().unwrap());
+    assert_eq!(folder.parent(), Some(&*fixture.path("tmp")));
+    assert_eq!(
+        request,
+        json!({
+            "version": 1, "folder": folder, "label": "Android 16 / API 36", "halfSize": true,
+            "frame": { "skins": fixture.path("sdk/skins"), "avd": "/avds/My_Tablet.avd" },
+        })
+    );
+}
+
+#[test]
+fn draws_only_what_it_was_asked_for() {
+    // A phone has no skin of its own.
+    let generic = DRAW.replace("skin", "generic");
+    let fixture = studio(PHONE, &generic);
+    let reply = fixture.shoot(&["screenshot", "--folder", "out", "--frame"]);
+    assert_eq!(reply.data()["frame"], "generic");
+    assert_eq!(reply.data()["original"], Value::Null);
+    let request: Value = serde_json::from_str(&fixture.lines("requests")[0]).unwrap();
+    assert_eq!(request["frame"], json!({ "skins": null, "avd": null }));
+    assert_eq!(
+        (&request["label"], &request["halfSize"]),
+        (&json!(null), &json!(false))
+    );
+    assert_eq!(fixture.outputs().len(), 1);
+
+    let plain = DRAW.replace("\"skin\"", "null");
+    let fixture = studio(PHONE, &plain);
+    let reply = fixture.shoot(&["screenshot", "--folder", "out", "--label", "--half-size"]);
+    assert_eq!(reply.data()["frame"], Value::Null);
+    let names = fixture.outputs();
+    let time = time_in(&names[0], "Pixel-9_", ".png");
+    assert_eq!(names[1], format!("Pixel-9_{time}_50.png"));
+    assert_eq!(names.len(), 2);
+}
+
+#[test]
+fn a_failed_drawing_leaves_nothing() {
+    let refuses =
+        "echo '{\"version\":1,\"ok\":false,\"step\":\"label\",\"message\":\"No font.\"}'; exit 1";
+    let cut = format!(
+        "head -c 30 \"$folder/output.png\" >\"$folder/cut\"; mv \"$folder/cut\" \"$folder/output.png\"; {DRAW}"
+    );
+    for (media, step) in [
+        (refuses, "label"),
+        ("true", "helper"),
+        ("echo nonsense", "helper"),
+        ("kill -9 $$", "helper"),
+        (&*DRAW.replace("\"version\":1", "\"version\":2"), "helper"),
+        (&*format!("{DRAW}; exit 1"), "helper"),
+        // It says that it drew what is not there, not whole, or not what was wanted.
+        (&*format!("{DRAW}; rm \"$made/half.png\""), "helper"),
+        (&*cut, "helper"),
+        (&*DRAW.replace("\"skin\"", "null"), "helper"),
+    ] {
+        let fixture = studio(EMULATOR, media);
+        let reply = fixture.shoot(&EVERYTHING);
+        let error = reply.error("IMAGE_PROCESSING_FAILED");
+        assert_eq!(error["details"]["step"], step, "{media}");
+        assert_eq!(fixture.outputs(), [""; 0], "{media}");
+    }
+}
+
+#[test]
+fn a_failed_capture_leaves_nothing_in_the_folder() {
+    let fixture = studio(EMULATOR, DRAW);
+    fixture.write("image.png", &png()[..30]);
+    let reply = fixture.shoot(&EVERYTHING);
+    let details = &reply.error("INVALID_IMAGE")["details"];
+    assert_eq!(details.get("partialPath"), None);
+    assert!(fixture.lines("requests").is_empty());
+    assert_eq!(fixture.outputs(), [""; 0]);
+
+    let fixture = studio(PHONE, DRAW);
+    fixture.write(
+        "scenario",
+        fs::read_to_string(fixture.path("scenario"))
+            .unwrap()
+            .replace("echo 36", "echo"),
+    );
+    let reply = fixture.shoot(&["screenshot", "--folder", "new", "--label"]);
+    let error = reply.error("IMAGE_PROCESSING_FAILED");
+    assert_eq!(error["details"]["step"], "label");
+    assert!(!fixture.path("new").exists());
+}
+
+#[test]
+fn says_first_that_it_cannot_draw() {
+    let fixture = studio(PHONE, DRAW);
+    let framing = |fixture: &Fixture| fixture.run(&["capabilities"]).data()["framing"].clone();
+    assert_eq!(
+        framing(&fixture),
+        json!({ "available": true, "reason": null })
+    );
+    fs::remove_file(fixture.path("bin/adbuddy-media")).unwrap();
+    for option in ["--frame", "--label", "--half-size"] {
+        let reply = fixture.shoot(&["screenshot", "--folder", "out", option]);
+        reply.error("MEDIA_HELPER_MISSING");
+    }
+    assert!(fixture.lines("calls").is_empty());
+    let framing = framing(&fixture);
+    assert_eq!(framing["available"], false);
+    assert_ne!(framing["reason"], Value::Null);
+}
+
+#[test]
+fn ends_with_nothing_left_at_any_step() {
+    let hang = "echo $$ >\"$folder/pid\"; exec sleep 60";
+    for (what, in_adb) in [
+        ("*version.sdk*", true),
+        ("*screencap*", true),
+        ("drawing", false),
+    ] {
+        for cancels in [true, false] {
+            let fixture = studio(PHONE, if in_adb { DRAW } else { hang });
+            if in_adb {
+                let scenario = fs::read_to_string(fixture.path("scenario")).unwrap();
+                let first =
+                    format!("case \"$*\" in {what}) {hang};; esac\ncase \"$*\" in\n*screencap*");
+                let scenario = scenario.replacen("case \"$*\" in\n*screencap*", &first, 1);
+                assert!(scenario.contains(hang));
+                fixture.write("scenario", scenario);
+            }
+            let timeout = if cancels { "50s" } else { "4s" };
+            let child = fixture
+                .studio_command(&[&EVERYTHING[..], &["--timeout", timeout]].concat())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            if cancels {
+                fixture.wait_for("pid");
+                signal(&child, libc::SIGTERM);
+            }
+            let reply = Reply::from(child.wait_with_output().unwrap());
+            reply.error(if cancels { "CANCELED" } else { "TIMEOUT" });
+            assert!(is_gone(&fixture.wait_for("pid")), "{what}");
+            assert_eq!(fixture.outputs(), [""; 0], "{what}");
+            let left = fs::read_dir(fixture.path("tmp")).unwrap().count();
+            assert_eq!(left, 0, "{what}");
+        }
+    }
+}
+
+#[test]
+fn reports_a_folder_it_cannot_use() {
+    let fixture = studio(PHONE, DRAW);
+    fixture.write("file", "");
+    fs::create_dir(fixture.path("locked")).unwrap();
+    fs::set_permissions(fixture.path("locked"), fs::Permissions::from_mode(0o555)).unwrap();
+    // The administrator, as in some containers, can write anywhere.
+    let is_admin = fs::write(fixture.path("locked/try"), "").is_ok();
+    for folder in ["file", "file/deep", "locked", "locked/deep"] {
+        if is_admin && folder.starts_with("locked") {
+            continue;
+        }
+        let reply = fixture.shoot(&["screenshot", "--folder", folder]);
+        reply.error("OUTPUT_FAILED");
+    }
+    assert!(fs::read(fixture.path("file")).unwrap().is_empty());
+}
+
+#[test]
+fn several_can_save_in_one_folder() {
+    let fixture = studio(PHONE, &DRAW.replace("skin", "generic"));
+    let children: Vec<_> = (0..6)
+        .map(|_| {
+            let mut command = fixture.studio_command(&EVERYTHING);
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            command.spawn().unwrap()
+        })
+        .collect();
+    let mut paths: Vec<_> = children
+        .into_iter()
+        .flat_map(|child| {
+            let reply = Reply::from(child.wait_with_output().unwrap());
+            ["original", "output", "halfSize"].map(|it| reply.data()[it].to_string())
+        })
+        .collect();
+    paths.sort();
+    paths.dedup();
+    assert_eq!((paths.len(), fixture.outputs().len()), (18, 18));
+}
+
+#[test]
+fn captures_a_droidsim_window() {
+    const SIM: &str = "emulator-5585 device model:x device:droidsim transport_id:9";
+    let sim = |scenario: &str| {
+        let properties = "case \"$*\" in *droidsim.instance*) echo adbuddy-com.example-tablet;; *) exit 9;; esac";
+        let fixture = Fixture::listing(&[SIM], properties);
+        fixture.write("image.png", png());
+        fixture.link("android-cli", ".android/bin/android-cli");
+        fixture.write("droidsim", scenario);
+        fixture.link("android-cli", ".android/cli/packs/1.2/apksim/bin/apksim");
+        fixture
+    };
+    let fixture = sim(SEND_IMAGE);
+    let reply = fixture.run(&["screenshot", "--folder", "out"]);
+    assert_eq!(reply.data()["device"]["kind"], "droidsim");
+    // The mark of the Mac app is not a part of the name.
+    time_in(&fixture.outputs()[0], "com-example-tablet_", ".png");
+    fixture.run(&SAVE).data();
+    assert_eq!(fs::read(fixture.path("out/shot.png")).unwrap(), png());
+    let call = "1 apksim -- screenshot --instance adbuddy-com.example-tablet -";
+    assert_eq!(fixture.lines("droidsim-calls"), [call, call]);
+    fixture
+        .run(&["screenshot", "--folder", "out", "--display", "1"])
+        .error("UNSUPPORTED_DEVICE");
+
+    sim("exit 3").run(&SAVE).error("DEVICE_NOT_READY");
+    let reply = sim("echo SECRET1 >&2; exit 1").run(&SAVE);
+    assert_eq!(reply.error("CAPTURE_FAILED")["details"]["exitCode"], 1);
+    assert!(!reply.json.to_string().contains("SECRET1"));
+    sim("echo text").run(&SAVE).error("INVALID_IMAGE");
+
+    // Without a pack, the Android CLI could begin a download.
+    let fixture = sim(SEND_IMAGE);
+    fs::remove_dir_all(fixture.path(".android/cli/packs/1.2/apksim")).unwrap();
+    fixture.run(&SAVE).error("UNSUPPORTED_DEVICE");
+    assert!(fixture.lines("droidsim-calls").is_empty());
 }
 
 #[test]

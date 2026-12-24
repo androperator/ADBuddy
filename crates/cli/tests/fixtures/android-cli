@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stands in for the Android CLI, which runs DroidSim.
+folder=$(dirname "$0")/../..
+echo "$ANDROID_CLI_APKSIM $*" >>"$folder/droidsim-calls"
+. "$folder/droidsim"

@@ -65,7 +65,7 @@ pub struct AdbOptions {
 }
 
 #[derive(Args)]
-#[command(group = clap::ArgGroup::new("destination").required(true).args(["output", "stdout"]))]
+#[command(group = clap::ArgGroup::new("destination").required(true).args(["output", "stdout", "folder"]))]
 pub struct ScreenshotArgs {
     /// The device's serial. Default: ANDROID_SERIAL, or the only device that is ready
     #[arg(long, value_name = "SERIAL")]
@@ -76,8 +76,23 @@ pub struct ScreenshotArgs {
     /// Write the image to stdout, and the JSON result to stderr
     #[arg(long)]
     pub stdout: bool,
+    /// Save the image in this folder, under a name made of the device and the time
+    #[arg(long, value_name = "FOLDER")]
+    pub folder: Option<PathBuf>,
+    /// Draw the device around the image
+    #[arg(long, conflicts_with_all = ["output", "stdout"])]
+    pub frame: bool,
+    /// Also save the image without the frame
+    #[arg(long, requires = "frame", conflicts_with_all = ["output", "stdout"])]
+    pub original: bool,
+    /// Write the Android version and API level on the image
+    #[arg(long, conflicts_with_all = ["output", "stdout"])]
+    pub label: bool,
+    /// Also save a copy of half the width and height
+    #[arg(long, conflicts_with_all = ["output", "stdout"])]
+    pub half_size: bool,
     /// Replace the output file if it exists
-    #[arg(long, requires = "output")]
+    #[arg(long, conflicts_with_all = ["stdout", "folder"])]
     pub overwrite: bool,
     /// Capture this physical display ID instead of the default
     #[arg(long, value_name = "ID", value_parser = parse_display)]

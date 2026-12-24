@@ -118,6 +118,13 @@ pub fn list_identified(adb: &Adb, session: Session) -> Result<Vec<Device>> {
     Ok(devices)
 }
 
+/// Asks one device what it is. A phone has nothing to add.
+pub fn identify_one(device: &mut Device, adb: &Adb, session: Session) {
+    if device.kind != Kind::Physical {
+        identify(device, adb, session);
+    }
+}
+
 /// Asks these emulators at the same time what they run.
 pub(crate) fn identify_all<'d>(
     devices: impl Iterator<Item = &'d mut Device>,
@@ -129,6 +136,11 @@ pub(crate) fn identify_all<'d>(
             scope.spawn(move || identify(device, adb, session));
         }
     });
+}
+
+/// The Mac app marks the instances that it makes. People need not see that.
+fn droidsim_name(instance: &str) -> &str {
+    instance.strip_prefix("adbuddy-").unwrap_or(instance)
 }
 
 fn identify(device: &mut Device, adb: &Adb, session: Session) {
@@ -146,7 +158,7 @@ fn identify(device: &mut Device, adb: &Adb, session: Session) {
         .and_then(|reply| match reply.trim() {
             "" => Err("DroidSim did not name its instance.".into()),
             instance => {
-                device.name = instance.into();
+                device.name = droidsim_name(instance).into();
                 device.droidsim = Some(DroidSim {
                     instance: instance.into(),
                 });

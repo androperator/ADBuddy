@@ -155,6 +155,14 @@ impl Adb {
     }
 }
 
+/// Arguments that name one connection, or else a device by its serial.
+pub fn target<'a>(transport_id: Option<&'a str>, serial: &'a str) -> [&'a str; 2] {
+    match transport_id {
+        Some(id) => ["-t", id],
+        None => ["-s", serial],
+    }
+}
+
 /// As [`failure`], with what adb said about it.
 pub(crate) fn failure_with(ending: Ending, stderr: &[u8]) -> Error {
     let error = failure(ending, Code::AdbFailed);
@@ -179,6 +187,18 @@ pub fn failure(ending: Ending, code: Code) -> Error {
         Ending::Signaled(signal) => {
             Error::new(code, format!("adb was ended by signal {signal}.")).with("signal", signal)
         }
+    }
+}
+
+impl Adb {
+    /// The SDK that this adb is a part of.
+    pub fn sdk(&self) -> Option<PathBuf> {
+        let folder_of = |adb: &Path| {
+            adb.ends_with(ADB)
+                .then(|| adb.ancestors().nth(2))?
+                .map(Path::to_owned)
+        };
+        folder_of(&self.path).or_else(|| folder_of(&self.path.canonicalize().ok()?))
     }
 }
 

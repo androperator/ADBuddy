@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands in for adbuddy-media, as `adb` does for adb. `made` is where the images go.
+folder=$(dirname "$0")/..
+echo "$2" >>"$folder/requests"
+made=$(printf %s "$2" | sed 's/.*"folder":"\([^"]*\)".*/\1/')
+. "$folder/media"

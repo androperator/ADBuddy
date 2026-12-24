@@ -27,6 +27,10 @@ pub enum Code {
     InvalidImage,
     OutputExists,
     OutputFailed,
+    /// A frame, a label or a smaller copy could not be made.
+    ImageProcessingFailed,
+    /// The program that draws on images is not beside this one.
+    MediaHelperMissing,
 
     // Emulators and leases. Older tools use the same names.
     /// This Mac could not answer a question that a decision depends on.
