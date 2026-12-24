@@ -276,6 +276,7 @@ Like `mirror`, it needs the scrcpy inside ADBuddy.app. DroidSim cannot be record
 To stop it earlier, press Ctrl-C, send SIGTERM or SIGHUP, or close the pipe it was given as
 input. With `</dev/null` it goes on until the time limit. Then wait for the last line. After
 SIGKILL the recorder goes on until its time limit, and the clips stay in the hidden folder.
+After the `stopped` event the clips are safe, and only an unfinished frame can stay there.
 
 ```json
 {"protocolVersion":1,"event":"ready","data":{"device":{"serial":"PHONE1","kind":"physical"},"timeLimitSeconds":20}}

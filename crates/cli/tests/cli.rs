@@ -2455,7 +2455,9 @@ fn a_clip_without_its_frame_is_kept() {
 #[test]
 fn only_a_second_request_leaves_out_the_frames() {
     let film = "trap finish TERM; begin; wait_here";
-    let media = "draw; echo $$ >\"$folder/drawing\"; sleep 1; answer";
+    // Drawing goes on until this test has read that the clips are saved.
+    let media = "draw; echo $$ >\"$folder/drawing\"
+        for i in $(seq 100); do [ -e \"$folder/seen\" ] && answer && exit; sleep 0.1; done; exit 1";
     for (first, second, framed) in [
         ("signal", None, true),
         ("signal", Some("signal"), false),
@@ -2467,17 +2469,23 @@ fn only_a_second_request_leaves_out_the_frames() {
         let mut child = start(&mut fixture.record(&["--frame"]));
         fixture.wait_for("recording");
         let mut input = child.stdin.take();
+        let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
         let mut ask = |how| match how {
             "input" => drop(input.take()),
             _ => signal(&child, libc::SIGTERM),
         };
         ask(first);
+        let mut next = || one_object(format!("{}\n", output.next().unwrap().unwrap()).as_bytes());
+        let mut lines = vec![next(), next()];
         fixture.wait_for("drawing");
         if let Some(second) = second {
             ask(second);
         }
-        let (exit, lines) = said(child.wait_with_output().unwrap());
-        assert_eq!(exit, Some(0));
+        if framed {
+            fs::write(fixture.path("seen"), "").unwrap();
+        }
+        lines.push(next());
+        assert_eq!(child.wait().unwrap().code(), Some(0));
         assert_eq!(lines[1]["event"], "stopped");
         let last = &lines[2]["data"];
         assert_eq!(last["ended"], "requested");
