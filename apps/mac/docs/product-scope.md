@@ -20,7 +20,7 @@ current product contract; they are not an outstanding implementation plan.
 - Provide both a `MenuBarExtra` and a conventional app window.
 - Allow the menu bar utility to open and activate the main window.
 - Locate a usable Android SDK and ADB executable.
-- Refresh connected devices automatically once per second.
+- Show connected devices and their changes as they happen.
 - Represent device serial, display name, connection state, and physical,
   emulator, or DroidSim kind as typed data.
 - Display each available device's Android version and API level as

@@ -28,6 +28,8 @@ final class DeviceStore {
     private var deviceUpdatesTask: Task<Void, Never>?
     @ObservationIgnored
     private var sdkResolution: AndroidSDKResolution?
+    @ObservationIgnored
+    var onDevicesChange: (([AndroidDevice], AndroidSDK?) -> Void)?
     private var capturingDeviceSerials = Set<String>()
     private var activeScreenRecording: ScreenRecordingSession?
     private var appActionDeviceSerials = Set<String>()
@@ -617,6 +619,7 @@ final class DeviceStore {
         devices: [AndroidDevice],
         status: DeviceDiscoveryStatus
     ) {
+        let hasChanged = resolvedSDK != sdk || self.devices != devices
         if resolvedSDK != sdk {
             resolvedSDK = sdk
         }
@@ -631,6 +634,9 @@ final class DeviceStore {
         loadingDeviceDetailSerials.formIntersection(activeDeviceSerials)
         if self.status != status {
             self.status = status
+        }
+        if hasChanged {
+            onDevicesChange?(devices, sdk)
         }
     }
 

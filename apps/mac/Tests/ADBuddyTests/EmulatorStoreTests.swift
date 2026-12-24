@@ -128,6 +128,45 @@ final class EmulatorStoreTests: XCTestCase {
         XCTAssertEqual(store.virtualDevices.first?.status, .starting)
     }
 
+    /// The main window may be closed, so nothing here is a view.
+    func testRunningStatusFollowsTheDeviceListWithoutAView() async throws {
+        let sdk = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let emulator = sdk.appendingPathComponent("emulator/emulator")
+        try FileManager.default.createDirectory(at: emulator.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: emulator)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: emulator.path)
+        defer { try? FileManager.default.removeItem(at: sdk) }
+        let locator = AndroidSDKLocator(
+            environment: ["ANDROID_HOME": sdk.path], pathExists: { _ in true }, isExecutable: { _ in true }
+        )
+        let list = TestDeviceList()
+        let deviceStore = DeviceStore(sdkLocator: locator, deviceList: list, mediaNotifier: NoNotifier())
+        let store = EmulatorStore(
+            sdkLocator: locator,
+            processRunner: VirtualDevicePollingRunner(),
+            leases: .init(root: nil) { _ in throw EmulatorCreationError("unused") }
+        )
+        store.follow(deviceStore)
+        deviceStore.followDevicesOfCurrentSDK()
+        defer { deviceStore.stop() }
+        store.refreshVirtualDevices()
+        func wait(for status: AndroidVirtualDeviceStatus) async throws {
+            for _ in 0..<500 where store.virtualDevices.first?.status != status {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(store.virtualDevices.first?.status, status)
+        }
+        try await wait(for: .stopped)
+
+        let running = AndroidDevice.emulator(avd: "Pixel_9")
+        for _ in 0..<2 {
+            list.send(.success([running]))
+            try await wait(for: .running(running))
+            list.send(.success([]))
+            try await wait(for: .stopped)
+        }
+    }
+
     func testPollingDiscoversNewAVDsWithoutInvalidatingUnchangedPresentation() async throws {
         let sdk = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let emulator = sdk.appendingPathComponent("emulator/emulator")
@@ -170,6 +209,10 @@ final class EmulatorStoreTests: XCTestCase {
         XCTAssertEqual(store.virtualDevices.map(\.name), ["Pixel_9", "Pixel_10_Pro_Fold"])
         XCTAssertEqual(store.status, .ready)
     }
+}
+
+private struct NoNotifier: SavedMediaNotifying {
+    func notifyAboutSavedMedia(at fileURLs: [URL], kind: SavedMediaNotificationKind) async {}
 }
 
 private actor VirtualDevicePollingRunner: ProcessRunning {

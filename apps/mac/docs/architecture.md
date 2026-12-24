@@ -91,7 +91,7 @@ DeviceStore -> ScreenRecordingService -> bundled scrcpy capture -> local MP4
 DeviceStore -> DeviceMirrorStore -> ScrcpyMirroring -> standalone scrcpy window
 ScreenRecordingService -> AVFoundation -> framed MP4 export
 DeviceStore discovery by serial -> LogcatWindowView -> LogcatStore
-DeviceStore emulator entries -> EmulatorStore -> AndroidEmulatorService
+DeviceStore changes -> EmulatorStore -> AndroidEmulatorService
 EmulatorStore -> AndroidEmulatorService -> Emulator executable -> standalone Emulator window
 EmulatorStore -> AndroidEmulatorService -> adb emulator-console commands
 DroidSimStore -> DroidSimService -> android-cli apksim -> app window and ADB endpoint

@@ -92,6 +92,7 @@ public struct CommandLineTool: DeviceListing {
                         try? input.fileHandleForWriting.close()
                     }
                 }
+                try? output.fileHandleForReading.close()
                 process.waitUntilExit()
                 if !hasEnded {
                     continuation.yield(.failure(.stopped))

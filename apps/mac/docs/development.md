@@ -9,7 +9,8 @@
   build; see [recording-backend.md](recording-backend.md);
 - Rust, from [rustup](https://rustup.rs), for the bundled `adbuddy` command. Release
   packaging also needs both Mac targets:
-  `rustup target add aarch64-apple-darwin x86_64-apple-darwin`;
+  `rustup target add aarch64-apple-darwin x86_64-apple-darwin`,
+  and Rosetta on Apple silicon, to run the Intel command once;
 - an Android SDK containing `platform-tools/adb` for live-device checks;
 - externally installed Node.js 24+ for emulator creation and deletion.
 

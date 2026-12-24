@@ -23,6 +23,8 @@ command -v cargo >/dev/null || {
 
 cd "$REPO_ROOT"
 export MACOSX_DEPLOYMENT_TARGET=14.0
+# A folder of its own: Cargo would reuse a program that was built for another macOS version.
+BUILD_DIRECTORY="$REPO_ROOT/target/mac-app"
 unset ADBUDDY_COMMIT
 if [[ -z "$(git status --porcelain 2>/dev/null || echo unknown)" ]]; then
   ADBUDDY_COMMIT="$(git rev-parse HEAD)"
@@ -31,8 +33,8 @@ fi
 PROGRAMS=()
 for target in "${TARGETS[@]}"; do
   # Always a release build: others refuse to use this Mac's leases.
-  cargo build --locked --release --package adbuddy --target "$target" --target-dir "$REPO_ROOT/target"
-  PROGRAMS+=("$REPO_ROOT/target/$target/release/adbuddy")
+  cargo build --locked --release --package adbuddy --target "$target" --target-dir "$BUILD_DIRECTORY"
+  PROGRAMS+=("$BUILD_DIRECTORY/$target/release/adbuddy")
 done
 
 mkdir -p "$DESTINATION/Helpers"

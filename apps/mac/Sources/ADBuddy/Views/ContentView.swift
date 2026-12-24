@@ -86,18 +86,6 @@ struct ContentView: View {
         .animation(.default, value: emulatorStore.feedback)
         .animation(.default, value: droidSimStore.feedback)
         .animation(.default, value: preferences.showSuccessFeedbackBanners)
-        .onChange(of: deviceStore.devices) { _, devices in
-            emulatorStore.updateRunningStatus(using: devices, sdk: deviceStore.resolvedSDK)
-        }
-        .onChange(of: deviceStore.resolvedSDK) { _, sdk in
-            emulatorStore.updateRunningStatus(using: deviceStore.devices, sdk: sdk)
-        }
-        .task {
-            emulatorStore.updateRunningStatus(
-                using: deviceStore.devices,
-                sdk: deviceStore.resolvedSDK
-            )
-        }
     }
 
     private var contentWithSheets: some View {

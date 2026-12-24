@@ -166,6 +166,13 @@ final class EmulatorStore {
         }
     }
 
+    /// Not left to a view: the menu bar needs this while the main window is closed.
+    func follow(_ deviceStore: DeviceStore) {
+        deviceStore.onDevicesChange = { [weak self] devices, sdk in
+            self?.updateRunningStatus(using: devices, sdk: sdk)
+        }
+    }
+
     func updateRunningStatus(using devices: [AndroidDevice], sdk: AndroidSDK?) {
         let emulatorDevices = devices.filter { $0.kind == .emulator }
         let hasChanged = connectedEmulatorDevices != emulatorDevices || resolvedSDK != sdk
