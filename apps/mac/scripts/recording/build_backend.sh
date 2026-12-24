@@ -86,10 +86,11 @@ if [[ ! -f "$PREFIX/lib/libavformat.a" ]]; then
   )
 fi
 printf '%s\n' "$LIBRARY_BUILD_VERSION" > "$BUILD/library-build-version"
-# Refresh the upstream file before applying our one integration hook.
-tar -xzf "$SOURCE_DIR/scrcpy-4.1.tar.gz" -C "$BUILD" scrcpy-4.1/app/src/recorder.c
+# Refresh the upstream files before changing them.
+tar -xzf "$SOURCE_DIR/scrcpy-4.1.tar.gz" -C "$BUILD" \
+  scrcpy-4.1/app/src/recorder.c scrcpy-4.1/app/src/adb/adb_tunnel.c
 cp "$SCRIPT_DIR/segments.c" "$BUILD/scrcpy-4.1/app/src/adbuddy_segments.c"
-python3 - "$BUILD/scrcpy-4.1/app/src/recorder.c" <<'PY'
+python3 - "$BUILD/scrcpy-4.1/app/src/recorder.c" "$BUILD/scrcpy-4.1/app/src/adb/adb_tunnel.c" <<'PY'
 from pathlib import Path
 import sys
 p = Path(sys.argv[1])
@@ -98,6 +99,16 @@ needle = 'static bool\nsc_recorder_record(struct sc_recorder *recorder) {'
 assert s.count(needle) == 1
 s = s.replace(needle, '#include "adbuddy_segments.c"\n\n' + needle + '\n    if (getenv("ADBUDDY_RECORDING_SEGMENTS")) {\n        return adbuddy_record_segments(recorder);\n    }')
 p.write_text("/* Modified by ADBuddy to support segmented screen recording. */\n" + s)
+
+# The device opens one connection for the picture and at once another for control. With
+# room for only one that waits, macOS resets the second if scrcpy is not quick enough,
+# and it ends with "Server connection failed".
+p = Path(sys.argv[2])
+s = p.read_text()
+needle = 'net_listen_intr(intr, socket, IPV4_LOCALHOST, port, 1)'
+assert s.count(needle) == 1
+s = s.replace(needle, needle.replace('port, 1)', 'port, 8)'))
+p.write_text("/* Modified by ADBuddy to let more than one connection wait. */\n" + s)
 PY
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
 unset PKG_CONFIG_PATH
