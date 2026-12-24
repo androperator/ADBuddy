@@ -1007,3 +1007,21 @@ fn a_restart_that_cannot_work_stops_nothing() {
     assert_eq!(it.records(), before);
     assert_eq!(it.world.events(), [""; 0]);
 }
+
+#[test]
+fn recover_says_why_adb_did_not_start() {
+    let broken = json!({ "faults": ["server", "adb"] });
+    let it = situation(
+        "expired ready lease, adopted",
+        "other emulator",
+        broken.clone(),
+    );
+    let failed = it.run(&recover());
+    assert_eq!(failed["details"]["adbServer"], "server", "{failed}");
+    let it = Situation::new(&json!({
+        "records": {}, "world": world(&device("nothing"), broken),
+    }));
+    let failed = it.run(&recover());
+    assert_eq!(failed["code"], "LEASE_NOT_FOUND");
+    assert_eq!(failed["details"]["adbServer"], "server");
+}

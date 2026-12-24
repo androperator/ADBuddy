@@ -48,6 +48,8 @@ pub struct Simulation {
     pub on_step: RefCell<Option<(u32, OnSleep)>>,
     /// Called once, when the next ID is made up.
     pub on_id: RefCell<Option<OnSleep>>,
+    /// Called once phones were read, each time.
+    pub on_read: RefCell<Option<OnSleep>>,
     /// The scenario's `world`, changed as things happen.
     world: RefCell<Value>,
     start: i64,
@@ -78,6 +80,7 @@ impl Simulation {
             on_launch: RefCell::default(),
             on_step: RefCell::default(),
             on_id: RefCell::default(),
+            on_read: RefCell::default(),
             world: RefCell::new(world.clone()),
             start: clock,
             clock: Cell::new(clock),
@@ -544,7 +547,11 @@ impl World for Simulation {
                 exit_code: 0,
             })
         };
-        serials.iter().map(ask).collect()
+        let answers = serials.iter().map(ask).collect();
+        if let Some(on_read) = &*self.on_read.borrow() {
+            on_read(self);
+        }
+        answers
     }
 
     fn shell(&self, serial: &str, command: &str) -> Answer<wire::ShellOutput> {

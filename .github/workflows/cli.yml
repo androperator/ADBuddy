@@ -54,6 +54,11 @@ jobs:
         run: npm ci --ignore-scripts --prefix crates/lease/tests/old-engines
       - name: Test
         run: cargo test --locked
+      - name: Test the lease commands, which no release has yet
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          cargo clippy --locked -p adbuddy --features test-leases --all-targets -- -D warnings
+          cargo test --locked -p adbuddy --features test-leases --bins --test leases
       - name: Build
         env:
           ADBUDDY_COMMIT: ${{ github.sha }}

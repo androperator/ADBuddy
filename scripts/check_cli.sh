@@ -34,4 +34,11 @@ expect '"ok":true' version
 expect '"exists":false' avds
 expect '"code":"ADB_NOT_FOUND"' devices
 expect '"code":"USAGE"' nope
+if [[ "$(uname -sm)" == "Darwin arm64" ]]; then
+  expect '"leases":{"available":false,"reason":"notBuilt"}' capabilities
+  expect '"code":"LEASES_NOT_READY"' lease status
+else
+  expect '"leases":{"available":false,"reason":"unsupportedPlatform"}' capabilities
+  expect '"code":"LEASE_UNSUPPORTED_PLATFORM"' lease status
+fi
 echo "$(wc -c <"$program" | tr -d ' ') bytes"

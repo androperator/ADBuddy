@@ -99,9 +99,16 @@ impl Engine<'_> {
     /// Leases in force are left alone. Fails unless every record is cleared.
     pub fn recover(&self, avd: &str) -> Result<Vec<Entry>> {
         // A launch on record can be ended without adb.
-        if let Err(Error::Canceled) = self.world.prepare(self.cancel) {
-            return Err(Error::Canceled);
-        }
+        let server = match self.world.prepare(self.cancel) {
+            Err(Error::Canceled) => return Err(Error::Canceled),
+            Err(error) => error.to_string(),
+            Ok(()) => return self.recover_records(avd),
+        };
+        self.recover_records(avd)
+            .map_err(|error| Refusal::from(error).with("adbServer", server).into())
+    }
+
+    fn recover_records(&self, avd: &str) -> Result<Vec<Entry>> {
         let fleet = Fleet::open_without_adb(self)?;
         let filed: Vec<(String, String)> = fleet
             .records()

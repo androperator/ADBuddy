@@ -92,7 +92,12 @@ pub fn for_error(error: &Error) -> Option<String> {
     let names = Names::of(&|name| text_of(details.get(name)));
     let avd = &names.avd;
     if let Some(records) = details.get("records").and_then(Value::as_array) {
-        return Some(for_recover(error.code, records));
+        let hint = for_recover(error.code, records);
+        return Some(if has("adbServer") {
+            format!("The ADB server did not start; details.adbServer says why. {hint}")
+        } else {
+            hint
+        });
     }
 
     let hint = match error.code {
