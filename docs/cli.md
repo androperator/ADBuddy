@@ -706,7 +706,7 @@ device.
 | `MIRROR_FAILED` | The screen could not be shown. `details.recorderOutput` has the reason, if scrcpy gave one |
 | `HEAD_UNIT_FAILED` | The head unit ended with an error, and `details.output` has what it said. Or `details.step` did not work: `tunnel` (the port to the phone) or `open` |
 | `HEAD_UNIT_NOT_INSTALLED` | The head unit is not in the SDK. `details.license` is `true` if `install` needs `--accept-licenses`, and `false` if installing failed. `details.hasSdk` is `false` if there is no SDK to install it into |
-| `HEAD_UNIT_PROTECTION_MISSING` | macOS has no `sandbox-exec`, so the head unit was not started |
+| `HEAD_UNIT_PROTECTION_MISSING` | macOS has no `sandbox-exec`, so the head unit was not started, or refused it, as where `adbuddy` runs in a sandbox itself. That is known only after `started` |
 | `ADB_QUERY_FAILED` | This Mac or `adb` could not answer something that the lease depends on. Nothing was decided |
 | `ANDROID_AVD_ALREADY_EXISTS` | There is an AVD of this name already |
 | `ANDROID_AVD_CREATE_FAILED` | The AVD could not be made. Nothing was changed, unless `details.notPutBack` lists files that could not be put back, or `details.made` says that the AVD was made but could not be read |

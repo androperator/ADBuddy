@@ -1990,6 +1990,16 @@ fn a_head_unit_runs_until_its_window_closes() {
         ["--adb=127.0.0.1:5999", folder.to_str().unwrap()]
     );
     fixture.closed_its_tunnel();
+
+    // Its libraries are where the program is, and not where a link to it is.
+    let program = fixture.path("sdk/extras/google/auto/desktop-head-unit");
+    let elsewhere = fixture.path("real/desktop-head-unit");
+    fs::create_dir(fixture.path("real")).unwrap();
+    fs::rename(&program, &elsewhere).unwrap();
+    symlink(&elsewhere, &program).unwrap();
+    said(fixture.head_unit(&["start"]).output().unwrap());
+    let folder = fixture.path("real");
+    assert_eq!(fixture.lines("started")[1], folder.to_str().unwrap());
 }
 
 /// Asks macOS itself what the running program may do.
