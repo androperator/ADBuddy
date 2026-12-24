@@ -1452,39 +1452,69 @@ fn says_first_that_it_cannot_draw() {
 #[test]
 fn ends_with_nothing_left_at_any_step() {
     let hang = "echo $$ >\"$folder/pid\"; exec sleep 60";
-    for (what, in_adb) in [
-        ("*version.sdk*", true),
-        ("*screencap*", true),
-        ("drawing", false),
-    ] {
-        for cancels in [true, false] {
-            let fixture = studio(PHONE, if in_adb { DRAW } else { hang });
-            if in_adb {
-                let scenario = fs::read_to_string(fixture.path("scenario")).unwrap();
-                let first =
-                    format!("case \"$*\" in {what}) {hang};; esac\ncase \"$*\" in\n*screencap*");
-                let scenario = scenario.replacen("case \"$*\" in\n*screencap*", &first, 1);
-                assert!(scenario.contains(hang));
-                fixture.write("scenario", scenario);
+    // At the same time, so that each can have a limit that a slow computer keeps.
+    std::thread::scope(|scope| {
+        for (what, in_adb) in [
+            ("*version.sdk*", true),
+            ("*screencap*", true),
+            ("drawing", false),
+        ] {
+            for cancels in [true, false] {
+                scope.spawn(move || {
+                    let fixture = studio(PHONE, if in_adb { DRAW } else { hang });
+                    if in_adb {
+                        let scenario = fs::read_to_string(fixture.path("scenario")).unwrap();
+                        let first = format!(
+                            "case \"$*\" in {what}) {hang};; esac\ncase \"$*\" in\n*screencap*"
+                        );
+                        let scenario = scenario.replacen("case \"$*\" in\n*screencap*", &first, 1);
+                        assert!(scenario.contains(hang));
+                        fixture.write("scenario", scenario);
+                    }
+                    let timeout = if cancels { "50s" } else { "12s" };
+                    let child = fixture
+                        .studio_command(&[&EVERYTHING[..], &["--timeout", timeout]].concat())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .unwrap();
+                    if cancels {
+                        fixture.wait_for("pid");
+                        signal(&child, libc::SIGTERM);
+                    }
+                    let reply = Reply::from(child.wait_with_output().unwrap());
+                    reply.error(if cancels { "CANCELED" } else { "TIMEOUT" });
+                    assert!(is_gone(&fixture.wait_for("pid")), "{what}");
+                    assert_eq!(fixture.outputs(), [""; 0], "{what}");
+                    let left = fs::read_dir(fixture.path("tmp")).unwrap().count();
+                    assert_eq!(left, 0, "{what}");
+                });
             }
-            let timeout = if cancels { "50s" } else { "4s" };
-            let child = fixture
-                .studio_command(&[&EVERYTHING[..], &["--timeout", timeout]].concat())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            if cancels {
-                fixture.wait_for("pid");
-                signal(&child, libc::SIGTERM);
-            }
-            let reply = Reply::from(child.wait_with_output().unwrap());
-            reply.error(if cancels { "CANCELED" } else { "TIMEOUT" });
-            assert!(is_gone(&fixture.wait_for("pid")), "{what}");
-            assert_eq!(fixture.outputs(), [""; 0], "{what}");
-            let left = fs::read_dir(fixture.path("tmp")).unwrap().count();
-            assert_eq!(left, 0, "{what}");
         }
+    });
+}
+
+#[test]
+fn an_interrupted_question_is_not_a_fault_of_the_device() {
+    const SIM: &str = "emulator-5585 device model:x device:droidsim transport_id:9";
+    for args in [&SAVE[..], &["screenshot", "--folder", "out"]] {
+        let fixture = Fixture::listing(&[SIM], "echo $$ >\"$folder/pid\"; exec sleep 60");
+        let reply = fixture.run(&[args, &["--timeout", "1s"]].concat());
+        reply.error("TIMEOUT");
+        assert_eq!(fixture.outputs(), [""; 0]);
+
+        let _ = fs::remove_file(fixture.path("pid"));
+        let child = fixture
+            .command(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = fixture.wait_for("pid");
+        signal(&child, libc::SIGTERM);
+        Reply::from(child.wait_with_output().unwrap()).error("CANCELED");
+        assert!(is_gone(&pid));
+        assert_eq!(fixture.outputs(), [""; 0]);
     }
 }
 

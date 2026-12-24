@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::adb::{Adb, Session};
+use crate::process::Ending;
 use crate::{Code, Error, Result};
 
 /// One emulator that does not answer must not hold up the list for longer than this.
@@ -110,19 +111,25 @@ pub fn list_identified(adb: &Adb, session: Session) -> Result<Vec<Device>> {
     identify_all(unknown, adb, session);
     // An interrupted lookup would otherwise look like an emulator that does not answer.
     if session.cancel.is_requested() {
-        return Err(crate::adb::failure(
-            crate::process::Ending::Canceled,
-            Code::AdbFailed,
-        ));
+        return Err(crate::adb::failure(Ending::Canceled, Code::AdbFailed));
     }
     Ok(devices)
 }
 
-/// Asks one device what it is. A phone has nothing to add.
-pub fn identify_one(device: &mut Device, adb: &Adb, session: Session) {
+/// Asks one device what it is. A phone has nothing to add. One that does not answer has an
+/// `identity_error`; only the end of the whole operation is a failure.
+pub fn identify_one(device: &mut Device, adb: &Adb, session: Session) -> Result<()> {
     if device.kind != Kind::Physical {
         identify(device, adb, session);
     }
+    let ending = if session.cancel.is_requested() {
+        Ending::Canceled
+    } else if Instant::now() >= session.deadline {
+        Ending::TimedOut
+    } else {
+        return Ok(());
+    };
+    Err(crate::adb::failure(ending, Code::AdbFailed))
 }
 
 /// Asks these emulators at the same time what they run.

@@ -68,8 +68,8 @@ on every pull request update and on pushes to `main`. It uses a standard
 check name is `macOS tests`; GitHub branch protection requires this check to
 pass before merging into `main`. New commits cancel superseded test runs.
 
-`Bundled CLI` puts the `adbuddy` command into an empty app for both architectures, signs it
-ad hoc, and runs `apps/mac/scripts/check_command_line.sh` on Apple silicon and Intel.
+`Bundled CLI` puts the `adbuddy` command and `adbuddy-media` into an empty app for both
+architectures, signs them ad hoc, and runs `apps/mac/scripts/check_command_line.sh` on Apple silicon and Intel.
 
 These checks compile the app, core library, and MCP helper, but do not package
 or launch the whole app, build the bundled recorder, or verify live Android behavior.

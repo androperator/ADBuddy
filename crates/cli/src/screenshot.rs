@@ -29,7 +29,7 @@ pub fn run(args: &ScreenshotArgs) -> Result<Value> {
     with_adb(&args.adb, Duration::from_secs(30), |adb, host, session| {
         let mut device = find(args, adb, host, session)?;
         if device.kind == Kind::DroidSim {
-            devices::identify_one(&mut device, adb, session);
+            devices::identify_one(&mut device, adb, session)?;
         }
 
         // Data that cannot be delivered is kept beside the file it was meant for.
@@ -60,7 +60,7 @@ fn to_folder(args: &ScreenshotArgs, folder: &Path) -> Result<Value> {
         let has_wishes = args.frame || args.label || args.half_size;
         let helper = has_wishes.then(|| Helper::locate(host)).transpose()?;
         let mut device = find(args, adb, host, session)?;
-        devices::identify_one(&mut device, adb, session);
+        devices::identify_one(&mut device, adb, session)?;
         let time = SystemTime::now();
         let capture = capture(args, adb, &device, host, session).map_err(|failed| failed.error)?;
 
