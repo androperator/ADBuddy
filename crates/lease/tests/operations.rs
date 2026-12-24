@@ -829,7 +829,8 @@ fn nothing_begins_once_it_is_canceled() {
 /// Cancels at every point of an operation in turn. As long as nothing has changed by then,
 /// nothing does, and no emulator is stopped or started unless that is on record already. The
 /// only exception is while a record is made, which takes no time. That is up to three steps,
-/// for its ID and times, and one more for a release, which clears its mark first.
+/// for its ID and times, and one more for a release, which clears its mark first. A cancel
+/// while settings are being written is too late for them as well.
 fn cancels_anywhere(new: impl Fn() -> Situation, name: &str, operation: &Value) {
     let at = format!("{name} | {operation}");
     let is_begun = |state: &Value| {
@@ -859,9 +860,16 @@ fn cancels_anywhere(new: impl Fn() -> Situation, name: &str, operation: &Value) 
         let Some(then) = seen.take() else {
             assert!(steps > 0, "{at}: {result}");
             assert!(result["code"].is_null() && last != first, "{at}: {result}");
-            assert!(late.len() <= 4, "{at}: {late:#?}");
+            let settings = usize::from(operation["developerOptions"] == true);
+            assert!(late.len() <= 4 + settings, "{at}: {late:#?}");
             return;
         };
+        // Whatever began or ended is named, and not only told by a code.
+        if last[2] != first[2] && result["code"] == "CANCELED" {
+            let details = &result["details"];
+            let is_named = !details["lease"].is_null() || !details["avd"].is_null();
+            assert!(is_named, "{at} | step {steps}: {result}");
+        }
         let changed = then == first && last != first;
         let begun = !is_begun(&then) && then[2] != last[2];
         if changed || begun {
@@ -911,7 +919,11 @@ fn nothing_begins_after_a_cancel_at_any_point() {
             "hung other emulator",
             json!({ "name": "stop", "avd": "P" }),
         ),
-        (ready, "nothing", start(json!({ "lease": LEASE }))),
+        (
+            ready,
+            "nothing",
+            start(json!({ "lease": LEASE, "developerOptions": true })),
+        ),
     ]);
     std::thread::scope(|scope| {
         for (lease, device, operation) in cases {
@@ -920,7 +932,9 @@ fn nothing_begins_after_a_cancel_at_any_point() {
         }
         let new = || free(json!({}));
         scope.spawn(move || cancels_anywhere(new, "free", &acquire(json!({}))));
-        scope.spawn(move || cancels_anywhere(new, "free", &start(json!({}))));
+        scope.spawn(move || {
+            cancels_anywhere(new, "free", &start(json!({ "developerOptions": true })))
+        });
         for (before, name) in [
             (None, "acquirePhone"),
             (None, "hold"),

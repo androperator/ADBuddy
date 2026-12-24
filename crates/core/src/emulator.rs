@@ -157,8 +157,13 @@ pub fn start(
             deadline: Instant::now() + SETUP,
             ..session
         };
-        adb.text(&args, session)
-            .map_err(|error| setup_failed(&running, &error.message))?;
+        adb.text(&args, session).map_err(|error| {
+            let mut failed = setup_failed(&running, &error.message);
+            if error.code == Code::Canceled {
+                failed.code = error.code;
+            }
+            failed
+        })?;
     }
     Ok(running)
 }
@@ -192,8 +197,20 @@ pub fn stop(adb: &Adb, host: &Host, which: &Which, session: Session) -> Result<S
     let (avd, serial) = match which {
         Which::Avd(name) => {
             let avd = find(&list, name)?;
-            let serial = serial_of(&listed, avd)
-                .ok_or_else(|| not_running(&avd.name).with("avd", avd.name.clone()))?;
+            let serial = serial_of(&listed, avd).ok_or_else(|| {
+                let unknown = listed.iter().find(|device| device.identity_error.is_some());
+                let error = unknown.map_or_else(
+                    || not_running(&avd.name),
+                    |device| {
+                        let message = format!(
+                            "Cannot tell whether {} runs: {} does not say which AVD it is.",
+                            avd.name, device.serial
+                        );
+                        Error::new(Code::EmulatorNotRunning, message).with("retryable", true)
+                    },
+                );
+                error.with("avd", avd.name.clone())
+            })?;
             (avd, serial)
         }
         Which::Serial(serial) => {
@@ -218,16 +235,27 @@ pub fn stop(adb: &Adb, host: &Host, which: &Which, session: Session) -> Result<S
             .with("avd", avd.name.clone())
             .with("serial", serial.clone())
     };
+    // The last moment at which nothing has happened yet.
+    if session.cancel.is_requested() {
+        return Err(Error::new(Code::Canceled, "Canceled."));
+    }
+    let given_up = || {
+        let message = format!(
+            "Canceled, but {} was told to stop. It may still be running.",
+            avd.name
+        );
+        failed(message)
+    };
     adb.text(&["-s", &serial, "emu", "kill"], session)
         .map_err(|error| match error.code {
-            Code::Canceled => error,
+            Code::Canceled => given_up(),
             _ => failed(format!("Could not stop {}: {}", avd.name, error.message)),
         })?;
     let end = session.deadline.min(Instant::now() + STOP_WAIT);
     loop {
         match devices::list(adb, session) {
             Ok(listed) if !listed.iter().any(|device| device.serial == serial) => break,
-            Err(error) if error.code == Code::Canceled => return Err(error),
+            Err(error) if error.code == Code::Canceled => return Err(given_up()),
             // Not knowing is no proof that it went.
             Ok(_) | Err(_) => {}
         }
@@ -235,7 +263,7 @@ pub fn stop(adb: &Adb, host: &Host, which: &Which, session: Session) -> Result<S
             let message = format!("{} was told to stop, but is still there.", avd.name);
             return Err(failed(message));
         }
-        pause(session)?;
+        pause(session).map_err(|_| given_up())?;
     }
     Ok(Stopped {
         avd: avd.name.clone(),
@@ -307,6 +335,7 @@ fn launch(emulator: &Path, list: &AvdList, avd: &Avd, request: &Start) -> Result
         command.spawn()
     };
     let child = run(output).map_err(|error| {
+        let _ = std::fs::remove_file(&log);
         let message = format!("Could not run {}: {error}", emulator.display());
         start_failed(avd, message)
     })?;

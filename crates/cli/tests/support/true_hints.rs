@@ -211,6 +211,10 @@ impl Findings {
             assert_eq!(error.code, Code::LeaseHeld, "which lease? {at}");
         }
 
+        if operation["name"] == "start" && own.is_some() {
+            let is_new = it.world.has_emulator() && !had_emulator;
+            assert!(named.is_some() || !is_new, "whose emulator? {at}");
+        }
         let is_ordinary = operation["name"] == "start" && own.is_none();
         if is_ordinary && it.world.has_emulator() && !had_emulator {
             let ways = [
@@ -412,6 +416,7 @@ fn operations() -> Vec<Value> {
         json!({ "name": "start", "avd": "P", "reuse": true, "developerOptions": true }),
         json!({ "name": "start", "avd": "P", "lease": LEASE }),
         json!({ "name": "stop", "avd": "P" }),
+        json!({ "name": "start", "avd": "P", "lease": LEASE, "developerOptions": true }),
     ]
 }
 
@@ -432,6 +437,7 @@ fn any_situation(findings: &mut Findings) {
         "programs",
         "writeMarker",
         "clearMarker",
+        "settings",
     ];
     let single = records().into_iter();
     let single = single.map(|(name, record)| (name, json!({ "P": record })));
@@ -478,6 +484,7 @@ fn any_launch(findings: &mut Findings) {
         json!({ "restartsAs": boot(2), "lingers": 60_000 }),
         json!({ "execFails": true }),
         json!({ "refused": true }),
+        json!({ "settings": "fail" }),
     ];
     let cancel: Act = |it, _| {
         let cancel = it.cancel.clone();
@@ -493,13 +500,18 @@ fn any_launch(findings: &mut Findings) {
         ("other emulator", json!({ "P": idle }), &operations()[0]),
         ("nothing", json!({ "P": ready }), &operations()[6]),
         ("nothing", json!({}), &operations()[13]),
-        ("nothing", json!({ "P": ready }), &operations()[14]),
+        ("other emulator", json!({}), &operations()[13]),
+        ("nothing", json!({ "P": ready }), &operations()[16]),
+        ("other emulator", json!({ "P": ready }), &operations()[16]),
     ];
     for plan in &plans {
         for (from, records, operation) in &starts {
             // An exit is certain only if the program is known to stay in its group.
             for is_known in [true, false] {
                 let mut changes = json!({ "launchPlan": launch_plan(plan) });
+                if plan["settings"] == "fail" {
+                    changes = json!({ "faults": ["settings"] });
+                }
                 if !is_known {
                     changes["hashes"] = json!({});
                 }

@@ -390,8 +390,9 @@ fn a_cancel_while_the_adb_server_starts_changes_nothing() {
             assert!(Instant::now() < give_up, "{args} did not start adb");
             std::thread::sleep(Duration::from_millis(10));
         }
+        // Not SIGINT, which a shell has its background jobs ignore, and so these tests too.
         // SAFETY: It only sends a signal, to a child that has not been waited for.
-        let sent = unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+        let sent = unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
         assert_eq!(sent, 0);
         let output = child.wait_with_output().unwrap();
         let reply: Value = serde_json::from_slice(&output.stdout).unwrap();

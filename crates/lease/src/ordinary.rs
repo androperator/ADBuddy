@@ -10,7 +10,7 @@ use crate::avds;
 use crate::boot::{Boot, LAST_LOCK_WAIT, POLL, Purpose, Start, Waited};
 use crate::engine::{Engine, check_endpoint, expired};
 use crate::error::Refusal;
-use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Held, Waivers};
+use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Held, Waivers, name_lease};
 use crate::host::Lookup;
 use crate::records::{Identity, Kind, LeaseState, OrdinaryState, Place, Record, Session, name_key};
 use crate::view::emulator_port;
@@ -64,7 +64,9 @@ impl Engine<'_> {
                     let done = self.hand_over(&avd, &boot, waited, request);
                     done.map_err(|error| match error {
                         // This says what became of the emulator.
-                        Error::Refused(_) => error,
+                        Error::Refused(refusal) if refusal.details.contains_key("log") => {
+                            Error::Refused(refusal)
+                        }
                         _ => about(error, &avd, &boot),
                     })
                 }
@@ -283,6 +285,7 @@ impl Engine<'_> {
         if !request.developer_options {
             return Ok(running);
         }
+        self.refuse_if_canceled()?;
         let problem = match self.world.shell(&running.serial, DEVELOPER_OPTIONS) {
             Ok(output) if output.exit_code == 0 => return Ok(running),
             Ok(output) => format!("it ended with status {}", output.exit_code),
@@ -370,7 +373,8 @@ impl Engine<'_> {
                         started: false,
                         log: None,
                     };
-                    return self.set_up_leased(&fleet, lease, running, request);
+                    let done = self.set_up_leased(&fleet, lease, running, request);
+                    return done.map_err(|error| name_lease(error, lease, None));
                 }
                 DeviceState::Ours(_) | DeviceState::OwnRegistered(_) => {
                     return Err(not_ready(lease, &held).into());
@@ -393,7 +397,11 @@ impl Engine<'_> {
         if !request.developer_options {
             return Ok(running);
         }
-        self.set_up_leased(&Fleet::open(self)?, lease, running, request)
+        // Whatever goes wrong from here on, the lease has its emulator.
+        let fleet = Fleet::open(self);
+        fleet
+            .and_then(|fleet| self.set_up_leased(&fleet, lease, running, request))
+            .map_err(|error| boot.name_lease(error))
     }
 
     fn set_up_leased(

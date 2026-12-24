@@ -156,7 +156,8 @@ The record stays, and says what was going on.
 `emulator start` and `emulator stop` follow the same rules.
 
 - A start files a reservation with its launch before anything runs, as a lease would. It lasts
-  for the time limit and a minute more, and ends as soon as Android is up. From then on the
+  for the time limit and a minute more, and ends once Android is up. Once adb lists the
+  emulator, any other lease command may end it sooner. From then on the
   emulator runs without a lease, and an idle one is no longer handed on.
 - Neither touches an AVD that someone has leased, even if that lease is no longer in force, or
   that is reserved.

@@ -168,8 +168,8 @@ fn next_step(error: &Error) -> Option<String> {
         }
         Code::AdbInvalid => "Correct the option or variable named in details, or leave it out.",
         Code::Timeout => {
-            "Run adbuddy devices to see whether the device still answers. Use --timeout to wait \
-             longer."
+            "Run adbuddy devices to see whether the device still answers. If the command has \
+             --timeout, it can wait longer."
         }
         Code::NoDevice => "Run adbuddy devices to see what is connected.",
         Code::DeviceNotFound => {
@@ -371,12 +371,16 @@ fn next_step(error: &Error) -> Option<String> {
         }
         Code::EmulatorAlreadyRunning if on("retryable") => STILL_CHANGING,
         Code::EmulatorAlreadyRunning => {
-            "Someone may be using it. Add --reuse to use it as it is. Stop it only if you started \
-             it, or the user says so."
+            "Someone may be using it. To use it as it is, add --reuse and leave out --mode. Stop \
+             it only if you started it, or the user says so."
         }
         Code::EmulatorNotFound => "Run adbuddy avds to see the AVDs and what is wrong with them.",
         Code::EmulatorNotRunning if on("retryable") => STILL_CHANGING,
         Code::EmulatorNotRunning => "Run adbuddy devices to see what is running.",
+        Code::EmulatorSetupFailed if has("lease") => {
+            "The emulator is up and stays. Repeat the command once. If that fails too, go on \
+             without Developer Options or report it to the user."
+        }
         Code::EmulatorSetupFailed => {
             "The emulator is up and stays. Repeat the command once with --reuse, and without \
              --mode. If that fails too, go on without Developer Options or report it to the user."
@@ -400,8 +404,8 @@ fn next_step(error: &Error) -> Option<String> {
         }
         Code::LeaseNotGone => {
             return Some(format!(
-                "The previous holder's emulator may still be running. Use another AVD. Run {} \
-                 only after the holder or the user confirms that work has stopped.",
+                "This emulator may still be running. Use another AVD. If you or its last holder \
+                 are done with it, or the user says so, run {}.",
                 names.recover()
             ));
         }

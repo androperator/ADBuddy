@@ -278,3 +278,27 @@ fn says_if_an_emulator_does_not_go() {
     let stuck = fails(it.stop(pixel(), 3), Code::EmulatorStopFailed);
     assert_eq!(stuck.details["avd"], "Pixel");
 }
+
+#[test]
+fn a_canceled_stop_says_whether_it_has_begun() {
+    let it = Fixture::new();
+    it.runs("Pixel");
+    it.set("stuck");
+    let canceled = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !it.lines("calls").iter().any(|it| it.contains("kill")) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            it.cancel.request();
+        });
+        fails(it.stop(pixel(), 20), Code::EmulatorStopFailed)
+    });
+    assert_eq!(canceled.details["avd"], "Pixel");
+    assert_eq!(canceled.details["serial"], "emulator-5554");
+
+    let it = Fixture::new();
+    it.runs("Pixel");
+    it.cancel.request();
+    fails(it.stop(pixel(), 20), Code::Canceled);
+    assert!(!it.lines("calls").iter().any(|it| it.contains("kill")));
+}

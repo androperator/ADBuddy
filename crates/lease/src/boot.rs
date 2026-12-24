@@ -203,7 +203,7 @@ impl Boot {
         }
     }
 
-    fn name_lease(&self, error: Error) -> Error {
+    pub(crate) fn name_lease(&self, error: Error) -> Error {
         if self.purpose == Purpose::Unleased {
             // Its reservation is of no use to the caller, but the emulator may run.
             return Refusal::from(error)
