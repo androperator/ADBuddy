@@ -55,6 +55,18 @@ pub fn devices(port: u16, deadline: Instant, cancel: Option<&Cancel>) -> Result<
         .collect())
 }
 
+/// The version of the server on `port`, which adb replaces if it differs from its own.
+pub fn server_version(port: u16, deadline: Instant, cancel: Option<&Cancel>) -> Result<u32> {
+    let mut server = Connection::open(port, deadline, cancel)?;
+    server.request("host:version")?;
+    let length = server.hex_length()?;
+    let digits = server.exactly(length)?;
+    std::str::from_utf8(&digits)
+        .ok()
+        .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+        .ok_or_else(|| failed("the adb server sent an invalid version"))
+}
+
 /// Runs a command in the device's shell and waits for its exit status.
 ///
 /// Stopping early does not stop a command that the device has already started.
@@ -67,31 +79,23 @@ pub fn shell(
 ) -> Result<ShellOutput> {
     let mut server = Connection::open(port, deadline, cancel)?;
     server.request(&format!("host:transport:{serial}"))?;
-    server.request(&format!("shell,v2,raw:{command}"))?;
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    loop {
-        let header = server.exactly(5)?;
-        let length = u32::from_le_bytes([header[1], header[2], header[3], header[4]]) as usize;
-        if stdout.len() + stderr.len() + length > REPLY_LIMIT {
-            return Err(failed("the command wrote too much"));
-        }
-        let data = server.exactly(length)?;
-        match header[0] {
-            1 => stdout.extend(data),
-            2 => stderr.extend(data),
-            3 => {
-                let exit_code = *data
-                    .first()
-                    .ok_or_else(|| failed("it sent no exit status"))?;
-                return Ok(ShellOutput {
-                    stdout,
-                    stderr,
-                    exit_code,
-                });
-            }
-            _ => {}
-        }
-    }
+    server.shell(command)
+}
+
+/// As [`shell`], and says which connection of the device ran the command. The server gives a
+/// device a new number whenever it connects, so the number never means another device.
+pub fn shell_with_transport(
+    port: u16,
+    serial: &str,
+    command: &str,
+    deadline: Instant,
+    cancel: Option<&Cancel>,
+) -> Result<(u64, ShellOutput)> {
+    let mut server = Connection::open(port, deadline, cancel)?;
+    server.request(&format!("host:tport:serial:{serial}"))?;
+    let number = server.exactly(8)?;
+    let number = u64::from_le_bytes(number.try_into().expect("eight bytes"));
+    Ok((number, server.shell(command)?))
 }
 
 /// An emulator's console, which works even while adb lists the emulator as offline.
@@ -228,6 +232,35 @@ impl<'a> Connection<'a> {
                 Err(failed(String::from_utf8_lossy(&reason)))
             }
             _ => Err(failed("the adb server sent an unknown reply")),
+        }
+    }
+
+    /// Runs a command on the device that this connection was switched to.
+    fn shell(&mut self, command: &str) -> Result<ShellOutput> {
+        self.request(&format!("shell,v2,raw:{command}"))?;
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        loop {
+            let header = self.exactly(5)?;
+            let length = u32::from_le_bytes([header[1], header[2], header[3], header[4]]) as usize;
+            if stdout.len() + stderr.len() + length > REPLY_LIMIT {
+                return Err(failed("the command wrote too much"));
+            }
+            let data = self.exactly(length)?;
+            match header[0] {
+                1 => stdout.extend(data),
+                2 => stderr.extend(data),
+                3 => {
+                    let exit_code = *data
+                        .first()
+                        .ok_or_else(|| failed("it sent no exit status"))?;
+                    return Ok(ShellOutput {
+                        stdout,
+                        stderr,
+                        exit_code,
+                    });
+                }
+                _ => {}
+            }
         }
     }
 
@@ -371,6 +404,33 @@ mod tests {
                 exit_code: 7
             }
         );
+    }
+
+    #[test]
+    fn says_which_connection_of_the_device_ran_a_command() {
+        let port = serve(|mut stream| {
+            assert_eq!(read_request(&mut stream), "host:tport:serial:emulator-5554");
+            stream.write_all(b"OKAY\x76\x01\0\0\0\0\0\0").unwrap();
+            assert_eq!(read_request(&mut stream), "shell,v2,raw:true");
+            let reply = [b"OKAY".to_vec(), packet(1, b"out"), packet(3, &[0])];
+            stream.write_all(&reply.concat()).unwrap();
+        });
+        let limit = Instant::now() + LONG;
+        let (number, output) =
+            shell_with_transport(port, "emulator-5554", "true", limit, None).unwrap();
+        assert_eq!((number, output.stdout), (0x176, b"out".to_vec()));
+    }
+
+    #[test]
+    fn reads_the_server_s_version() {
+        for (reply, expected) in [("OKAY00040029", Some(41)), ("OKAY0004+0x9", None)] {
+            let port = serve(move |mut stream| {
+                assert_eq!(read_request(&mut stream), "host:version");
+                stream.write_all(reply.as_bytes()).unwrap();
+            });
+            let version = server_version(port, Instant::now() + LONG, None);
+            assert_eq!(version.ok(), expected);
+        }
     }
 
     #[test]

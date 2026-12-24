@@ -1,5 +1,8 @@
 mod args;
 mod emulator;
+// Not used yet.
+#[allow(dead_code)]
+mod guard;
 mod hints;
 mod lease;
 mod reply;
