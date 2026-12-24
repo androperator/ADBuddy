@@ -234,7 +234,7 @@ adbuddy lease release --lease 1a2b3c4d
 - An expired lease is not taken away until someone asks for its device with `--reclaim`. Until
   then, `renew` brings it back.
 - `--wait 15m` waits for a device in use. Without it, the result is `LEASE_HELD` or
-  `LEASE_NONE_AVAILABLE` at once. If `details.retryable` is `true`, waiting can help.
+  `LEASE_NONE_AVAILABLE` at once. If `details.retryable` is `true`, trying again later can help.
 - Leases never start, stop or change a phone. They only read its serial, model and boot ID.
 - A lease records an owner for others to see: `--owner`, else `ANDROPERATOR_LEASE_OWNER`,
   `CLAUDE_SESSION_ID` or `CODEX_THREAD_ID`. It also records the folder you work in. Once that

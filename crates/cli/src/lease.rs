@@ -225,8 +225,8 @@ mod mac {
         let label = label.map(|label| label.to_string_lossy().into_owned());
         // Others check later whether this folder is still there, from wherever they are.
         let worktree = match (&args.worktree, &args.owner_host) {
-            (Some(folder), _) if folder.is_absolute() => Some(folder.clone()),
-            (Some(folder), None) if !folder.as_os_str().is_empty() => {
+            (Some(folder), Some(_)) if folder.is_absolute() => Some(folder.clone()),
+            (Some(folder), None) => {
                 // One that is not there would end the lease at once.
                 Some(folder.canonicalize().map_err(|error| {
                     Error::new(Code::Usage, format!("--worktree cannot be used: {error}"))

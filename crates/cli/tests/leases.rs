@@ -302,6 +302,7 @@ fn notes_who_leases_from_where() {
 
     // One that is not there would end the lease at once.
     fixture.fails(&format!("{acquire} --worktree avdd"), "USAGE");
+    fixture.fails(&format!("{acquire} --worktree /no/such/folder"), "USAGE");
     // Whoever checks later does so from another folder.
     let found = owner(&mut fixture.command(&format!("{acquire} --worktree avd --owner x")));
     assert_eq!(found["worktree"], here.join("avd").to_str().unwrap());

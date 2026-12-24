@@ -145,7 +145,8 @@ to the process group, then SIGKILL. Each goes only to a process that still has t
 If the adb server does not start, `recover` still ends a launch on record, and its error says
 in `adbServer` what went wrong.
 
-Canceling before anything has changed changes nothing. Once a stop has begun, canceling ends
+Canceling before anything has changed changes nothing, though a record of something that is
+gone already may still be cleared. Once a stop has begun, canceling ends
 the wait for it as if its time had run out: the error is `LEASE_NOT_GONE`, and `recover` sends
 no more signals.
 The record stays, and says what was going on.

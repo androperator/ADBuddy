@@ -897,6 +897,7 @@ fn nothing_begins_after_a_cancel_at_any_point() {
     let taking = json!({ "takeRunning": true, "reclaim": true });
     cases.extend([
         (ready, "launched emulator", release(false)),
+        (ready, "nothing", restart()),
         ("idle", "other emulator", acquire(json!({}))),
         (expired, "launched emulator", acquire(taking)),
         (expired, "nothing", acquire(json!({ "reclaim": true }))),
