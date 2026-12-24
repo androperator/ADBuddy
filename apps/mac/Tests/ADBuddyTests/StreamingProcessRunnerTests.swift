@@ -82,6 +82,80 @@ final class StreamingProcessRunnerTests: XCTestCase {
         XCTAssertEqual(completedUnaffectedEvents.last, .terminated(exitStatus: 0, standardError: Data()))
     }
 
+    func testDeliversChunksReadBeforeExitAheadOfTermination() async {
+        // Holds each chunk between its read and its delivery until termination is reported.
+        // A correct runner waits for the chunks instead, so the hold ends at the timeout.
+        let terminationReported = DispatchSemaphore(value: 0)
+        let runner = StreamingProcessRunner(didReadChunk: {
+            _ = terminationReported.wait(timeout: .now() + 1)
+        })
+        var events: [StreamingProcessEvent] = []
+
+        for await event in runner.stream(
+            executablePath: "/bin/sh",
+            arguments: ["-c", "printf output; printf error >&2; sleep 0.3; printf last; exit 3"]
+        ) {
+            events.append(event)
+            if case .terminated = event {
+                terminationReported.signal()
+                terminationReported.signal()
+            }
+        }
+
+        XCTAssertEqual(Self.standardOutput(in: events), "outputlast")
+        XCTAssertEqual(events.last, .terminated(exitStatus: 3, standardError: Data("error".utf8)))
+    }
+
+    func testReportsExitWhileAChildProcessKeepsThePipesOpen() async {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let events = await Self.collectEvents(
+            executablePath: "/bin/sh",
+            arguments: ["-c", "sleep 10 & printf output; printf error >&2; exit 3"]
+        )
+
+        XCTAssertLessThan(clock.now - start, .seconds(8))
+        XCTAssertEqual(Self.standardOutput(in: events), "output")
+        XCTAssertEqual(events.last, .terminated(exitStatus: 3, standardError: Data("error".utf8)))
+    }
+
+    func testCancellationStopsTheProcessWhileAChildProcessKeepsThePipesOpen() async throws {
+        let markerURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("adbuddy-stream-cancelled-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: markerURL)
+        }
+        let clock = ContinuousClock()
+        let start = clock.now
+
+        // Leaving the loop drops the stream, which cancels it once the trap is installed.
+        for await event in StreamingProcessRunner().stream(
+            executablePath: "/bin/sh",
+            arguments: [
+                "-c",
+                "trap 'touch \"$1\"; exit 0' TERM; sleep 10 & printf ready; while :; do sleep 0.1; done",
+                "streaming-process",
+                markerURL.path,
+            ]
+        ) {
+            XCTAssertEqual(event, .standardOutput(Data("ready".utf8)))
+            break
+        }
+
+        try await waitForFile(at: markerURL)
+        XCTAssertLessThan(clock.now - start, .seconds(8))
+    }
+
+    private static func standardOutput(in events: [StreamingProcessEvent]) -> String {
+        let chunks = events.compactMap { event -> Data? in
+            guard case .standardOutput(let data) = event else {
+                return nil
+            }
+            return data
+        }
+        return String(decoding: chunks.joined(), as: UTF8.self)
+    }
+
     private static func collectEvents(executablePath: String, arguments: [String]) async -> [StreamingProcessEvent] {
         var events: [StreamingProcessEvent] = []
         for await event in StreamingProcessRunner().stream(executablePath: executablePath, arguments: arguments) {
