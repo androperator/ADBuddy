@@ -74,11 +74,13 @@ A stopping record is never given to someone else. A foreign emulator is never st
    after. The lease is `ready` with that session.
 
 An emulator that runs already goes through the last step only. Until that succeeds,
-nothing on record changes.
+nothing on record changes. The marker may have been written by then, so `check` can fail
+for an earlier holder who renews an expired lease.
 
-An emulator that ends early or does not boot in time is stopped, and its lease goes. If
-something may be left, the lease stays as `failed`. Canceling a boot also marks the lease
-`failed`, and the emulator goes on: `release` with stop, or `restart`, deals with it.
+An emulator that ends early or does not boot in time is stopped, and its lease goes. After
+`restart`, or if something may be left, the lease stays as `failed`. Canceling a boot also
+marks the lease `failed`, and the emulator goes on: `release` with stop, or `restart`, deals
+with it once adb lists it. `recover` can do so at any time.
 
 Ports go from 5554 to 5584, because Android tools look for emulators only there. A port that
 is in any record is taken. Only a few emulator options are allowed, because others could

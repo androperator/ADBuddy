@@ -532,6 +532,82 @@ fn canceling_a_boot_leaves_a_lease_that_can_be_released() {
 }
 
 #[test]
+fn an_emulator_that_someone_else_started_during_a_boot_is_not_taken_for_its_own() {
+    let it = free(json!({ "bootedAfter": 40_000 }));
+    // By now the lease's own emulator was seen.
+    during_the_wait(&it, 21, |world| {
+        let other = device("unmarked other emulator");
+        for part in ["processes", "emulators"] {
+            world.replace(part, other[part].clone());
+        }
+    });
+    let result = it.run(&acquire(json!({})));
+    assert_eq!(result["code"], "LEASE_BOOT_UNCONFIRMED", "{result}");
+    assert_eq!(it.records()["P.json"]["state"], "failed");
+    assert!(it.world.has_emulator());
+    assert_eq!(it.world.replace("emulators", json!([]))[0]["marker"], "");
+}
+
+#[test]
+fn a_boot_that_ends_while_adb_is_broken_leaves_a_lease_to_clear() {
+    for plan in [
+        json!({ "bootedAfter": 900_000 }),
+        json!({ "bootedAfter": 175_000 }),
+        json!({ "bootedAfter": 900_000, "exitsAfter": 175_000 }),
+    ] {
+        let it = free(plan.clone());
+        during_the_wait(&it, 170, |world| {
+            world.replace("faults", json!(["server", "adb"]));
+        });
+        let result = it.run(&acquire(json!({})));
+        let details = &result["details"];
+        assert_eq!(result["code"], "EMULATOR_BOOT_TIMEOUT", "{plan}: {result}");
+        assert!(details["lease"].is_string() && details["log"].is_string());
+        assert_eq!(details["leaseKept"], true);
+        assert_eq!(it.records()["P.json"]["state"], "failed");
+        it.world.on_sleep.replace(None);
+        it.world.replace("faults", json!([]));
+        let cleared = it.run(&recover());
+        assert!(cleared["ok"].is_object(), "{plan}: {cleared}");
+        assert!(!it.world.has_emulator());
+        assert_eq!(it.records(), json!({}));
+    }
+}
+
+#[test]
+fn an_error_during_a_boot_names_the_lease() {
+    let it = free(json!({}));
+    let leases = it.store.root().join("leases");
+    let aside = it.store.root().join("aside");
+    let (from, to) = (leases.clone(), aside.clone());
+    during_the_wait(&it, 9, move |_| {
+        std::fs::rename(&from, &to).unwrap();
+        std::fs::write(&from, "").unwrap();
+    });
+    let result = it.run(&acquire(json!({})));
+    std::fs::remove_file(&leases).unwrap();
+    std::fs::rename(&aside, &leases).unwrap();
+    assert_eq!(result["code"], "LEASE_STORE_ERROR", "{result}");
+    assert_eq!(result["details"]["lease"], it.records()["P.json"]["id"]);
+}
+
+#[test]
+fn nothing_begins_once_it_is_canceled() {
+    let it = free(json!({}));
+    it.cancel.request();
+    assert_eq!(it.run(&acquire(json!({})))["code"], "CANCELED");
+    assert_eq!(it.records(), json!({}));
+    assert_eq!(it.world.events(), Vec::<String>::new());
+
+    let it = situation("ready lease, adopted", "other emulator", json!({}));
+    let before = it.records();
+    it.cancel.request();
+    assert_eq!(it.run(&restart())["code"], "CANCELED");
+    assert_eq!(it.records(), before);
+    assert_eq!(it.world.events(), Vec::<String>::new());
+}
+
+#[test]
 fn canceling_while_the_lock_is_busy_says_what_is_left() {
     let it = free(json!({}));
     let (cancel, store) = (it.cancel.clone(), it.store.clone());
@@ -615,6 +691,17 @@ fn an_emulator_that_restarts_while_it_is_marked_is_not_handed_over() {
     assert_eq!(result["code"], "LEASE_BOOT_UNCONFIRMED");
     assert_eq!(it.records(), before);
 
+    // It restarted between the look at it and the lease.
+    let it = situation("idle", "other emulator", json!({}));
+    it.world.on_id.replace(Some(Box::new(|world| {
+        let mut emulators = world.replace("emulators", json!([]));
+        emulators[0]["bootId"] = boot(3).into();
+        world.replace("emulators", emulators);
+    })));
+    let result = it.run(&acquire(json!({})));
+    assert_eq!(result["code"], "LEASE_BOOT_UNCONFIRMED", "{result}");
+    assert_eq!(it.records(), before);
+
     // One that was started for the lease stays on record, to be started again.
     let it = free(json!({ "restartsAs": boot(2) }));
     let result = it.run(&acquire(json!({})));
@@ -658,24 +745,62 @@ fn only_harmless_emulator_options_are_passed_on() {
 /// A look may find nothing while a program changes into another, or not be possible at all.
 #[test]
 fn one_bad_look_does_not_end_a_boot() {
-    for (part, value) in [("processes", json!([])), ("faults", json!(["ps", "adb"]))] {
+    // Before adb lists the emulator, and after.
+    let looks = [
+        (3.0, "processes", json!([])),
+        (9.0, "processes", json!([])),
+        (9.0, "faults", json!(["ps", "adb"])),
+    ];
+    for (at, part, value) in looks {
         let it = free(json!({}));
         let was = std::cell::RefCell::new(None);
         let seen = std::rc::Rc::new(std::cell::Cell::new(false));
         let is_seen = seen.clone();
         it.world.on_sleep.replace(Some(Box::new(move |world| {
             let seconds = world.elapsed().as_secs_f64();
-            if seconds >= 9.0 && was.borrow().is_none() {
+            if seconds >= at && was.borrow().is_none() {
                 was.replace(Some(world.replace(part, value.clone())));
-            } else if seconds > 9.0 && !is_seen.replace(true) {
+            } else if seconds > at && !is_seen.replace(true) {
                 let was = was.borrow().clone().unwrap();
                 world.replace(part, was);
             }
         })));
         let result = it.run(&acquire(json!({})));
-        assert!(result["ok"]["lease"].is_string(), "{part}: {result}");
+        assert!(
+            result["ok"]["lease"].is_string(),
+            "{part} at {at}: {result}"
+        );
         assert!(seen.get());
     }
+}
+
+/// Its own launch has ended, but the AVD is not free.
+#[test]
+fn a_boot_does_not_end_while_something_else_runs_the_avd() {
+    let it = free(json!({ "bootedAfter": 900_000 }));
+    during_the_wait(&it, 21, |world| {
+        let mut other = device("other emulator");
+        other["emulators"][0]["bootedAt"] = i64::MAX.into();
+        for part in ["processes", "emulators"] {
+            world.replace(part, other[part].clone());
+        }
+    });
+    let result = it.run(&acquire(json!({})));
+    assert_eq!(result["code"], "EMULATOR_BOOT_TIMEOUT", "{result}");
+    assert!(it.world.has_emulator());
+}
+
+#[test]
+fn a_lease_of_another_adb_server_is_not_started_again() {
+    let mut elsewhere = record("ready lease, adopted");
+    elsewhere["endpoint"] = "tcp:127.0.0.1:5038".into();
+    let it = Situation::new(&json!({
+        "records": { "P": elsewhere }, "world": world(&device("other emulator"), json!({})),
+    }));
+    let before = it.records();
+    assert_eq!(it.run(&restart())["code"], "LEASE_ENDPOINT_MISMATCH");
+    assert_eq!(it.records(), before);
+    assert_eq!(it.world.events(), [""; 0]);
 }
 
 /// What makes a new start impossible has to come up before the old emulator is stopped.

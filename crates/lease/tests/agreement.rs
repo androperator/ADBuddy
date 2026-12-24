@@ -532,8 +532,17 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
         && could_not_tell
         && idle_before
         && new["events"][0] == "kill emulator-5554"
-        && (restarts || new["events"][1].is_null())
-        && (is_released || is_stopping || restarts)
+        && if restarts {
+            // It does what it would have done if the marker could be cleared.
+            let mut healthy = scenario.clone();
+            healthy["world"]["faults"] = json!([]);
+            let healthy = essence(&simulation::run(&healthy));
+            ["result", "records", "events", "clock"]
+                .iter()
+                .all(|part| new[part] == healthy[part])
+        } else {
+            new["events"][1].is_null() && (is_released || is_stopping)
+        }
     {
         return Some("a stop does not depend on the marker");
     }
@@ -712,6 +721,9 @@ fn explain_beginning(scenario: &Value, old: &Value, new: &Value) -> Option<&'sta
     // What it saw first may have been noted.
     let noted = |record: &Value| {
         let mut record = normalize(record);
+        if !record.is_object() {
+            return record;
+        }
         record["updatedAt"] = Value::Null;
         if record["launch"].is_object() {
             record["launch"]["registered"] = Value::Null;
@@ -753,7 +765,7 @@ fn in_parallel<T: Send>(scenarios: &[Value], run: impl Fn(&[Value]) -> Vec<T> + 
 #[test]
 fn deals_with_leases_as_the_published_versions_do() {
     let scenarios = scenarios(&operations(), &circumstances());
-    compare(&scenarios, [8, 5]);
+    compare(&scenarios, [10, 7]);
 }
 
 #[test]
@@ -809,9 +821,6 @@ fn compare(scenarios: &[Value], reasons: [usize; 2]) {
         }
         println!("{version} differs on purpose: {explained:?}");
         // A reason that no longer occurs has to go. A share may lack a rare one.
-        let reasons = if version == "0.4.0" { 10 } else { 7 };
-}
-
         if everything() && explained.len() != reasons {
             failures += &format!("\n{version} has other reasons: {explained:?}\n");
         }

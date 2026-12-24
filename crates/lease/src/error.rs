@@ -173,3 +173,19 @@ impl std::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// For callers who add to it.
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        let refusal = Self::new(error.code(), error.to_string());
+        match error {
+            Error::Refused(refusal) => refusal,
+            Error::Store { path, .. } => refusal.with("path", path.to_string_lossy()),
+            Error::LockTimeout { holders, .. } => refusal.with("holders", holders),
+            Error::PhoneNameTaken { phone, taken_by } => {
+                refusal.with("phone", phone).with("takenBy", taken_by)
+            }
+            Error::Canceled | Error::CannotTell(_) | Error::LaunchFailed(_) => refusal,
+        }
+    }
+}

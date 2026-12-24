@@ -179,6 +179,18 @@ impl Boot {
         }
     }
 
+    /// Whatever went wrong, the caller has a lease to deal with, and may not know its ID yet.
+    fn name_lease(&self, error: Error) -> Error {
+        let refusal = Refusal::from(error);
+        if refusal.details.contains_key("lease") {
+            return refusal.into();
+        }
+        refusal
+            .with("lease", self.lease.clone())
+            .with("log", self.launch.log.clone())
+            .into()
+    }
+
     /// The record, if it is still about this launch.
     fn hold<'s>(&self, fleet: &'s Fleet<'s>) -> Result<Held<'s>> {
         fleet
@@ -262,6 +274,10 @@ impl Engine<'_> {
             Ok::<_, Error>(Binary { path, sha256 })
         };
         let id = fleet.random_hex()?;
+        // The last moment at which nothing has happened yet.
+        if self.is_canceled() {
+            return Err(Error::Canceled);
+        }
         Ok(Launch {
             mode: "lease".into(),
             process: None,
@@ -288,6 +304,7 @@ impl Engine<'_> {
         });
         match done {
             Err(Error::Canceled) => Err(self.abandon(boot)),
+            Err(error) => Err(boot.name_lease(error)),
             done => done,
         }
     }
@@ -341,7 +358,8 @@ impl Engine<'_> {
     }
 
     fn confirm_boot(&self, boot: &Boot) -> Result<Ready> {
-        let fleet = Fleet::open(self)?;
+        // The lease has to be dealt with even if adb is broken by now.
+        let fleet = Fleet::open_without_adb(self)?;
         let held = boot.hold(&fleet)?;
         if !matches!(
             held.kind,
@@ -390,7 +408,8 @@ impl Engine<'_> {
 
     /// Deals with an emulator that did not boot. Returns the error to fail with.
     fn give_up(&self, boot: &Boot, waited: Waited) -> Result<Error> {
-        let fleet = Fleet::open(self)?;
+        // The lease has to be dealt with even if adb is broken by now.
+        let fleet = Fleet::open_without_adb(self)?;
         let held = boot.hold(&fleet)?;
         let avd = held.avd.clone();
         let exited = waited == Waited::Exited;

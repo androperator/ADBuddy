@@ -40,6 +40,8 @@ pub struct Simulation {
     /// How far the clock on the wall was moved.
     pub wall: Cell<i64>,
     pub on_sleep: RefCell<Option<OnSleep>>,
+    /// Called once, when the next ID is made up.
+    pub on_id: RefCell<Option<OnSleep>>,
     /// The scenario's `world`, changed as things happen.
     world: RefCell<Value>,
     start: i64,
@@ -67,6 +69,7 @@ impl Simulation {
             dies_after: Cell::new(None),
             wall: Cell::new(0),
             on_sleep: RefCell::default(),
+            on_id: RefCell::default(),
             world: RefCell::new(world.clone()),
             start: clock,
             clock: Cell::new(clock),
@@ -239,6 +242,9 @@ impl World for Simulation {
     fn random_hex(&self) -> Answer<String> {
         self.step();
         self.ids.set(self.ids.get() + 1);
+        if let Some(on_id) = self.on_id.take() {
+            on_id(self);
+        }
         Ok(format!("{:08x}", self.ids.get()))
     }
 
