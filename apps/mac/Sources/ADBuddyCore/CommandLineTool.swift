@@ -23,6 +23,7 @@ public struct CommandLineToolError: Error, Equatable, Sendable {
     static let missing = Self(message: "Part of ADBuddy is missing. Rebuild or reinstall ADBuddy.")
     /// The app was replaced by another version while it ran.
     static let otherVersion = Self(message: "ADBuddy was updated. Quit and reopen it.")
+    static let unreadable = Self(message: "ADBuddy could not read its device list.")
     static let stopped = Self(message: "ADBuddy's device list stopped unexpectedly.")
 }
 
@@ -147,7 +148,7 @@ struct CommandLineReply {
         } else if let list = try? decoder.decode(Body.self, from: line) {
             devices = .success(list.data.devices.map(\.androidDevice))
         } else if head.event == "devices" {
-            return nil
+            devices = .failure(.unreadable)
         } else {
             devices = nil
         }

@@ -158,7 +158,7 @@ Unsupported navigation modes produce an explanatory failure
 without changing the device. Rendering changes notify running applications to
 reload system properties without a restart. If that refresh fails, feedback
 explains that the setting was saved but an app restart may be needed. It does
-not run with device discovery polling: the menu starts one short-lived operation
+not run with device updates: the menu starts one short-lived operation
 and `DeviceStore` presents the result.
 
 `EmulatorStore` loads installed AVD names at startup and every five seconds, without

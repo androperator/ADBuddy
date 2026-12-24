@@ -108,6 +108,16 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertEqual(updates, [.success(Self.contractDevices), .failure(.stopped)])
     }
 
+    func testAnUnreadableListIsAFailureUntilTheNextOne() async throws {
+        try write(#"""
+        echo '{"protocolVersion":1,"event":"devices","data":{"devices":[{"serial":"X"}]}}'
+        echo '{"protocolVersion":1,"event":"devices","data":{"devices":[]}}'
+        echo '{"protocolVersion":1,"ok":true,"data":{}}'
+        """#)
+        let updates = await collect(tool.deviceUpdates(sdk: sdk))
+        XCTAssertEqual(updates, [.failure(.unreadable), .success([])])
+    }
+
     func testReportsAFinalFailure() async throws {
         try write(#"cat "$contract/devices-failed.json"; exit 1"#)
         let updates = await collect(tool.deviceUpdates(sdk: sdk))
