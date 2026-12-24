@@ -13,6 +13,7 @@ pub mod host;
 pub mod process;
 pub mod screenshot;
 pub mod sdk;
+pub mod watch;
 pub mod wire;
 
 pub use error::{Code, Error, Result};

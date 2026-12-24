@@ -9,7 +9,7 @@ use crate::adb::{Adb, Session};
 use crate::{Code, Error, Result};
 
 /// One emulator that does not answer must not hold up the list for longer than this.
-const IDENTITY_LIMIT: Duration = Duration::from_secs(2);
+pub(crate) const IDENTITY_LIMIT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,13 +106,8 @@ pub fn list(adb: &Adb, session: Session) -> Result<Vec<Device>> {
 /// Lists devices and asks each emulator which AVD it runs.
 pub fn list_identified(adb: &Adb, session: Session) -> Result<Vec<Device>> {
     let mut devices = list(adb, session)?;
-    std::thread::scope(|scope| {
-        for device in &mut devices {
-            if device.kind != Kind::Physical {
-                scope.spawn(move || identify(device, adb, session));
-            }
-        }
-    });
+    let unknown = devices.iter_mut().filter(|it| it.kind != Kind::Physical);
+    identify_all(unknown, adb, session);
     // An interrupted lookup would otherwise look like an emulator that does not answer.
     if session.cancel.is_requested() {
         return Err(crate::adb::failure(
@@ -121,6 +116,19 @@ pub fn list_identified(adb: &Adb, session: Session) -> Result<Vec<Device>> {
         ));
     }
     Ok(devices)
+}
+
+/// Asks these emulators at the same time what they run.
+pub(crate) fn identify_all<'d>(
+    devices: impl Iterator<Item = &'d mut Device>,
+    adb: &Adb,
+    session: Session,
+) {
+    std::thread::scope(|scope| {
+        for device in devices {
+            scope.spawn(move || identify(device, adb, session));
+        }
+    });
 }
 
 fn identify(device: &mut Device, adb: &Adb, session: Session) {
@@ -182,7 +190,11 @@ fn console_value(reply: &str) -> std::result::Result<String, String> {
 fn parse(output: &str) -> Option<Vec<Device>> {
     let mut lines = output.lines();
     lines.find(|line| line.trim() == "List of devices attached")?;
-    Some(lines.filter_map(parse_line).collect())
+    Some(parse_lines(lines))
+}
+
+pub(crate) fn parse_lines<'l>(lines: impl Iterator<Item = &'l str>) -> Vec<Device> {
+    lines.filter_map(parse_line).collect()
 }
 
 /// Reads `SERIAL STATE [usb:…] [key:value …] [transport_id:N]`.
