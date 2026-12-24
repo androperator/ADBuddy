@@ -97,10 +97,13 @@ impl World for Mac {
             deadline: within(START_SERVER),
             cancel: cancel.unwrap_or(&never),
         };
-        self.adb
-            .as_ref()
-            .map_err(Clone::clone)?
-            .text(&["-P", &self.port.to_string(), "start-server"], session)
+        let adb = self.adb.as_ref().map_err(Clone::clone)?;
+        let started = adb.text(&["-P", &self.port.to_string(), "start-server"], session);
+        // It fails when it is canceled, but that says nothing about the server.
+        if cancel.is_some_and(Cancel::is_requested) {
+            return Err(crate::Error::Canceled);
+        }
+        started
             .map(drop)
             .map_err(|error| crate::Error::CannotTell(reason(error)))
     }

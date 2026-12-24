@@ -3,9 +3,11 @@
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -343,4 +345,48 @@ fn says_that_it_has_leases() {
             .unwrap()
             .contains(&json!("lease"))
     );
+}
+
+/// Agents often stop a command that takes long, and starting the adb server can.
+#[test]
+fn a_cancel_while_the_adb_server_starts_changes_nothing() {
+    let fixture = Fixture::new();
+    let folder = fixture.folder.path();
+    let adb = folder.join("adb");
+    std::fs::write(&adb, "#!/bin/sh\ntouch \"$0.started\"\nexec sleep 60\n").unwrap();
+    std::fs::set_permissions(&adb, PermissionsExt::from_mode(0o755)).unwrap();
+    // A launch that is still there, for a lease that has ended.
+    let record = json!({
+        "schema": 2, "kind": "lease", "avd": "Pixel", "path": folder.join("avd/Pixel.avd"),
+        "createdAt": "2020-01-01T00:00:00.000Z", "updatedAt": "2020-01-01T00:00:00.000Z",
+        "note": null, "id": "0123abcd", "state": "ready", "serial": "emulator-5554",
+        "port": 5554, "pinned": false, "endpoint": "tcp:127.0.0.1:1",
+        "owner": { "label": null, "worktree": null, "host": null }, "purpose": "tests",
+        "acquiredAt": "2020-01-01T00:00:00.000Z", "expiresAt": "2020-01-01T00:10:00.000Z",
+        "replaces": null, "session": null, "launch": null,
+    });
+    let file = fixture.root().join("leases/Pixel.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, record.to_string()).unwrap();
+    for args in ["status", "acquire --purpose tests", "recover --avd Pixel"] {
+        let started = folder.join("adb.started");
+        let _ = std::fs::remove_file(&started);
+        let mut command = fixture.command(args);
+        command
+            .env("ANDROID_ADB_SERVER_PORT", "1")
+            .arg("--adb")
+            .arg(&adb)
+            .stdout(Stdio::piped());
+        let child = command.spawn().unwrap();
+        while !started.exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // SAFETY: It only sends a signal, to a child that has not been waited for.
+        let sent = unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+        assert_eq!(sent, 0);
+        let output = child.wait_with_output().unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["error"]["code"], "CANCELED", "{args}: {reply}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), record.to_string());
+    }
 }
