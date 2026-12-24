@@ -49,6 +49,12 @@ pub struct Records<T> {
     pub corrupt: Vec<Corrupt>,
 }
 
+impl<T> Records<T> {
+    pub fn is_empty(&self) -> bool {
+        self.valid.is_empty() && self.corrupt.is_empty()
+    }
+}
+
 impl Store {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {

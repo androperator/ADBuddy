@@ -654,6 +654,42 @@ impl Engine<'_> {
         })
     }
 
+    /// Refuses if the phone is leased or on hold. A lease that is no longer in force counts,
+    /// because its holder may still renew it.
+    pub(crate) fn refuse_if_phone_is_taken(&self, serial: &str) -> Result<()> {
+        let refuse = |what: String| {
+            Refusal::new(Code::PhoneUnidentified, format!("{serial} {what}")).with("serial", serial)
+        };
+        let transports = self.transports_that(|it| it == serial)?;
+        let phone = match transports.first().map(|it| &it.device) {
+            None => return Err(refuse("is not connected.".into()).into()),
+            Some(Err(reason)) => {
+                return Err(refuse(format!("did not say which phone it is: {reason}")).into());
+            }
+            Some(Ok((_, Device::Emulator))) => {
+                // Which AVD it runs is known only for the name that adb gives it itself.
+                return if self.store.read()?.is_empty() {
+                    Ok(())
+                } else {
+                    Err(refuse(
+                        "is an emulator that was added by its address, so it may be a leased one."
+                            .into(),
+                    )
+                    .into())
+                };
+            }
+            Some(Ok((_, Device::Phone { phone, .. }))) => phone,
+        };
+        if !is_phone_serial(phone) {
+            // It cannot have been leased.
+            return Ok(());
+        }
+        match self.offer(&self.lock()?, phone, false)? {
+            Offer::Free { .. } => Ok(()),
+            Offer::Later(refusal) => Err(refusal.into()),
+        }
+    }
+
     /// Also brings back an expired lease that nobody has taken over. Needs no adb.
     pub fn renew_phone(&self, lease: &str, time: Duration) -> Result<Renewed> {
         let lock = self.lock()?;

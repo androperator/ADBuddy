@@ -203,15 +203,8 @@ impl<'a> View<'a> {
 
     /// As [`View::lists`], but asks no other emulator, so it does not matter if one hangs.
     pub(crate) fn lists_this(&self, path: &str, serial: &str) -> Seen<bool> {
-        if self.emulators.borrow().is_some() {
-            return self.lists(path, serial);
-        }
-        let devices = self.world.devices().map_err(CannotTell::Fleet)?;
-        let is_listed = devices.iter().any(|device| device.serial == serial);
-        let Some(port) = emulator_port(serial).filter(|_| is_listed) else {
-            return Ok(false);
-        };
-        Ok(self.identify(serial.into(), port)?.path.as_deref() == Some(path))
+        let running = self.avd_of_this(serial)?.and_then(|(_, path)| path);
+        Ok(running.as_deref() == Some(path))
     }
 
     /// The serials of the emulators that adb lists for the AVD at `path`.
@@ -230,6 +223,23 @@ impl<'a> View<'a> {
         let emulators = self.emulators()?;
         let found = emulators.iter().find(|emulator| emulator.serial == serial);
         Ok(found.map(|emulator| (emulator.avd.clone(), emulator.path.clone())))
+    }
+
+    /// As [`View::avd_of`], but asks no other emulator, so it does not matter if one hangs.
+    pub(crate) fn avd_of_this(
+        &self,
+        serial: &str,
+    ) -> Seen<Option<(Option<String>, Option<String>)>> {
+        if self.emulators.borrow().is_some() {
+            return self.avd_of(serial);
+        }
+        let devices = self.world.devices().map_err(CannotTell::Fleet)?;
+        let is_listed = devices.iter().any(|device| device.serial == serial);
+        let Some(port) = emulator_port(serial).filter(|_| is_listed) else {
+            return Ok(None);
+        };
+        let emulator = self.identify(serial.into(), port)?;
+        Ok(Some((emulator.avd, emulator.path)))
     }
 
     pub(crate) fn lists_port(&self, port: u16) -> Seen<bool> {
