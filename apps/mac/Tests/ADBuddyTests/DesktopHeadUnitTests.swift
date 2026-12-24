@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class DesktopHeadUnitTests: XCTestCase {
-    private let backend = FakeAndroidAuto()
+    private lazy var backend = FakeAndroidAuto()
     private let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/sdk/adb", source: .standardLocation)
     private var questions: [String] = []
 
