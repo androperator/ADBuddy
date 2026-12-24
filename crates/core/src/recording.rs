@@ -21,6 +21,8 @@ const EXIT_CHECK: Duration = Duration::from_millis(100);
 const STARTING: Duration = Duration::from_secs(30);
 /// The recorder ends at the time limit by itself. This is how much later we step in.
 const OVERTIME: Duration = Duration::from_secs(15);
+/// For ending before there is a picture. Killing it at once could leave Show taps on.
+const GIVING_UP: Duration = Duration::from_secs(2);
 /// For completing the last clip.
 const FINISHING: Duration = Duration::from_secs(10);
 /// How long the device may take to turn Show taps off again.
@@ -181,18 +183,18 @@ pub fn record(
             ));
         }
     });
-    let left_on = sets_taps.then(|| taps.wait_until_hidden()).flatten();
-    // Whether or not it recorded anything, this concerns the device.
-    let fail = |error: Error| match &left_on {
-        Some(problem) => error.with("showTaps", problem.message.clone()),
-        None => error,
-    };
-    let captured = captured.map_err(fail)?;
+    let left_on = sets_taps
+        .then(|| taps.wait_until_hidden(captured.was_ready))
+        .flatten();
 
     let said = String::from_utf8_lossy(&captured.stderr);
     let (clips, is_cut) = hidden.clips(said.contains(NOT_NAMED));
     if clips.is_empty() {
-        return Err(fail(nothing_recorded(&captured, device, said.trim())));
+        let error = nothing_recorded(&captured, device, said.trim());
+        return Err(match left_on {
+            Some(problem) => error.with("showTaps", problem.message),
+            None => error,
+        });
     }
     if captured.ended == Ended::Interrupted {
         let why = if captured.ending == Ending::Exited(DISCONNECTED) {
@@ -225,6 +227,7 @@ pub fn record(
 
 struct Captured {
     ended: Ended,
+    was_ready: bool,
     ending: Ending,
     stderr: Vec<u8>,
 }
@@ -235,7 +238,7 @@ fn capture(
     time_limit: Duration,
     cancel: &Cancel,
     ready: impl FnOnce(),
-) -> Result<Captured> {
+) -> Captured {
     let mut ready = Some(ready);
     let mut said = Vec::new();
     let mut limit = Instant::now() + STARTING;
@@ -251,22 +254,16 @@ fn capture(
                 if contains(&said, STARTED)
                     && let Some(ready) = ready.take()
                 {
-                    limit = Instant::now() + time_limit + OVERTIME;
+                    let left = match ended {
+                        None => time_limit + OVERTIME,
+                        Some(_) => FINISHING,
+                    };
+                    limit = Instant::now() + left;
                     ready();
                 }
             }
             Next::OutputClosed => {}
             Next::Ended => break,
-            // Nothing is recorded yet, so there is nothing to finish. Dropping it ends it.
-            Next::Canceled if ready.is_some() => {
-                return Err(Error::new(Code::Canceled, "Canceled."));
-            }
-            Next::TimedOut if ready.is_some() => {
-                return Err(Error::new(
-                    Code::Timeout,
-                    "The device sent no picture in time.",
-                ));
-            }
             // It had its time to finish.
             Next::TimedOut if ended.is_some() => break,
             next => {
@@ -275,7 +272,8 @@ fn capture(
                     _ => Ended::TimeLimit,
                 });
                 running.ask_to_end();
-                limit = Instant::now() + FINISHING;
+                let is_recording = ready.is_none();
+                limit = Instant::now() + if is_recording { FINISHING } else { GIVING_UP };
             }
         }
     }
@@ -284,11 +282,12 @@ fn capture(
     } else {
         Ended::Interrupted
     });
-    Ok(Captured {
+    Captured {
         ended,
+        was_ready: ready.is_none(),
         ending: running.finish(),
         stderr: std::mem::take(&mut running.stderr),
-    })
+    }
 }
 
 fn contains(said: &[u8], words: &str) -> bool {
@@ -296,15 +295,18 @@ fn contains(said: &[u8], words: &str) -> bool {
 }
 
 fn nothing_recorded(captured: &Captured, device: &Device, said: &str) -> Error {
-    let is_gone =
-        captured.ended == Ended::Interrupted && captured.ending == Ending::Exited(DISCONNECTED);
-    let error = if is_gone {
-        Error::new(
+    let error = match (captured.ended, captured.ending) {
+        (Ended::Requested, _) if !captured.was_ready => {
+            return Error::new(Code::Canceled, "Canceled.");
+        }
+        (Ended::TimeLimit, _) if !captured.was_ready => {
+            Error::new(Code::Timeout, "The device sent no picture in time.")
+        }
+        (Ended::Interrupted, Ending::Exited(DISCONNECTED)) => Error::new(
             Code::DeviceNotReady,
             format!("{} was disconnected.", device.serial),
-        )
-    } else {
-        Error::new(Code::RecordingFailed, "Nothing could be recorded.")
+        ),
+        _ => Error::new(Code::RecordingFailed, "Nothing could be recorded."),
     };
     match said {
         "" => error,
@@ -326,8 +328,9 @@ impl Taps<'_> {
         Ok(value.trim() == "1")
     }
 
-    /// Says what is wrong if they stay on, or if nobody can tell.
-    fn wait_until_hidden(&self) -> Option<Warning> {
+    /// Says what is wrong if they stay on, or if nobody can tell. If the recording never
+    /// started, the device may be about to turn them on, so one look is not enough.
+    fn wait_until_hidden(&self, were_shown: bool) -> Option<Warning> {
         let warn = |message: &str| Some(Warning::new(WarningCode::ShowTapsNotRestored, message));
         let unknown = "It could not be checked that Show taps is off again on the device.";
         // The recording may have been canceled, and this has to go on.
@@ -338,14 +341,17 @@ impl Taps<'_> {
             deadline: Instant::now() + RESTORING,
             cancel: &cancel,
         };
-        let mut was_on = false;
+        let mut last = None;
         loop {
             match self.are_shown(session) {
-                Ok(false) => return None,
-                Ok(true) => was_on = true,
+                Ok(false) if were_shown || last == Some(true) => return None,
+                Ok(shown) => last = Some(shown),
                 // Time ran out while asking once more.
-                Err(error) if was_on && error.code == Code::Timeout => {
-                    return warn("Show taps is still on on the device.");
+                Err(error) if error.code == Code::Timeout && last.is_some() => {
+                    let is_on = last == Some(true);
+                    return is_on
+                        .then(|| warn("Show taps is still on on the device."))
+                        .flatten();
                 }
                 Err(_) => return warn(unknown),
             }

@@ -1781,10 +1781,7 @@ fn mirror_closes_its_window_if_nobody_reads() {
     let output = fixture.mirror(&[]).stdout(writer).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     // It may have been too early to say its ID.
-    // Not those of another test, whose folder only starts the same.
-    let root = format!("{}/", fixture.root.display());
-    let left = Command::new("pgrep").args(["-f", &root]).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&left.stdout), "");
+    fixture.has_ended();
 }
 
 #[test]
@@ -1953,8 +1950,9 @@ impl Fixture {
 
     #[track_caller]
     fn has_ended(&self) {
-        let root = self.root.to_str().unwrap();
-        let left = Command::new("pgrep").args(["-f", root]).output().unwrap();
+        // Not those of another test, whose folder only starts the same.
+        let root = format!("{}/", self.root.display());
+        let left = Command::new("pgrep").args(["-f", &root]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&left.stdout), "");
     }
 }
@@ -1981,13 +1979,14 @@ fn codes(last: &Value) -> Vec<&str> {
 
 #[test]
 fn records_until_it_is_asked_to_stop() {
-    for how in ["input", "SIGTERM", "SIGINT"] {
+    for how in ["input", "SIGTERM", "SIGINT", "SIGHUP"] {
         let fixture = recorder("trap finish TERM; begin; wait_here");
         let mut child = start(&mut fixture.record(&[]));
         fixture.wait_for("recording");
         match how {
             "SIGTERM" => signal(&child, libc::SIGTERM),
             "SIGINT" => signal(&child, libc::SIGINT),
+            "SIGHUP" => signal(&child, libc::SIGHUP),
             _ => drop(child.stdin.take()),
         }
         let input = child.stdin.take();
@@ -2089,18 +2088,61 @@ fn every_clip_of_a_recording_is_saved_in_order() {
 
 #[test]
 fn canceling_before_the_first_picture_leaves_nothing() {
-    let fixture = recorder("trap '' TERM; wait_here");
-    let mut child = start(&mut fixture.record(&["--show-taps"]));
+    // It has opened the file, but not said so yet.
+    let opened = "echo footage >\"$base.0001.mp4.inprogress\"; wait_here";
+    let ignores = format!("trap '' TERM; {opened}");
+    for scenario in [opened, &ignores] {
+        let fixture = recorder(scenario);
+        let mut child = start(&mut fixture.record(&[]));
+        fixture.wait_for("recording");
+        drop(child.stdin.take());
+        Reply::from(child.wait_with_output().unwrap()).error("CANCELED");
+        assert_eq!(fixture.recorded(), []);
+    }
+}
+
+#[test]
+fn a_clip_that_starts_while_it_is_canceled_is_kept() {
+    let fixture = recorder("trap 'begin; finish' TERM; wait_here");
+    let (exit, lines) = fixture.record_and_stop(&[]);
+    assert_eq!(exit, Some(0));
+    assert_eq!(lines[0]["event"], "ready");
+    assert_eq!(lines[2]["data"]["ended"], "requested");
+    assert_eq!(fixture.recorded(), files(&[(".mp4", "footage 1")]));
+}
+
+#[test]
+fn asking_twice_does_not_cut_the_recording_short() {
+    let fixture = recorder("trap 'sleep 1; finish' TERM; begin; wait_here");
+    let child = start(&mut fixture.record(&[]));
     fixture.wait_for("recording");
-    drop(child.stdin.take());
-    Reply::from(child.wait_with_output().unwrap()).error("CANCELED");
-    assert_eq!(fixture.recorded(), []);
+    signal(&child, libc::SIGINT);
+    std::thread::sleep(Duration::from_millis(300));
+    signal(&child, libc::SIGINT);
+    let (exit, lines) = said(child.wait_with_output().unwrap());
+    assert_eq!((exit, codes(&lines[2])), (Some(0), vec![]));
+    assert_eq!(fixture.recorded(), files(&[(".mp4", "footage 1")]));
+}
+
+#[test]
+fn says_where_a_clip_is_that_could_not_be_moved() {
+    let fixture = recorder("begin; chmod 500 \"$folder/out\"; clip");
+    let (exit, lines) = said(fixture.record(&[]).output().unwrap());
+    fs::set_permissions(fixture.path("out"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(exit, Some(0));
+    assert_eq!(codes(&lines[2]), ["ENDED_EARLY", "CLIP_NOT_MOVED"]);
+    let clip = &lines[2]["data"]["clips"][0]["output"];
+    assert_eq!(&lines[2]["data"]["warnings"][1]["file"], clip);
+    assert_eq!(fs::read(clip.as_str().unwrap()).unwrap(), b"footage 1\n");
 }
 
 #[test]
 fn a_recorder_that_shows_no_picture_is_ended() {
-    let fixture = recorder("trap '' TERM; wait_here");
-    Reply::from(fixture.record(&[]).output().unwrap()).error("TIMEOUT");
+    let fixture = recorder("trap '' TERM; echo 'WARN: Waiting' >&2; wait_here");
+    let reply = Reply::from(fixture.record(&[]).output().unwrap());
+    reply.error("TIMEOUT");
+    let said = &reply.json["error"]["details"]["recorderOutput"];
+    assert_eq!(said, "WARN: Waiting");
     assert_eq!(fixture.recorded(), []);
 }
 
@@ -2261,6 +2303,18 @@ fn says_if_show_taps_did_not_work() {
     // The error is all there is to say it with.
     let fixture = recorder("echo 1 >\"$folder/taps\"; exit 1");
     let (_, lines) = said(fixture.record(&["--show-taps"]).output().unwrap());
+    let problem = lines[0]["error"]["details"]["showTaps"].as_str();
+    assert!(problem.unwrap().contains("still on"), "{lines:?}");
+
+    // The device can turn them on after the recorder has been told to end.
+    let fixture = recorder("trap 'exit 0' TERM; wait_here");
+    let mut child = start(&mut fixture.record(&["--show-taps"]));
+    fixture.wait_for("recording");
+    drop(child.stdin.take());
+    std::thread::sleep(Duration::from_secs(1));
+    fixture.write("taps", "1");
+    let (_, lines) = said(child.wait_with_output().unwrap());
+    assert_eq!(lines[0]["error"]["code"], "CANCELED");
     let problem = lines[0]["error"]["details"]["showTaps"].as_str();
     assert!(problem.unwrap().contains("still on"), "{lines:?}");
 

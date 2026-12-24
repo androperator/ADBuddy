@@ -49,7 +49,7 @@ impl Scrcpy {
             .ok_or_else(|| {
                 Error::new(
                     Code::RecorderMissing,
-                    "This adbuddy cannot show screens: only the one inside ADBuddy.app can.",
+                    "This adbuddy cannot show or record screens: only the one inside ADBuddy.app can.",
                 )
             })
     }

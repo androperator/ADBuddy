@@ -203,6 +203,9 @@ fn next_step(error: &Error) -> Option<String> {
             "Run the adbuddy in ADBuddy.app, at Contents/Helpers/adbuddy. Without a window, use \
              adbuddy screenshot."
         }
+        Code::MirrorFailed | Code::RecordingFailed if !has("recorderOutput") => {
+            "Try once more. If it fails again, report the message to the user."
+        }
         Code::MirrorFailed | Code::RecordingFailed => {
             "details.recorderOutput has the reason. If the device restarted or was busy, try once \
              more."

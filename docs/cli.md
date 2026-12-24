@@ -288,8 +288,8 @@ SIGKILL the recorder goes on until its time limit, and the clips stay in the hid
 - There is a new clip each time the size of the picture changes, such as when a foldable is
   opened. Several clips are named `…_01.mp4`, `…_02.mp4` and so on, in order.
 - Nothing is ever replaced. If a name is taken, all clips get `-2` after the time.
-- If nothing was recorded, the result is an error and there is no `stopped`. Before `ready`,
-  stopping gives `CANCELED`.
+- If nothing was recorded, the result is an error and there is no `stopped`. Stopping it before
+  there is a picture gives `CANCELED`.
 - A video ends about a second after the last change on the screen, even if the recording went on.
 - While it records, the folder has a hidden folder named `.adbuddy-recording-…`.
 

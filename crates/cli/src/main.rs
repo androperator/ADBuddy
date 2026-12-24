@@ -8,6 +8,7 @@ mod lease;
 mod mirror;
 mod record;
 mod reply;
+mod scrcpy;
 mod screenshot;
 mod signals;
 mod watch;
