@@ -15,7 +15,7 @@ use crate::store::{LOCK_WAIT, Store};
 use crate::time::Time;
 use crate::view::{CannotTell, Seen};
 use crate::world::World;
-use crate::{Code, Result};
+use crate::{Code, Error, Result};
 
 pub struct Engine<'a> {
     pub world: &'a dyn World,
@@ -66,6 +66,13 @@ pub struct Released {
 impl Engine<'_> {
     pub(crate) fn is_canceled(&self) -> bool {
         self.cancel.is_some_and(Cancel::is_requested)
+    }
+
+    pub(crate) fn refuse_if_canceled(&self) -> Result<()> {
+        if self.is_canceled() {
+            return Err(Error::Canceled);
+        }
+        Ok(())
     }
 
     /// Pauses new leases, so that people can finish, or lets them begin again.

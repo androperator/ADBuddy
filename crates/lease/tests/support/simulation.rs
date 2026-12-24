@@ -236,12 +236,22 @@ fn is(value: &Value) -> bool {
 }
 
 impl World for Simulation {
-    fn prepare(&self, _: Option<&Cancel>) -> Result<()> {
+    fn prepare(&self, cancel: Option<&Cancel>) -> Result<()> {
         self.check_lock_is_free();
+        self.step();
+        if cancel.is_some_and(Cancel::is_requested) {
+            return Err(Error::Canceled);
+        }
         if self.check("adbProgram").is_err() {
             return Err(adbuddy_core::Error::new(Code::AdbNotFound, "adb was not found.").into());
         }
-        self.check("server").map_err(Error::CannotTell)
+        self.check("server").map_err(Error::CannotTell)?;
+        // Now there is another server.
+        let mut world = self.world.borrow_mut();
+        if let Some(faults) = world["faults"].as_array_mut() {
+            faults.retain(|fault| fault != "serverGone");
+        }
+        Ok(())
     }
 
     fn endpoint(&self) -> String {
@@ -474,6 +484,7 @@ impl World for Simulation {
 
     fn devices(&self) -> Answer<Vec<wire::Listed>> {
         self.step();
+        self.check("serverGone")?;
         self.check("adb")?;
         Ok(self
             .list("emulators")
@@ -532,6 +543,9 @@ impl World for Simulation {
         self.step();
         self.check_lock_is_free();
         assert_eq!(command, PROBE);
+        if let Err(gone) = self.check("serverGone") {
+            return serials.iter().map(|_| Err(gone.clone())).collect();
+        }
         if !serials.is_empty() {
             let event = format!("read {}", serials.join(", "));
             self.events.borrow_mut().push(event);
@@ -560,6 +574,7 @@ impl World for Simulation {
 
     fn shell(&self, serial: &str, command: &str) -> Answer<wire::ShellOutput> {
         self.step();
+        self.check("serverGone")?;
         let emulator = self
             .list("emulators")
             .into_iter()
@@ -661,7 +676,7 @@ impl Situation {
         Self::files(self.phones())
     }
 
-    fn files(folder: PathBuf) -> Value {
+    pub fn files(folder: PathBuf) -> Value {
         fs::read_dir(folder)
             .unwrap()
             .map(|file| {

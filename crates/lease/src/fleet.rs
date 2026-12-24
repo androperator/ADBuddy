@@ -606,6 +606,8 @@ impl<'s> Held<'s> {
         }
         let since = self.fleet.now();
         let new_id = format!("res-{}", self.fleet.random_hex()?);
+        // The last moment at which nothing has happened yet.
+        self.fleet.engine.refuse_if_canceled()?;
         self.update(|record| {
             let session = record.session().cloned();
             match &mut record.kind {

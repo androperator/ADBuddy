@@ -631,6 +631,22 @@ fn a_boot_goes_on_while_the_adb_server_is_away() {
         let result = it.run(&acquire(json!({})));
         assert!(result["ok"]["lease"].is_string(), "{fault}: {result}");
     }
+    // It went away for good. With no `adb`, someone else starts another one later.
+    for faults in [json!(["serverGone"]), json!(["serverGone", "adbProgram"])] {
+        let it = free(json!({}));
+        let at_3 = faults.clone();
+        it.world.on_sleep.replace(Some(Box::new(move |world| {
+            match world.elapsed().as_millis() {
+                3000 => drop(world.replace("faults", at_3.clone())),
+                13_000 if at_3.as_array().unwrap().len() == 2 => {
+                    world.replace("faults", json!([]));
+                }
+                _ => {}
+            }
+        })));
+        let result = it.run(&acquire(json!({})));
+        assert!(result["ok"]["lease"].is_string(), "{faults}: {result}");
+    }
 }
 
 #[test]
@@ -801,6 +817,62 @@ fn nothing_begins_once_it_is_canceled() {
     assert_eq!(it.run(&restart())["code"], "CANCELED");
     assert_eq!(it.records(), before);
     assert_eq!(it.world.events(), Vec::<String>::new());
+}
+
+/// Cancels at every point of an operation in turn. Unless a stop or a boot is on record by
+/// then, none begins. The only exception is while the record of it is made: that takes up to
+/// three steps, for its ID and times, and no time.
+fn cancels_anywhere(new: impl Fn() -> Situation, name: &str, operation: &Value) {
+    let is_begun = |records: &Value| {
+        let mut records = records.as_object().unwrap().values();
+        records.any(|it| it["state"] == "stopping" || it["state"] == "booting")
+    };
+    let mut late = Vec::new();
+    for steps in 0.. {
+        let it = new();
+        let before = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (seen, cancel, store) = (before.clone(), it.cancel.clone(), it.store.clone());
+        let on_step = move |world: &simulation::Simulation| {
+            cancel.request();
+            let records = Situation::files(store.root().join("leases"));
+            seen.replace(Some((records, world.events())));
+        };
+        it.world.on_step.replace(Some((steps, Box::new(on_step))));
+        let result = it.run(operation);
+        let Some((records, events)) = before.take() else {
+            assert!(steps > 10, "{name} | {operation}: {result}");
+            assert!(result["code"].is_null(), "{name} | {operation}: {result}");
+            assert!(late.len() <= 3, "{name} | {operation}: {late:#?}");
+            return;
+        };
+        if !is_begun(&records) && (it.world.events() != events || is_begun(&it.records())) {
+            let events = it.world.events();
+            late.push(format!("step {steps}: {result}, {events:?}"));
+        }
+    }
+}
+
+#[test]
+fn nothing_begins_after_a_cancel_at_any_point() {
+    let ready = "ready lease, seen launch";
+    let expired = "expired ready lease, seen launch";
+    let reclaim = acquire(json!({ "reclaim": true }));
+    std::thread::scope(|scope| {
+        for device in ["launched emulator", "hung launched emulator"] {
+            for (lease, operation) in [
+                (ready, release(true)),
+                (ready, restart()),
+                (expired, recover()),
+            ] {
+                let new = move || situation(lease, device, json!({}));
+                scope.spawn(move || cancels_anywhere(new, device, &operation));
+            }
+        }
+        let new = || situation(expired, "nothing", json!({}));
+        scope.spawn(move || cancels_anywhere(new, "nothing", &reclaim));
+        let new = || free(json!({}));
+        scope.spawn(move || cancels_anywhere(new, "free", &acquire(json!({}))));
+    });
 }
 
 #[test]

@@ -6,7 +6,6 @@
 
 use std::time::Duration;
 
-use adbuddy_core::process::Cancel;
 use serde::Serialize;
 
 use crate::acquire::port_busy;
@@ -283,11 +282,7 @@ impl Engine<'_> {
             Ok::<_, Error>(Binary { path, sha256 })
         };
         let id = fleet.random_hex()?;
-        // The last moment at which nothing has happened yet.
-        if self.is_canceled() {
-            return Err(Error::Canceled);
-        }
-        Ok(Launch {
+        let launch = Launch {
             mode: "lease".into(),
             process: None,
             host_boot: fleet.view.host_boot()?,
@@ -298,7 +293,10 @@ impl Engine<'_> {
             phase: Phase::Intent,
             registered: false,
             id,
-        })
+        };
+        // It takes a moment to read the programs, and nothing has happened yet.
+        self.refuse_if_canceled()?;
+        Ok(launch)
     }
 
     /// Waits for Android to be up, and makes the lease ready. If that fails, the emulator
@@ -345,8 +343,15 @@ impl Engine<'_> {
 
     fn is_up(&self, boot: &Boot, is_registered: &mut bool) -> Result<bool> {
         let serial = &boot.place.serial;
-        if !View::new(self.world)?.lists(&boot.path, serial)? {
-            return Ok(false);
+        match View::new(self.world)?.lists(&boot.path, serial) {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(CannotTell::Fleet(_)) => {
+                // The ADB server may have ended, and nobody else may start another.
+                self.world.prepare(self.cancel)?;
+                return Ok(false);
+            }
+            Err(cannot) => return Err(cannot.into()),
         }
         if !*is_registered {
             let fleet = Fleet::open(self)?;
@@ -541,9 +546,7 @@ impl Engine<'_> {
         const STEP: Duration = Duration::from_millis(250);
         let mut left = time;
         while !left.is_zero() {
-            if self.cancel.is_some_and(Cancel::is_requested) {
-                return Err(Error::Canceled);
-            }
+            self.refuse_if_canceled()?;
             let step = left.min(STEP);
             self.world.sleep(step);
             left -= step;
