@@ -247,6 +247,21 @@ fn differs_from_the_older_tool_on_purpose() {
 }
 
 /// Someone else may have changed anything while an operation waited for its turn.
+/// adb knows it only by the AVD's former name, which the older tool takes for nothing.
+#[test]
+fn an_emulator_whose_avd_was_renamed_is_not_forgotten() {
+    let avds = json!([{ "name": "Q", "path": "/avds/P.avd", "api": 35, "form": "phone", "playStore": false }]);
+    let it = situation(
+        "stopping lease, adopted",
+        UNNAMED,
+        json!({ "avdList": avds }),
+    );
+    let result = it.run(&release(true));
+    assert_eq!(result["code"], "LEASE_NOT_GONE", "{result}");
+    assert_eq!(it.records()["P.json"]["state"], "stopping");
+    assert_eq!(it.world.events(), [""; 0]);
+}
+
 #[test]
 fn reads_the_records_only_once_it_has_the_lock() {
     let it = situation("ready lease, adopted", "other emulator", json!({}));

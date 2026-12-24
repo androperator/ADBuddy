@@ -120,15 +120,16 @@ other difference in records, actions, results, error codes or the names of error
 New details and other wording are fine.
 
 - `release` with stop does not need the marker to be cleared. The emulator goes away.
-- `release` with stop still waits for a stop already on record when the process that serves
-  the emulator cannot be identified. It sends nothing.
+- `release` with stop also waits for the emulator to go when the process that serves it
+  cannot be identified. It sends nothing.
 - `recover` clears a launch that was planned but never started, even if the Mac's boot
   cannot be read.
 - `recover` clears a deleted AVD's record once the launcher has ended, even if something
   remains in its process group. It already did so for other AVDs.
   A launcher that could not run the emulator at all does not count either.
 - The record of a deleted AVD also stays while adb still lists an emulator with its name.
-  If the AVD was renamed instead, an emulator listed by its former name still runs it.
+  If the AVD was renamed instead, an emulator listed by its former name still
+  runs it, unless another AVD has that name now.
 - `recover` does not use signals after it is canceled, and signals a process group only if
   the launch leads it.
 - A worktree counts as deleted only if its folder is not there, not if it cannot be read.

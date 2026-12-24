@@ -524,8 +524,18 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
         && new["result"]["code"] == "LEASE_NOT_GONE";
     // The lease that was asked for, whatever its file is called and what lies beside it.
     let lease = filed(new, LEASE);
-    let is_released = lease.is_none() && !new["result"]["ok"].is_null();
-    let is_stopping = lease.is_some_and(|lease| lease["state"] == "stopping")
+    let others = |outcome: &Value| {
+        let mut records = without_time(outcome)["records"]
+            .as_object()
+            .unwrap()
+            .clone();
+        records.retain(|_, it| it["id"] != LEASE);
+        records
+    };
+    let same_others = others(old) == others(new);
+    let is_released = same_others && lease.is_none() && !new["result"]["ok"].is_null();
+    let is_stopping = same_others
+        && lease.is_some_and(|lease| lease["state"] == "stopping")
         && new["result"]["code"] == "LEASE_NOT_GONE";
     if stops
         && fault("clearMarker")
@@ -639,7 +649,8 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
 /// The old version takes the AVD for one that nothing runs, and removes its records. So the
 /// new one may keep some of them, and say why, or end the launch that is still there.
 fn sees_renamed_emulator(scenario: &Value, old: &Value, new: &Value) -> bool {
-    let is_launch_ended = scenario["records"]["P"]["launch"]["phase"] == "exec-failed"
+    let is_launch_ended = scenario["operation"]["name"] == "recover"
+        && scenario["records"]["P"]["launch"]["phase"] == "exec-failed"
         && new["events"] == json!(["SIGTERM 2000"]);
     let records = |outcome: &Value| outcome["records"].as_object().unwrap().clone();
     let (before, after) = (records(old), records(new));
@@ -653,7 +664,13 @@ fn sees_renamed_emulator(scenario: &Value, old: &Value, new: &Value) -> bool {
             "LEASE_CONFLICTING_RECORDS",
             "LEASE_RESERVED",
         ];
+        // A stop is under way, or it is as it was.
+        let is_fine = |(file, it): (&String, &Value)| {
+            let name = file.strip_suffix(".json").unwrap();
+            it["state"] == "stopping" || *it == scenario["records"][name]
+        };
         return only_keeps_more
+            && after.iter().all(is_fine)
             && new["events"] == json!([])
             && codes.iter().any(|code| new["result"]["code"] == *code);
     }
@@ -662,10 +679,8 @@ fn sees_renamed_emulator(scenario: &Value, old: &Value, new: &Value) -> bool {
         let mut result = outcome["result"].clone();
         for part in ["ok", "details"] {
             for entry in result[part]["records"].as_array_mut().into_iter().flatten() {
-                if ["removed", "discarded", "stopped"]
-                    .iter()
-                    .any(|it| entry["action"] == *it)
-                {
+                let is_stopped = entry["action"] == "stopped" && is_launch_ended;
+                if is_stopped || entry["action"] == "removed" || entry["action"] == "discarded" {
                     entry["action"] = "gone".into();
                     entry["signaled"] = Value::Null;
                 }
