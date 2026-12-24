@@ -118,7 +118,9 @@ final class CommandLineToolTests: XCTestCase {
         }
         for (script, expected) in [
             (failure("DEVICE_NOT_READY"), CommandLineToolError(code: "DEVICE_NOT_READY", message: "No.")),
-            (failure("MEDIA_HELPER_MISSING"), .missing),
+            (failure("MEDIA_HELPER_MISSING"), .init(
+                code: "MEDIA_HELPER_MISSING", message: "Part of ADBuddy is missing. Rebuild or reinstall ADBuddy."
+            )),
             ("exit 3", .noScreenshot),
             (#"echo '{"protocolVersion":1,"ok":true,"data":{}}'"#, .noScreenshot),
             (#"echo '{"protocolVersion":2,"ok":true,"data":{"output":"/a.png"}}'"#, .otherVersion),

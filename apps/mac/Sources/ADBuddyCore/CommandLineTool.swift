@@ -181,7 +181,9 @@ struct CommandLineReply {
         event = head.event
         failure = head.error.map { error in
             // It belongs to the app just as the command does.
-            guard error.code != "MEDIA_HELPER_MISSING" else { return .missing }
+            if error.code == "MEDIA_HELPER_MISSING" {
+                return .init(code: error.code, message: CommandLineToolError.missing.message)
+            }
             let adbOutput = error.details?.adbOutput?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let message = adbOutput.isEmpty ? error.message : "\(error.message)\n\n\(adbOutput)"
             return .init(code: error.code, message: message)

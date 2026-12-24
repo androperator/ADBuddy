@@ -10,7 +10,7 @@ which parts exist.
 | --- | --- | --- |
 | ADBuddy for Mac | [`apps/mac`](../apps/mac) | Available |
 | MCP server, `adbuddy-mcp` | [`apps/mac/Sources/ADBuddyMCP`](../apps/mac/Sources/ADBuddyMCP) | Available, bundled with the app |
-| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development. Not released on its own; the Mac app and its MCP server include it and take their device list from it. Lists and follows devices, lists AVDs, takes screenshots, starts, stops, creates and deletes emulators, and leases devices |
+| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development. Not released on its own; the Mac app and its MCP server include it and take their device list and screenshots from it. Lists and follows devices, lists AVDs, takes screenshots, starts, stops, creates and deletes emulators, and leases devices |
 | Device frames and labels for images (Swift) | [`helpers/mac-media`](../helpers/mac-media) | Available, in the app. The library `MediaFraming` is shared with the app; its program `adbuddy-media` draws for `adbuddy` and nobody else |
 | The screen recorder | `helpers/` | Planned; it is inside `apps/mac` today |
 
@@ -42,8 +42,8 @@ both against the same files.
   will own recording, installs and settings too. Frames and labels need macOS, and so will
   recording at first.
 - **The Mac app** owns windows, menus, notifications, the clipboard, Finder, and
-  anything else a person sees. It takes the device list from `adbuddy`, and will call it
-  for other device work instead of doing it itself.
+  anything else a person sees. It takes the device list and screenshots from `adbuddy`, and will
+  call it for other device work instead of doing it itself.
 - **UI automation** is out of scope. Tools that read screens and tap controls can use
   `adbuddy` to find, reserve and capture devices.
 

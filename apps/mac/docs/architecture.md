@@ -211,11 +211,8 @@ the customized one exited, left nothing behind, and was not simply closed. The s
 records' names or modification times change, checked on the five-second poll, and after
 any refusal. A failed reading keeps the last labels and is tried again after 30 seconds.
 
-Before a screenshot or recording is saved, `DeviceStore` and the MCP service
-ask `AndroidEmulatorService` for the configured AVD name. They use that name
-only as the media filename's user-facing prefix; the original typed device,
-including its serial, remains the ADB target. If the emulator console does not
-return a name, media falls back to the parsed ADB device name.
+Screenshots and recordings are named after the device's name in the list, which is the AVD
+name for an emulator that gave one. The serial remains the ADB target.
 
 `LogcatStore` owns only one Logcat window's retained entries, application,
 minimum-level, crash-and-exception, and text-search filters, pause/follow

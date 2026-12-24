@@ -236,7 +236,8 @@ final class DeviceStore {
                     )
                 }
             case .failure(let error):
-                AppLogger.screenshot.error("Screenshot capture failed: \(error.code ?? "no answer", privacy: .public)")
+                // With a code, the message can hold private paths.
+                AppLogger.screenshot.error("Screenshot capture failed: \(error.code ?? error.message, privacy: .public)")
                 showScreenshotFeedback(.failure(error.message))
             }
         }
