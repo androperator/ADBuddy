@@ -195,7 +195,7 @@ fn a_program_that_cannot_run_is_reported() {
 #[test]
 fn an_ended_program_is_gone_even_before_its_caller_collects_it() {
     let setup = Setup::new();
-    let mut caller = setup.launch("collect");
+    let mut caller = setup.launch("");
     let program = pid(&caller.json());
     let _leftover = Leftover(program);
     setup.wait_for_program();
@@ -204,12 +204,9 @@ fn an_ended_program_is_gone_even_before_its_caller_collects_it() {
     signal(program, libc::SIGKILL);
     wait_until("the program is gone", || !is_running(program));
     signal(caller.child.id().into(), libc::SIGCONT);
-    for step in ["identified", "granted", "launched", "ended"] {
-        caller.expect(step);
-    }
     // SAFETY: signal 0 only checks that the process exists.
-    let left = unsafe { libc::kill(program as i32, 0) } == 0;
-    assert!(!left, "it was not collected");
+    let is_left = || unsafe { libc::kill(program as i32, 0) } == 0;
+    wait_until("the caller collects it", || !is_left());
 }
 
 /// A descendant that stays in the group still shows that the launch has something running.
@@ -280,10 +277,7 @@ fn a_launch_takes_its_turn_and_gives_it_back() {
         assert!(!identified.load(Ordering::SeqCst));
         drop(starting);
         wait_until("the launch ends", || launch.is_finished());
-        let Outcome::PossiblyLaunched(mut launched) = launch.join().unwrap() else {
-            panic!("it did not start");
-        };
-        wait_until("the program ends", || launched.has_ended());
+        assert!(matches!(launch.join().unwrap(), Outcome::PossiblyLaunched));
     });
 }
 

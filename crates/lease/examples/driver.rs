@@ -45,22 +45,30 @@ mod mac {
             ),
             ["inspect", file] => inspect(file),
             // As an emulator is started, because tools look for these words.
-            ["-avd", name, "-port", port] => emulator(name, port.parse().unwrap()),
+            ["-avd", name, "-port", port, ..] => emulator(name, port.parse().unwrap()),
             _ => panic!("unknown command: {args:?}"),
         }
     }
 
     /// Has only what the lease code needs of an emulator: a console that gives the AVD's
-    /// name and ends the process.
+    /// name and ends the process. A file beside the AVDs tells the tests' adb server of it.
     fn emulator(name: &str, port: u16) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        if let Some(avds) = std::env::var_os("ANDROID_AVD_HOME") {
+            let adb = std::env::var("ANDROID_ADB_SERVER_PORT").unwrap();
+            let file = PathBuf::from(avds).with_file_name("running");
+            let partial = file.with_extension("partial");
+            std::fs::write(&partial, format!("{port} {} {adb}", std::process::id())).unwrap();
+            std::fs::rename(partial, file).unwrap();
+        }
         println!("ready");
+        let is_stubborn = std::env::var_os("DRIVER_STUBBORN").is_some();
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             stream.write_all(b"Android Console\r\nOK\r\n").unwrap();
             for line in BufReader::new(stream.try_clone().unwrap()).lines() {
                 let reply = match line.as_deref() {
-                    Ok("kill") => std::process::exit(0),
+                    Ok("kill") if !is_stubborn => std::process::exit(0),
                     Ok("avd name") => format!("{name}\r\nOK\r\n"),
                     Ok(_) => "OK\r\n".into(),
                     Err(_) => break,
@@ -144,14 +152,8 @@ mod mac {
         let outcome = section.launch(program, &mut Steps { stop });
         drop(section);
         match outcome {
-            Ok(Outcome::PossiblyLaunched(mut launched)) => {
+            Ok(Outcome::PossiblyLaunched) => {
                 println!("launched");
-                if stop == "collect" {
-                    while !launched.has_ended() {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    println!("ended");
-                }
                 wait_for_stdin_to_close();
             }
             Ok(Outcome::ExecFailed(error)) => println!("exec failed {:?}", error.raw_os_error()),

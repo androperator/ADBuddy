@@ -7,7 +7,9 @@
 //! crate is empty.
 #![cfg(target_os = "macos")]
 
+pub mod acquire;
 pub mod avds;
+pub mod boot;
 mod containment;
 pub mod endpoint;
 pub mod engine;

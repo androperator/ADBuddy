@@ -11,7 +11,9 @@ use adbuddy_core::wire;
 use crate::Result;
 use crate::avds::Avd;
 use crate::host;
-use crate::records::SdkOperation;
+use crate::launch::{Journal, Outcome};
+use crate::records::{Launch, SdkOperation};
+use crate::store::Section;
 use crate::time::Time;
 
 /// The answer to a question about the Mac or a device, or why there is none. No answer is
@@ -27,8 +29,8 @@ pub enum Signal {
 /// Every call that asks a question has a time limit of its own, because the engine makes
 /// these calls while it holds the lock.
 pub trait World {
-    /// Called before the lock is taken. Starts the adb server if none runs: one started
-    /// later would inherit the lock and keep it.
+    /// Starts the adb server if none runs. That can take long, so it is called before the
+    /// lock is taken.
     fn prepare(&self, cancel: Option<&Cancel>) -> Result<()>;
     /// The adb server, as records name it: `tcp:127.0.0.1:5037`.
     fn endpoint(&self) -> String;
@@ -55,6 +57,21 @@ pub trait World {
     /// The processes that listen on 127.0.0.1 at `port`, as far as they can be seen.
     fn listeners(&self, port: u16) -> Answer<Vec<u64>>;
     fn signal_group(&self, pgid: u64, signal: Signal);
+
+    /// The emulator's launcher and the program that it runs for these options, with
+    /// symbolic links resolved.
+    fn emulator_programs(&self, options: &[String]) -> Result<(String, String)>;
+    /// Whether a program could listen on 127.0.0.1 at `port`.
+    fn is_port_free(&self, port: u16) -> bool;
+    /// Starts the emulator as `launch` plans it. The `Section` is the lock.
+    fn launch(
+        &self,
+        lock: &Section,
+        avd: &str,
+        port: u16,
+        launch: &Launch,
+        journal: &mut dyn Journal,
+    ) -> Result<Outcome>;
 
     fn devices(&self) -> Answer<Vec<wire::Listed>>;
     /// Asks the emulator whose console is on `port` which AVD it runs.

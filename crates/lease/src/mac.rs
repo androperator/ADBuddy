@@ -3,6 +3,7 @@
 use std::ffi::{c_int, c_uint, c_void};
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -14,8 +15,9 @@ use adbuddy_core::wire::{self, Console};
 use crate::avds::{self, Avd};
 use crate::endpoint;
 use crate::host::{self, Lookup};
-use crate::records::SdkOperation;
-use crate::store::random_hex;
+use crate::launch::{Journal, Outcome, Program};
+use crate::records::{Launch, SdkOperation};
+use crate::store::{Section, random_hex};
 use crate::time::Time;
 use crate::world::{Answer, Signal, World};
 use crate::{Code, Refusal, Result};
@@ -28,6 +30,8 @@ const KILL: Duration = Duration::from_secs(15);
 
 pub struct Mac {
     adb: Adb,
+    /// The SDK's `emulator`.
+    emulator: PathBuf,
     port: u16,
     avd_home: PathBuf,
     console_token: Option<PathBuf>,
@@ -35,9 +39,10 @@ pub struct Mac {
 }
 
 impl Mac {
-    pub fn new(adb: Adb, host: &Host) -> Result<Self> {
+    pub fn new(adb: Adb, emulator: PathBuf, host: &Host) -> Result<Self> {
         Ok(Self {
             adb,
+            emulator,
             port: endpoint::resolve(host)?,
             avd_home: avds::home(host).ok_or_else(|| {
                 Refusal::new(Code::AdbQueryFailed, "This account has no home folder.")
@@ -166,6 +171,56 @@ impl World for Mac {
         }
     }
 
+    fn emulator_programs(&self, options: &[String]) -> Result<(String, String)> {
+        let find = |path: &Path| {
+            fs::canonicalize(path).map_err(|error| {
+                Refusal::new(
+                    Code::AndroidSdkToolMissing,
+                    format!("Cannot find {}: {error}", path.display()),
+                )
+            })
+        };
+        let launcher = find(&self.emulator)?;
+        let name = if options.iter().any(|option| option == "-no-window") {
+            "qemu-system-aarch64-headless"
+        } else {
+            "qemu-system-aarch64"
+        };
+        let qemu = find(&launcher.with_file_name("qemu/darwin-aarch64").join(name))?;
+        let text = |path: PathBuf| path.to_string_lossy().into_owned();
+        Ok((text(launcher), text(qemu)))
+    }
+
+    fn is_port_free(&self, port: u16) -> bool {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+    }
+
+    fn launch(
+        &self,
+        lock: &Section,
+        avd: &str,
+        port: u16,
+        launch: &Launch,
+        journal: &mut dyn Journal,
+    ) -> Result<Outcome> {
+        let port = port.to_string();
+        let mut args = vec!["-avd", avd, "-port", &port];
+        args.extend(launch.options.iter().map(String::as_str));
+        let program = Program {
+            path: PathBuf::from(&launch.launcher.path),
+            args: args.into_iter().map(Into::into).collect(),
+            env: vec![
+                (
+                    "ANDROID_ADB_SERVER_PORT".into(),
+                    self.port.to_string().into(),
+                ),
+                ("ANDROID_AVD_HOME".into(), self.avd_home.clone().into()),
+            ],
+            log: PathBuf::from(&launch.log),
+        };
+        lock.launch(&program, journal)
+    }
+
     fn devices(&self) -> Answer<Vec<wire::Listed>> {
         wire::devices(self.port, within(LIST), None).map_err(reason)
     }
@@ -233,7 +288,7 @@ mod tests {
             path: "/none".into(),
             source: adbuddy_core::adb::AdbSource::AdbOption,
         };
-        let mac = Mac::new(adb, &Host::default()).unwrap();
+        let mac = Mac::new(adb, "/none".into(), &Host::default()).unwrap();
         let folder = tempfile::tempdir().unwrap();
         let (closed, inside) = (folder.path().join("a"), folder.path().join("a/b"));
         let is_missing = || mac.is_missing(inside.to_str().unwrap());

@@ -53,20 +53,8 @@ pub trait Journal {
 pub enum Outcome {
     /// It never became the program, for this reason.
     ExecFailed(io::Error),
-    /// It was let go and reported no failure.
-    PossiblyLaunched(Launched),
-}
-
-/// A program this process started, which outlives it.
-#[derive(Debug)]
-pub struct Launched(Child);
-
-impl Launched {
-    /// Whether it has ended. A caller that keeps running has to ask now and then: until it
-    /// does, the ended program stays in the process table.
-    pub fn has_ended(&mut self) -> bool {
-        matches!(self.0.try_wait(), Ok(Some(_)) | Err(_))
-    }
+    /// It was let go and reported no failure. It outlives this process.
+    PossiblyLaunched,
 }
 
 impl Section<'_> {
@@ -160,11 +148,20 @@ impl Section<'_> {
             // it is for the caller to find out.
             let _ = (&permit).write_all(&[1]);
             Ok(match spawned() {
-                Ok(child) => Outcome::PossiblyLaunched(Launched(child)),
+                Ok(child) => {
+                    collect(child);
+                    Outcome::PossiblyLaunched
+                }
                 Err(error) => Outcome::ExecFailed(error),
             })
         })
     }
+}
+
+/// Until this process asks how the program ended, it stays in the process table, where
+/// older tools take it for a running emulator.
+fn collect(mut child: Child) {
+    std::thread::spawn(move || child.wait());
 }
 
 /// What the child does before it may become the program.

@@ -45,7 +45,10 @@ impl CannotTell {
 
 impl From<CannotTell> for crate::Error {
     fn from(cannot: CannotTell) -> Self {
-        cannot.refusal().into()
+        match cannot {
+            CannotTell::Fleet(message) => Self::CannotTell(message),
+            about_one => about_one.refusal().into(),
+        }
     }
 }
 
@@ -163,8 +166,10 @@ impl<'a> View<'a> {
     /// have no console. An emulator whose console hangs still has its own process on the
     /// adb port, so it is never taken for one of these.
     fn is_other_program(&self, console: u16) -> bool {
-        let (Ok(pids), Ok(processes)) = (self.world.listeners(console + 1), self.processes())
-        else {
+        let (Ok(pids), Ok(processes)) = (
+            self.world.listeners(console.saturating_add(1)),
+            self.processes(),
+        ) else {
             return false;
         };
         let Some(pid) = only(&pids) else {
@@ -187,10 +192,24 @@ impl<'a> View<'a> {
 
     /// Whether adb lists the emulator with this serial, and it runs the AVD at `path`.
     pub(crate) fn lists(&self, path: &str, serial: &str) -> Seen<bool> {
+        Ok(self.serials_of(path)?.iter().any(|it| it == serial))
+    }
+
+    /// The serials of the emulators that adb lists for the AVD at `path`.
+    pub(crate) fn serials_of(&self, path: &str) -> Seen<Vec<String>> {
         Ok(self
             .emulators()?
             .iter()
-            .any(|emulator| emulator.serial == serial && emulator.path.as_deref() == Some(path)))
+            .filter(|emulator| emulator.path.as_deref() == Some(path))
+            .map(|emulator| emulator.serial.clone())
+            .collect())
+    }
+
+    pub(crate) fn lists_port(&self, port: u16) -> Seen<bool> {
+        Ok(self
+            .emulators()?
+            .iter()
+            .any(|emulator| emulator_port(&emulator.serial) == Some(port)))
     }
 
     /// Whether anything runs the AVD folder at `path`, by any of `names`. Both adb and the
@@ -363,7 +382,7 @@ fn console_port(place: &Place) -> u16 {
     emulator_port(&place.serial).unwrap_or(0)
 }
 
-fn emulator_port(serial: &str) -> Option<u16> {
+pub(crate) fn emulator_port(serial: &str) -> Option<u16> {
     serial.strip_prefix("emulator-")?.parse().ok()
 }
 

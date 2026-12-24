@@ -447,6 +447,26 @@ pub fn crowds() -> Vec<(String, Value)> {
     .collect()
 }
 
+/// What becomes of an emulator that is started. Without changes, it boots in 20 seconds.
+pub fn launch_plan(changes: &Value) -> Value {
+    let mut started = emulator(0);
+    started["marker"] = "".into();
+    let mut plan = json!({
+        "refused": false, "execFails": false, "becomes": false, "leaves": false,
+        "listedAfter": 5_000, "bootedAfter": 20_000, "exitsAfter": null,
+    });
+    for (key, value) in changes.as_object().unwrap() {
+        let place = if started.get(key).is_some() || key == "restartsAs" {
+            &mut started
+        } else {
+            &mut plan
+        };
+        place[key] = value.clone();
+    }
+    plan["emulator"] = started;
+    plan
+}
+
 pub fn world(device: &Value, changes: Value) -> Value {
     let listed: Value =
         serde_json::from_str(include_str!("../../src/containment-allowlist.json")).unwrap();
@@ -456,6 +476,7 @@ pub fn world(device: &Value, changes: Value) -> Value {
         "avdList": [{ "name": "P", "path": "/avds/P.avd", "api": 35, "form": "phone", "playStore": false }],
         "hashes": { "/sdk/emulator/emulator": listed["launcherSha256"], QEMU: listed["qemuSha256"] },
         "processes": device["processes"], "emulators": device["emulators"],
+        "busyPorts": [], "launchPlan": launch_plan(&json!({})),
     });
     for (key, value) in changes.as_object().unwrap() {
         world[key] = value.clone();

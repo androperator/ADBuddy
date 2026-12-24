@@ -44,8 +44,8 @@ fn hash(text: &str) -> u64 {
     })
 }
 
-fn scenarios() -> Vec<Value> {
-    let circumstances = [
+fn circumstances() -> Vec<(&'static str, Value)> {
+    vec![
         ("", json!({})),
         ("adb is down", json!({ "faults": ["adb"] })),
         ("ps fails", json!({ "faults": ["ps"] })),
@@ -89,7 +89,11 @@ fn scenarios() -> Vec<Value> {
             "the AVD has another name",
             json!({ "avdList": [{ "name": "Q", "path": "/avds/P.avd", "api": 35, "form": "phone", "playStore": false }] }),
         ),
-    ];
+    ]
+}
+
+/// Every record with every device, in every circumstance.
+fn scenarios(operations: &[Value], circumstances: &[(&str, Value)]) -> Vec<Value> {
     let mut scenarios = Vec::new();
     let singles = records()
         .into_iter()
@@ -100,10 +104,11 @@ fn scenarios() -> Vec<Value> {
             .is_none_or(|record| record["kind"].is_null())
             || records.as_object().unwrap().len() > 1;
         for (device_name, device) in devices() {
-            for (circumstance, changes) in &circumstances {
-                for operation in operations() {
+            for (circumstance, changes) in circumstances {
+                for operation in operations {
                     // Only a lease can be named by its ID.
-                    if operation["name"] != "recover" && !crowd && records["P"]["kind"] != "lease" {
+                    if operation.get("lease").is_some() && !crowd && records["P"]["kind"] != "lease"
+                    {
                         continue;
                     }
                     let name = format!("{record_name} | {device_name} | {circumstance}");
@@ -125,6 +130,236 @@ fn scenarios() -> Vec<Value> {
             }
         }
     }
+    scenarios
+}
+
+/// What may happen between asking for an emulator and having it.
+fn plans() -> Vec<(&'static str, Value)> {
+    vec![
+        ("boots", json!({})),
+        ("becomes the emulator", json!({ "becomes": true })),
+        ("is refused", json!({ "refused": true })),
+        ("cannot run", json!({ "execFails": true })),
+        ("is never listed", json!({ "listed": false })),
+        ("never boots", json!({ "bootedAfter": 900_000 })),
+        (
+            "never boots and ignores its console",
+            json!({ "bootedAfter": 900_000, "ignoresKill": true }),
+        ),
+        (
+            "never boots and stops slowly",
+            json!({ "bootedAfter": 900_000, "lingers": 10_000 }),
+        ),
+        ("hangs", json!({ "guestHangs": true })),
+        ("is offline", json!({ "offline": true })),
+        ("is mute", json!({ "consoleDead": true })),
+        ("ends before it is listed", json!({ "exitsAfter": 2_000 })),
+        ("ends once it is listed", json!({ "exitsAfter": 10_000 })),
+        (
+            "ends and leaves something",
+            json!({ "exitsAfter": 10_000, "leaves": true }),
+        ),
+        (
+            "ends early and leaves something",
+            json!({ "exitsAfter": 2_000, "leaves": true }),
+        ),
+    ]
+}
+
+fn beginnings() -> Vec<Value> {
+    let ask = |changes: Value| {
+        let mut operation = json!({ "name": "acquire" });
+        for (key, value) in changes.as_object().unwrap() {
+            operation[key] = value.clone();
+        }
+        operation
+    };
+    let restart = json!({ "name": "restart", "lease": LEASE });
+    let mut circumstances = circumstances();
+    circumstances.retain(|(name, _)| !name.contains("SIGTERM") && !name.contains("signals"));
+    circumstances.push((
+        "the marker cannot be written",
+        json!({ "faults": ["writeMarker"] }),
+    ));
+    let mut scenarios = scenarios(
+        &[
+            restart.clone(),
+            ask(json!({ "avd": "p" })),
+            ask(json!({ "avd": "P", "takeRunning": true })),
+            ask(json!({ "avd": "P", "reclaim": true })),
+            ask(json!({ "avd": "P", "takeRunning": true, "reclaim": true })),
+            ask(json!({})),
+        ],
+        &circumstances,
+    );
+
+    let records = records();
+    let record = |name: &str| records.iter().find(|(it, _)| it == name).unwrap().1.clone();
+    let devices = devices();
+    let device = |name: &str| devices.iter().find(|(it, _)| it == name).unwrap().1.clone();
+    let mut add =
+        |name: String, records: Value, device: &Value, changes: Value, operation: &Value| {
+            scenarios.push(json!({
+                "name": name, "records": records, "world": world(device, changes),
+                "operation": operation,
+            }));
+        };
+    let nothing = device("nothing");
+    let ready = "ready lease, adopted";
+    let short = ask(json!({ "avd": "P", "ttlSeconds": 10 }));
+    for (plan, changes) in plans() {
+        let plan_it = || json!({ "launchPlan": launch_plan(&changes) });
+        let acquire = ask(json!({ "avd": "P" }));
+        add(
+            format!("a launch that {plan}"),
+            json!({}),
+            &nothing,
+            plan_it(),
+            &acquire,
+        );
+        add(
+            format!("a short lease that {plan}"),
+            json!({}),
+            &nothing,
+            plan_it(),
+            &short,
+        );
+        for from in ["nothing", "other emulator"] {
+            let name = format!("a restart from {from} that {plan}");
+            let records = json!({ "P": record(ready) });
+            add(name, records, &device(from), plan_it(), &restart);
+        }
+        for fault in ["writeMarker", "ps", "adb", "listeners"] {
+            let mut changes = plan_it();
+            changes["faults"] = json!([fault]);
+            let name = format!("a launch that {plan}, without {fault}");
+            add(name, json!({}), &nothing, changes, &acquire);
+        }
+    }
+
+    // Ports.
+    let mut pinned = record(ready);
+    pinned["pinned"] = true.into();
+    let mut elsewhere = record(ready);
+    for (key, value) in [("avd", "Q"), ("id", "00cc00cc"), ("path", "/avds/Q.avd")] {
+        elsewhere[key] = value.into();
+    }
+    let all: Vec<u16> = (5554..=5585).collect();
+    for busy in [
+        json!([]),
+        json!([5554]),
+        json!([5555]),
+        json!([5554, 5557]),
+        json!(all),
+    ] {
+        let changes = json!({ "busyPorts": busy });
+        for port in [
+            Value::Null,
+            json!(5554),
+            json!(5558),
+            json!(5555),
+            json!(5586),
+        ] {
+            let mut operation = ask(json!({ "avd": "P" }));
+            if !port.is_null() {
+                operation["port"] = port.clone();
+            }
+            for (other, records) in [
+                ("", json!({})),
+                (" and another lease", json!({ "Q": elsewhere })),
+            ] {
+                let name = format!("port {port} with {busy} in use{other}");
+                add(name, records, &nothing, changes.clone(), &operation);
+            }
+        }
+        for (name, lease) in [
+            ("a lease", record(ready)),
+            ("a pinned lease", pinned.clone()),
+        ] {
+            let name = format!("a restart of {name} with {busy} in use");
+            add(
+                name,
+                json!({ "P": lease }),
+                &nothing,
+                changes.clone(),
+                &restart,
+            );
+        }
+    }
+    let other = device("other emulator");
+    let mut idle_port = ask(json!({ "avd": "P", "takeRunning": true }));
+    for port in [5554, 5556] {
+        idle_port["port"] = port.into();
+        for (name, records) in [
+            ("no record", json!({})),
+            ("an idle one", json!({ "P": record("idle") })),
+        ] {
+            let name = format!("a running emulator on port {port} with {name}");
+            add(name, records, &other, json!({}), &idle_port);
+        }
+    }
+
+    // Several AVDs to choose from. Q and P may be in use, R never is.
+    let avd = |name: &str, api: u32, form: &str, play_store: bool| {
+        json!({
+            "name": name, "path": format!("/avds/{name}.avd"), "api": api, "form": form,
+            "playStore": play_store,
+        })
+    };
+    let fleet = json!([
+        avd("P", 35, "phone", false),
+        avd("Q", 34, "phone", false),
+        avd("R", 34, "phone", true),
+        avd("W", 34, "wear", false),
+    ]);
+    let filters = [
+        json!({}),
+        json!({ "api": 34 }),
+        json!({ "api": 35 }),
+        json!({ "api": 21 }),
+        json!({ "form": "wear" }),
+        json!({ "playStore": true }),
+        json!({ "playStore": false }),
+        json!({ "api": 35, "waitSeconds": 20 }),
+    ];
+    for from in [
+        "nothing",
+        "other emulator",
+        "hung other emulator",
+        "mute other emulator",
+    ] {
+        for (name, records) in [
+            ("nothing", json!({})),
+            ("a lease", json!({ "P": record(ready) })),
+            ("an idle one", json!({ "P": record("idle") })),
+            ("a corrupt record", json!({ "P": "{" })),
+            ("two leases", json!({ "P": record(ready), "Q": elsewhere })),
+            (
+                "a reservation",
+                json!({ "P": record("fresh booting reservation, seen launch") }),
+            ),
+        ] {
+            for filter in &filters {
+                let name = format!("a choice of four with {name} and {from}, {filter}");
+                let changes = json!({ "avdList": fleet });
+                add(
+                    name,
+                    records.clone(),
+                    &device(from),
+                    changes,
+                    &ask(filter.clone()),
+                );
+            }
+        }
+    }
+    let paused = ask(json!({ "avd": "None" }));
+    add(
+        "no such AVD".into(),
+        json!({}),
+        &nothing,
+        json!({}),
+        &paused,
+    );
     scenarios
 }
 
@@ -160,7 +395,9 @@ fn normalize(value: &Value) -> Value {
             .map(|(key, value)| {
                 let value = match (key.as_str(), value) {
                     ("note" | "inconsistent", Value::String(_)) => "some text".into(),
-                    ("file", Value::String(path)) => path.rsplit('/').next().unwrap().into(),
+                    ("file" | "log", Value::String(path)) => {
+                        path.rsplit('/').next().unwrap().into()
+                    }
                     ("id", Value::String(id)) if id.starts_with("idle-") => "idle-*".into(),
                     ("id", Value::String(id)) if id.starts_with("res-") => "res-*".into(),
                     _ => normalize(value),
@@ -177,8 +414,11 @@ fn essence(outcome: &Value) -> Value {
     let mut outcome = normalize(outcome);
     if let Some(details) = outcome["result"].get("details").cloned() {
         let recover = details.get("recover") == Some(&true.into());
-        outcome["result"]["details"] =
-            json!({ "records": details.get("records"), "recover": recover });
+        outcome["result"]["details"] = json!({
+            "records": details.get("records"), "recover": recover,
+            "exited": details.get("exited"), "leaseKept": details.get("leaseKept"),
+            "excluded": details.get("excluded"),
+        });
     }
     if let Some(ok) = outcome["result"]["ok"].as_object_mut() {
         // Version 0.4.0 does not return it.
@@ -189,6 +429,9 @@ fn essence(outcome: &Value) -> Value {
 
 /// Fields of an error that callers may rely on, which the new one does not have.
 fn lost_details(scenario: &Value, old: &Value, new: &Value) -> Vec<String> {
+    let before = scenario["records"].as_object().unwrap().len();
+    let files_nothing =
+        new["records"].as_object().unwrap().len() <= before && new["events"] == json!([]);
     // With two reasons for the same code, each may name another one.
     let two_reasons = scenario["world"]["faults"][0] == "hostBoot";
     if old["result"]["code"] != new["result"]["code"] || two_reasons {
@@ -198,7 +441,11 @@ fn lost_details(scenario: &Value, old: &Value, new: &Value) -> Vec<String> {
     let new = details(new).unwrap_or_default();
     let mut lost: Vec<_> = details(old).unwrap_or_default().into_iter().collect();
     // The message has the IDs of the processes.
-    lost.retain(|(name, _)| !new.contains_key(name) && name != "listeners");
+    lost.retain(|(name, _)| !new.contains_key(name) && name != "listeners" && name != "errno");
+    // Nothing was filed under that ID.
+    if scenario["operation"]["name"] == "acquire" && files_nothing {
+        lost.retain(|(name, _)| name != "lease");
+    }
     lost.into_iter().map(|(name, _)| name).collect()
 }
 
@@ -206,18 +453,19 @@ fn lost_details(scenario: &Value, old: &Value, new: &Value) -> Vec<String> {
 fn differences(path: &str, old: &Value, new: &Value, found: &mut Vec<String>) {
     match (old, new) {
         _ if old == new => {}
+        // Not the same record, so its fields say little.
+        _ if path.ends_with(".json") && old["id"] != new["id"] => {
+            let name = |record: &Value| {
+                let field = |name: &str| record[name].as_str().unwrap_or("none").to_owned();
+                format!("{} {}", field("id"), field("state"))
+            };
+            found.push(format!("{path}: {} -> {}", name(old), name(new)));
+        }
         (Value::Object(a), Value::Object(b)) => {
             let keys: std::collections::BTreeSet<_> = a.keys().chain(b.keys()).collect();
             for key in keys {
                 differences(&format!("{path}/{key}"), &old[key], &new[key], found);
             }
-        }
-        _ if path.ends_with(".json") => {
-            let state = |record: &Value| match record["state"].as_str() {
-                Some(state) => state.to_owned(),
-                None => "none".into(),
-            };
-            found.push(format!("{path}: {} -> {}", state(old), state(new)));
         }
         _ => found.push(format!("{path}: {old} -> {new}")),
     }
@@ -229,7 +477,8 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
     let fault = |name: &str| scenario["world"]["faults"][0] == name;
     let named = |part: &str| scenario["name"].as_str().unwrap().contains(part);
     let operation = &scenario["operation"];
-    let stops = operation["stop"] == true;
+    let restarts = operation["name"] == "restart";
+    let stops = operation["stop"] == true || restarts;
     let recovers = operation["name"] == "recover";
     let could_not_tell = old["result"]["code"] == "ADB_QUERY_FAILED";
     let idle_before = old["events"] == json!([]);
@@ -282,8 +531,9 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
         && fault("clearMarker")
         && could_not_tell
         && idle_before
-        && new["events"] == json!(["kill emulator-5554"])
-        && (is_released || is_stopping)
+        && new["events"][0] == "kill emulator-5554"
+        && (restarts || new["events"][1].is_null())
+        && (is_released || is_stopping || restarts)
     {
         return Some("a stop does not depend on the marker");
     }
@@ -306,9 +556,11 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
     }
     if named(UNNAMED)
         && scenario["world"]["avdList"] == json!([])
-        && !old["result"]["ok"].is_null()
-        && new["events"] == old["events"]
-        && is_kept
+        && if restarts {
+            new["events"] == json!([]) && new["result"]["code"] == "LEASE_WRONG_DEVICE"
+        } else {
+            !old["result"]["ok"].is_null() && new["events"] == old["events"] && is_kept
+        }
     {
         return Some("an emulator that adb still lists keeps a deleted AVD's record");
     }
@@ -337,9 +589,38 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
     {
         return Some("a launch that never started has no boot of the Mac to compare");
     }
+    if version == "0.4.0"
+        && old["result"]["code"] == "EMULATOR_BOOT_TIMEOUT"
+        && new["result"]["code"] == "EMULATOR_START_FAILED"
+        && new["result"]["details"]["exited"] == true
+        && new["events"] == old["events"]
+        && without_time(new)["records"] == without_time(old)["records"]
+    {
+        return Some("0.4.0 does not notice that an emulator ended");
+    }
+    if restarts
+        && without_time(old) == without_time(new)
+        && new["clock"].as_i64() == old["clock"].as_i64().map(|clock| clock + 30_000)
+    {
+        return Some("a restart waits for a stop as a release does");
+    }
+    if restarts
+        && old["result"] == new["result"]
+        && new["result"]["code"] == "LEASE_NOT_GONE"
+        && new["events"] == old["events"]
+        && new["records"]["P.json"]["state"] == "failed"
+    {
+        return Some("a lease that cannot start again has failed");
+    }
+    if operation["name"] == "acquire"
+        && let Some(reason) = explain_beginning(scenario, old, new)
+    {
+        return Some(reason);
+    }
     if version == "0.4.0" && scenario["name"].as_str().unwrap().contains(STRANGER) {
         // It takes the emulator for the launch's own, so it may stop it or forget the record.
-        let stops_less = new["events"] == json!([]) || new["events"] == old["events"];
+        let events = |it: &Value| it["events"].as_array().unwrap().clone();
+        let stops_less = events(old).starts_with(&events(new));
         let keeps_record = new["records"] != json!({}) || without_time(old)["records"] == json!({});
         return (stops_less && keeps_record).then_some("0.4.0 trusts a reused process ID");
     }
@@ -386,6 +667,74 @@ fn sees_renamed_emulator(scenario: &Value, old: &Value, new: &Value) -> bool {
     before == after && without_words(old) == without_words(new)
 }
 
+fn explain_beginning(scenario: &Value, old: &Value, new: &Value) -> Option<&'static str> {
+    let changed = |path: &str, value: Value| {
+        let mut old = old.clone();
+        *old.pointer_mut(path)? = value;
+        Some(old)
+    };
+    // Everything but the errors.
+    let same_effect = ["records", "events", "markers", "clock"]
+        .iter()
+        .all(|part| old[part] == new[part]);
+    let (old_code, new_code) = (&old["result"]["code"], &new["result"]["code"]);
+    if changed("/records/P.json/replaces", Value::Null).as_ref() == Some(new) {
+        return Some("a lease that was cleared first is not replaced");
+    }
+    if changed("/result/ok/reclaimed", LEASE.into()).as_ref() == Some(new)
+        && scenario["records"]["P"]["state"] == "stopping"
+    {
+        return Some("a stopping lease that was cleared is named too");
+    }
+    if same_effect
+        && old_code == "ADB_QUERY_FAILED"
+        && new_code == "LEASE_BOOT_UNCONFIRMED"
+        && new["result"]["details"]["recover"] == true
+    {
+        return Some("a stale lease on an emulator that hangs is for recover");
+    }
+    let excluded = &old["result"]["details"]["excluded"];
+    let excludes = *excluded == json!([{ "avd": "P", "code": "ADB_QUERY_FAILED" }]);
+    if same_effect
+        && scenario["world"]["faults"][0] == "hostBoot"
+        && excludes
+        && new_code == "ADB_QUERY_FAILED"
+    {
+        return Some("no AVD is excluded when nothing is known about any");
+    }
+    if same_effect
+        && scenario["records"]["P"]["kind"] == "ordinary"
+        && ((old_code == "ADB_QUERY_FAILED" && new_code == "LEASE_RESERVED")
+            || (excludes && new["result"]["details"]["excluded"] == json!([])))
+    {
+        return Some("a reservation is one, whatever its emulator does");
+    }
+    // What it saw first may have been noted.
+    let noted = |record: &Value| {
+        let mut record = normalize(record);
+        record["updatedAt"] = Value::Null;
+        if record["launch"].is_object() {
+            record["launch"]["registered"] = Value::Null;
+        }
+        record
+    };
+    let records = |outcome: &Value| outcome["records"].as_object().unwrap().clone();
+    let is_new = |record: &Value| record["state"] == "failed" && record["launch"].is_null();
+    let unchanged = records(new).iter().all(|(file, record)| {
+        noted(record) == noted(&scenario["records"][file.strip_suffix(".json").unwrap()])
+    });
+    if old["events"] == new["events"]
+        && unchanged
+        && (old_code == new_code || old_code == "LEASE_HANDOFF_FAILED")
+        && (records(old).values().any(is_new)
+            || old_code == "LEASE_HANDOFF_FAILED"
+            || scenario["world"]["faults"][0] == "hostBoot")
+    {
+        return Some("a lease that cannot begin changes nothing");
+    }
+    None
+}
+
 /// Splits the work, because there are thousands of situations.
 fn in_parallel<T: Send>(scenarios: &[Value], run: impl Fn(&[Value]) -> Vec<T> + Sync) -> Vec<T> {
     let workers = std::thread::available_parallelism().map_or(4, |count| count.get().min(8));
@@ -402,14 +751,22 @@ fn in_parallel<T: Send>(scenarios: &[Value], run: impl Fn(&[Value]) -> Vec<T> + 
 }
 
 #[test]
-fn does_what_the_published_versions_do() {
-    let scenarios = scenarios();
-    let new = in_parallel(&scenarios, |part| {
-        part.iter().map(simulation::run).collect()
-    });
+fn deals_with_leases_as_the_published_versions_do() {
+    let scenarios = scenarios(&operations(), &circumstances());
+    compare(&scenarios, [8, 5]);
+}
+
+#[test]
+fn begins_leases_as_the_published_versions_do() {
+    compare(&beginnings(), [0, 0]);
+}
+
+/// `reasons` is how many reasons each version has to differ, over all situations.
+fn compare(scenarios: &[Value], reasons: [usize; 2]) {
+    let new = in_parallel(scenarios, |part| part.iter().map(simulation::run).collect());
     let mut failures = String::new();
-    for version in ["0.4.0", "0.4.1"] {
-        let old = in_parallel(&scenarios, |part| run_old(version, part));
+    for (version, reasons) in ["0.4.0", "0.4.1"].into_iter().zip(reasons) {
+        let old = in_parallel(scenarios, |part| run_old(version, part));
         assert_eq!(old.len(), scenarios.len());
         let mut explained: BTreeMap<&str, usize> = BTreeMap::new();
         let mut unexplained: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -452,6 +809,8 @@ fn does_what_the_published_versions_do() {
         }
         // A reason that no longer occurs has to go. A share may lack a rare one.
         let reasons = if version == "0.4.0" { 10 } else { 7 };
+}
+
         if everything() && explained.len() != reasons {
             failures += &format!("\n{version} has other reasons: {explained:?}\n");
         }

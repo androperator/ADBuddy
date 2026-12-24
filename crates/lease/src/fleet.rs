@@ -18,10 +18,14 @@ use std::time::Duration;
 use crate::containment;
 use crate::engine::Engine;
 use crate::error::{Code, Refusal};
-use crate::records::{Kind, LeaseState, OrdinaryState, Phase, Record, Terms, name_key};
+use crate::launch::{Journal, Outcome};
+use crate::records::{
+    Kind, Launch, LaunchProcess, LeaseState, OrdinaryState, Phase, Place, Record, Session, Terms,
+    name_key,
+};
 use crate::store::{Corrupt, LOCK_WAIT, Records, Section, Stored};
 use crate::time::Time;
-use crate::view::{CannotTell, Seen, Serving, View};
+use crate::view::{CannotTell, Seen, Serving, View, emulator_port};
 use crate::{Error, Result};
 
 /// Where the holder's lease ID is kept on the device.
@@ -88,9 +92,25 @@ impl<'a> Fleet<'a> {
         Self::open_without_adb(engine)
     }
 
+    /// For what begins something new, which has to wait while leases are paused.
+    pub(crate) fn open_unless_paused(engine: &'a Engine<'a>) -> Result<Self> {
+        let fleet = Self::open(engine)?;
+        if engine.store.maintenance()? {
+            return Err(
+                Refusal::new(Code::LeaseMaintenance, "Leases are paused for maintenance.").into(),
+            );
+        }
+        Ok(fleet)
+    }
+
     /// As [`Fleet::open`], but does not make sure that adb answers.
     pub(crate) fn open_without_adb(engine: &'a Engine<'a>) -> Result<Self> {
-        let lock = engine.store.lock(LOCK_WAIT, engine.cancel)?;
+        Self::open_within(LOCK_WAIT, engine)
+    }
+
+    /// As [`Fleet::open_without_adb`], with another limit on the wait for the lock.
+    pub(crate) fn open_within(wait: Duration, engine: &'a Engine<'a>) -> Result<Self> {
+        let lock = engine.store.lock(wait, engine.cancel)?;
         Ok(Self {
             // They justify what the section decides, so they are read under the lock.
             view: View::new(engine.world)?,
@@ -203,7 +223,7 @@ impl<'a> Fleet<'a> {
     }
 
     /// The folder's own names, and those its records are filed under.
-    fn names(&self, path: &str) -> HashSet<String> {
+    pub(crate) fn names(&self, path: &str) -> HashSet<String> {
         let mut names = self.view.aliases(path);
         let records = self.records();
         let filed = records.valid.iter().map(|stored| &stored.record);
@@ -215,7 +235,7 @@ impl<'a> Fleet<'a> {
         names
     }
 
-    fn is_running(&self, path: &str) -> Seen<bool> {
+    pub(crate) fn is_running(&self, path: &str) -> Seen<bool> {
         self.view.is_running(path, &self.names(path))
     }
 
@@ -304,9 +324,49 @@ impl<'a> Fleet<'a> {
         Ok(())
     }
 
-    fn held_of(&self, path: &str) -> Vec<Held<'_>> {
+    pub(crate) fn held_of(&self, path: &str) -> Vec<Held<'_>> {
         let (ids, _) = self.records_of(path);
         ids.iter().filter_map(|id| self.hold(id)).collect()
+    }
+
+    /// The console port for a new launch: `wanted`, or else the first free one. Only the
+    /// record with the ID `own` may already have it.
+    pub(crate) fn find_port(&self, wanted: Option<u16>, own: Option<&str>) -> Seen<Option<u16>> {
+        // Android tools look for emulators only here.
+        for port in (5554..=5584).step_by(2) {
+            if wanted.is_none_or(|wanted| wanted == port) && self.is_port_free(port, own)? {
+                return Ok(Some(port));
+            }
+        }
+        Ok(None)
+    }
+
+    fn is_port_free(&self, port: u16, own: Option<&str>) -> Seen<bool> {
+        let is_reserved = self.records().valid.iter().any(|stored| {
+            let record = &stored.record;
+            Some(record.id.as_str()) != own
+                && record.place().is_some_and(|place| {
+                    place.port == u64::from(port) || emulator_port(&place.serial) == Some(port)
+                })
+        });
+        let world = self.engine.world;
+        // An emulator talks to people on the first port and to adb on the next.
+        Ok(!is_reserved
+            && !self.view.lists_port(port)?
+            && world.is_port_free(port)
+            && world.is_port_free(port + 1))
+    }
+
+    /// Files a new record. It takes the place of `replaced`, which must be of the same AVD.
+    pub(crate) fn file(&self, record: Record, replaced: Option<Held>) -> Result<Held<'_>> {
+        let held = self.write(record)?;
+        // Under the same name it has replaced the file already.
+        if let Some(replaced) = replaced
+            && name_key(&replaced.avd) != name_key(&held.avd)
+        {
+            replaced.remove()?;
+        }
+        Ok(held)
     }
 
     fn write(&self, mut record: Record) -> Result<Held<'_>> {
@@ -327,6 +387,44 @@ pub(crate) fn texts(files: &[PathBuf]) -> Vec<String> {
         .iter()
         .map(|file| file.to_string_lossy().into_owned())
         .collect()
+}
+
+/// How the start of a record's launch went.
+pub(crate) enum Started<'s> {
+    Launched(Held<'s>),
+    /// The program never ran.
+    Refused(Held<'s>, Gone, Error),
+}
+
+/// Keeps a record in step with its launch.
+struct Progress<'s> {
+    fleet: &'s Fleet<'s>,
+    id: &'s str,
+}
+
+impl Progress<'_> {
+    fn note(&self, change: impl FnOnce(&mut Launch)) -> Result<()> {
+        let held = self.fleet.hold(self.id).ok_or_else(|| not_found(self.id))?;
+        held.update(|record| {
+            if let Some(launch) = record.launch_mut() {
+                change(launch);
+            }
+        })
+        .map(drop)
+    }
+}
+
+impl Journal for Progress<'_> {
+    fn identified(&mut self, process: LaunchProcess) -> Result<()> {
+        self.note(|launch| {
+            launch.process = Some(process);
+            launch.phase = Phase::Identified;
+        })
+    }
+
+    fn granted(&mut self) -> Result<()> {
+        self.note(|launch| launch.phase = Phase::Granted)
+    }
 }
 
 /// A record, for as long as this section lasts. Changing it gives back the new one.
@@ -392,6 +490,81 @@ impl<'s> Held<'s> {
                 record.note = Some(note.into());
             }
         })
+    }
+
+    /// Starts the emulator that this record plans to launch.
+    pub(crate) fn start(self) -> Result<Started<'s>> {
+        let (Some(place), Some(launch)) = (self.place(), self.launch()) else {
+            return Err(not_found(&self.id).into());
+        };
+        let fleet = self.fleet;
+        let mut progress = Progress {
+            fleet,
+            id: &self.id,
+        };
+        let outcome = fleet.engine.world.launch(
+            &fleet.lock,
+            &self.avd,
+            place.port as u16,
+            launch,
+            &mut progress,
+        );
+        let error = match outcome {
+            Ok(Outcome::PossiblyLaunched) => {
+                progress.note(|launch| launch.phase = Phase::PossiblyLaunched)?;
+                None
+            }
+            Ok(Outcome::ExecFailed(error)) => {
+                progress.note(|launch| launch.phase = Phase::ExecFailed)?;
+                Some(Error::LaunchFailed(format!(
+                    "Cannot run {}: {error}",
+                    launch.launcher.path
+                )))
+            }
+            Err(error) => Some(error),
+        };
+        let held = fleet.hold(&self.id).ok_or_else(|| not_found(&self.id))?;
+        Ok(match error {
+            None => Started::Launched(held),
+            Some(error) => Started::Refused(held, Gone(()), error),
+        })
+    }
+
+    /// Plans another launch for a lease whose last emulator is gone.
+    pub(crate) fn plan_again(self, _: Gone, port: u16, next: Launch) -> Result<Self> {
+        self.update(|record| {
+            if let Kind::Lease {
+                place,
+                terms,
+                launch,
+                state,
+            } = &mut record.kind
+            {
+                *place = Place::on(port);
+                terms.replaces = None;
+                *launch = Some(next);
+                *state = LeaseState::Booting { expected: None };
+                record.note = None;
+            }
+        })
+    }
+
+    pub(crate) fn mark_ready(self, session: Session) -> Result<Self> {
+        self.update(|record| {
+            if let Kind::Lease { state, .. } = &mut record.kind {
+                *state = LeaseState::Ready { session };
+            }
+        })
+    }
+
+    /// Whether the emulator is still in the session on record.
+    pub(crate) fn is_in_session(&self) -> Seen<bool> {
+        let Some(session) = self.session() else {
+            return Ok(false);
+        };
+        let names = self.fleet.names(&self.path);
+        let serving = self.fleet.view.in_session(self, &names, session)?;
+        Ok(serving.is_some())
     }
 
     /// Leaves a released emulator running for the next holder.
@@ -703,5 +876,10 @@ impl<'s> Stopping<'s> {
 
     pub(crate) fn remove_gone(self, gone: Gone) -> Result<()> {
         self.0.remove_gone(gone)
+    }
+
+    /// The stop is over, so the record can serve again.
+    pub(crate) fn over(self, _: &Gone) -> Held<'s> {
+        self.0
     }
 }
