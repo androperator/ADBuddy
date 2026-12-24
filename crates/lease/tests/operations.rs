@@ -291,7 +291,7 @@ fn a_lease_can_be_kept_and_cleared_while_adb_is_broken() {
     let renew = json!({ "name": "renew", "lease": LEASE });
     assert_eq!(it.run(&renew)["ok"]["expiresInSeconds"], 600);
     // Its launch is ended, but without adb nothing shows that the emulator is gone.
-    assert_eq!(it.run(&recover())["code"], "LEASE_NOT_GONE");
+    assert_eq!(it.run(&recover())["code"], "ADB_QUERY_FAILED");
     assert_eq!(it.world.events(), ["SIGTERM 2000"]);
 }
 
