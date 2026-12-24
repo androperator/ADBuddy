@@ -384,6 +384,8 @@ function.
   started, and as stopping once the clips are saved, because frames can take a minute more.
 - **Stopping** closes the command's input. A recording cannot be thrown away: what was recorded
   is still saved, framed and shown.
+- **If the command dies** after its `stopped` event, the clips named there are the result, with a
+  warning if they were to get a frame.
 - **Quitting** stops the recording and waits up to 20 seconds until its clips are saved.
   If something went wrong with it, an alert says so before the app closes. The command then draws
   the frames without the app, and nothing says when they are done. If the app

@@ -39,6 +39,7 @@ final class DeviceStore {
     private var recordingIsSaved = Milestone()
     /// Why the last recording failed, or what went wrong with it besides frames.
     private var recordingProblem: String?
+    private var screenRecordingFeedbackTimer: Task<Void, Never>?
     private var appActionDeviceSerials = Set<String>()
     private var deepLinkLaunchDeviceSerials = Set<String>()
     private var deviceSettingDeviceSerials = Set<String>()
@@ -376,7 +377,11 @@ final class DeviceStore {
             return nil
         }
         screenRecordingTask.cancel()
-        await recordingIsSaved.wait(atMost: limit)
+        let isSaved = await recordingIsSaved.wait(atMost: limit)
+        if !isSaved, recordingProblem == nil, self.screenRecordingTask != nil {
+            return "It took too long to save, so part of it may be missing. "
+                + "Look in \(preferences.screenshotDirectory.path)."
+        }
         return recordingProblem
     }
 
@@ -705,10 +710,14 @@ final class DeviceStore {
         case .failure(let error):
             // With a code, the message can hold private paths.
             AppLogger.recording.error("Screen recording failed: \(error.code ?? error.message, privacy: .public)")
-            recordingProblem = error.message
-            showScreenRecordingFeedback(.failure(error.message))
+            // The command only says that it was canceled, which the user knows.
+            let message = error.code == "CANCELED"
+                ? error.message.replacingOccurrences(of: "Canceled.", with: "It was stopped before anything was recorded.")
+                : error.message
+            recordingProblem = message
+            showScreenRecordingFeedback(.failure(message))
             let mediaNotifier = mediaNotifier
-            Task { await mediaNotifier.notifyAboutFailedRecording(error.message) }
+            Task { await mediaNotifier.notifyAboutFailedRecording(message) }
         }
     }
 
@@ -716,8 +725,10 @@ final class DeviceStore {
         screenRecordingFeedback = feedback
         let timeout: Duration = feedback.needsAttention ? .seconds(30) : .seconds(6)
 
-        Task { [weak self, feedback] in
-            try? await Task.sleep(for: timeout)
+        // An earlier one with the same words would take this one away too soon.
+        screenRecordingFeedbackTimer?.cancel()
+        screenRecordingFeedbackTimer = Task { [weak self, feedback] in
+            guard (try? await Task.sleep(for: timeout)) != nil else { return }
             self?.clearScreenRecordingFeedback(ifMatching: feedback)
         }
     }

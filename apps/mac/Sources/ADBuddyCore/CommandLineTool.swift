@@ -218,12 +218,20 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
                 arguments.append("--lease=\(lease)")
             }
         }
-        return await lastReply(to: arguments, orElse: .recordingStopped) { reply in
+        let last = await lastReply(to: arguments, orElse: .recordingStopped) { reply in
             if let stage = reply.recordingStage { onStage(stage) }
-        }.flatMap { $0.recording ?? .failure(.recordingStopped) }
+        }
+        return last.flatMap { $0.recording ?? .failure(.recordingStopped) }.map { saved in
+            // Without a last answer, this is what was safe before.
+            guard request.framing.addsFrame, case let .success(reply) = last, !reply.isLast else { return saved }
+            let warning = [saved.warning, "The device frame could not be finished."].compactMap(\.self)
+            return .init(clips: saved.clips, warning: warning.joined(separator: " "))
+        }
     }
 
     /// Runs a command until it ends. Canceling the task asks it to end, and still waits for that.
+    ///
+    /// If it dies after it said that a recording is safe, that is its last reply.
     private func lastReply(
         to arguments: [String],
         orElse stopped: CommandLineToolError,
@@ -246,12 +254,16 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
             // Not canceled itself, so that this returns only once the command has ended.
             await Task {
                 var result = Result<CommandLineReply, CommandLineToolError>.failure(stopped)
+                var saved: CommandLineReply?
                 for await item in news {
                     switch item {
-                    case let .event(reply): await onEvent(reply)
+                    case let .event(reply):
+                        if reply.recording != nil { saved = reply }
+                        await onEvent(reply)
                     case let .ended(how): result = how
                     }
                 }
+                if case .failure(stopped) = result, let saved { return .success(saved) }
                 return result
             }.value
         } onCancel: {
@@ -389,14 +401,20 @@ struct CommandLineReply: Sendable {
     var recordingStage: ScreenRecordingStage? {
         switch event {
         case "ready": .started
-        case "stopped": .saved(warning: Self.text(of: decoded(StoppedRecording.self)?.warnings ?? []))
+        case "stopped": .saved(warning: decoded(StoppedRecording.self).flatMap { Self.text(of: $0.warnings) })
         default: nil
         }
     }
 
-    /// Nil if the line is not about a recording.
+    /// Nil if the line does not say what was recorded.
     var recording: ScreenRecordingResult? {
         if let failure { return .failure(failure) }
+        if event == "stopped", let stopped = decoded(StoppedRecording.self), !stopped.clips.isEmpty {
+            return .success(ScreenRecordingCaptureOutput(
+                clips: stopped.clips.map { .init(primaryFileURL: URL(fileURLWithPath: $0), originalFileURL: nil) },
+                warning: Self.text(of: stopped.warnings)
+            ))
+        }
         guard let saved = decoded(SavedRecording.self), !saved.clips.isEmpty else { return nil }
         return .success(ScreenRecordingCaptureOutput(
             clips: saved.clips.map { clip in
@@ -476,7 +494,10 @@ struct CommandLineReply: Sendable {
         let warnings: [RecordingWarning]
     }
 
-    private struct StoppedRecording: Decodable { let warnings: [RecordingWarning] }
+    private struct StoppedRecording: Decodable {
+        let clips: [String]
+        let warnings: [RecordingWarning]
+    }
 
     private struct RecordingWarning: Decodable {
         let code: String

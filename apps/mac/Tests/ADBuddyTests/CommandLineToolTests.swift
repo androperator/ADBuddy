@@ -363,7 +363,7 @@ final class CommandLineToolTests: XCTestCase {
              [ScreenRecordingStage.started]),
             (#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"RECORDING_FAILED","message":"Nothing.","details":{"showTaps":"Show taps is still on.","recorderOutput":" gone "}}}'; exit 1"#,
              .init(code: "RECORDING_FAILED", message: "Nothing.\n\nShow taps is still on.\n\ngone"), []),
-            (#"head -n 2 "$contract/record.jsonl"; exit 3"#, .recordingStopped, [.started, .saved(warning: Self.endedEarly)]),
+            (#"head -n 1 "$contract/record.jsonl"; exit 3"#, .recordingStopped, [.started]),
             (#"echo '{"protocolVersion":1,"ok":true,"data":{"clips":[],"warnings":[]}}'"#, .recordingStopped, []),
         ] {
             try write(script)
@@ -376,6 +376,20 @@ final class CommandLineToolTests: XCTestCase {
             return XCTFail("It was allowed")
         }
         XCTAssertTrue(error.isAboutLease)
+    }
+
+    func testKeepsWhatIsSafeWhenTheCommandDiesAfterwards() async throws {
+        try write(#"head -n 2 "$contract/record.jsonl"; kill -9 $$"#)
+        for hasFrame in [false, true] {
+            let (stages, result) = await Self.record(tool, request(frame: .init(addsFrame: hasFrame, overlaysDeviceDetails: false)))
+            XCTAssertEqual(stages, [.started, .saved(warning: Self.endedEarly)])
+            let saved = try result.get()
+            XCTAssertEqual(saved.primaryFileURLs.map(\.path), [1, 2].map {
+                "/shots/Pixel-9_2026-12-25_093005_042_0\($0).mp4"
+            })
+            let more = hasFrame ? " The device frame could not be finished." : ""
+            XCTAssertEqual(saved.warning, Self.endedEarly + more)
+        }
     }
 
     /// Finder does not show the folder it is in.

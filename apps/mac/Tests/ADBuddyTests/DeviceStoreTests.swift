@@ -550,13 +550,22 @@ final class DeviceStoreTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
     }
 
+    func testQuittingWhilePreparingSaysThatThereIsNoRecording() async throws {
+        let recorder = TestRecorder([.failure(.init(code: "CANCELED", message: "Canceled.\n\nTaps are still shown."))])
+        let (store, device) = try await makeRecordingStore(recorder)
+        store.startScreenRecording(of: device, options: .default)
+        let problem = await store.stopScreenRecordingToQuit()
+        XCTAssertEqual(problem, "It was stopped before anything was recorded.\n\nTaps are still shown.")
+    }
+
     func testQuittingGivesUpOnClipsThatNeverCome() async throws {
         let recorder = TestRecorder([TestRecorder.clips("a.mp4")])
         recorder.saves = false
         let (store, device) = try await makeRecordingStore(recorder)
         store.startScreenRecording(of: device, options: .default)
         await wait(for: "the recording") { store.hasActiveScreenRecording }
-        _ = await store.stopScreenRecordingToQuit(atMost: .milliseconds(20))
+        let problem = await store.stopScreenRecordingToQuit(atMost: .milliseconds(20))
+        XCTAssertTrue(try XCTUnwrap(problem).contains("may be missing"))
         recorder.saves = true
         await waitForScreenRecordingFeedback(in: store)
     }
