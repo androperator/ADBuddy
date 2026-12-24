@@ -54,10 +54,21 @@ def license_texts(name, folder):
     return texts
 
 
-def notices(metadata):
+def cargo_metadata():
+    return json.loads(run("cargo", "metadata", "--locked", "--format-version", "1"))
+
+
+def rust_notices_file():
+    file = Path(run("rustc", "--print", "sysroot").strip()) / "share/doc/rust/COPYRIGHT-library.html"
+    if not file.is_file():
+        raise SystemExit(f"Rust's library notices are missing: {file}")
+    return file
+
+
+def notices(metadata, targets=tuple(TARGETS)):
     """The licenses of everything inside the programs, except Rust's own library."""
     linked = set()
-    for target in TARGETS:
+    for target in targets:
         linked.update(run("cargo", "tree", "--locked", "-p", "adbuddy", "-e", "normal,no-proc-macro",
                           "--target", target, "--prefix", "none", "--no-dedupe", "--format", "{p}").splitlines())
     linked = {tuple(line.split()[:2]) for line in linked}
@@ -67,8 +78,9 @@ def notices(metadata):
             name = f"{package['name']} {package['version']} ({package['license']})"
             for text in license_texts(name, Path(package["manifest_path"]).parent):
                 users.setdefault(text, []).append(name)
-    for name, file in (("musl, in the Linux programs", "musl.txt"),
-                       ("LLVM libunwind, in the Linux programs", "libunwind.txt")):
+    in_linux = (("musl, in the Linux programs", "musl.txt"),
+                ("LLVM libunwind, in the Linux programs", "libunwind.txt"))
+    for name, file in in_linux if any("linux" in target for target in targets) else ():
         users.setdefault((PACKAGING / "licenses" / file).read_text().strip(), []).append(name)
     rule = "=" * 80
     parts = ["adbuddy includes the software below. Rust's standard library is covered by\n"
@@ -115,13 +127,11 @@ def main():
     for target, program in programs.items():
         check_program(program, target)
 
-    metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1"))
+    metadata = cargo_metadata()
     package = next(p for p in metadata["packages"] if p["name"] == "adbuddy" and not p["source"])
     version, repository = package["version"], package["repository"]
     base_url = (options.base_url or f"{repository}/releases/download/cli-v{version}").rstrip("/")
-    rust_notices = Path(run("rustc", "--print", "sysroot").strip()) / "share/doc/rust/COPYRIGHT-library.html"
-    if not rust_notices.is_file():
-        raise SystemExit(f"Rust's library notices are missing: {rust_notices}")
+    rust_notices = rust_notices_file()
     notices_text = notices(metadata)
 
     if options.output.exists():

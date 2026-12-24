@@ -888,3 +888,24 @@ fn sets_up_the_guard_beside_the_program() {
     assert_eq!(failed["error"]["code"], "OUTPUT_FAILED");
     assert_eq!(std::fs::read(made.join("adb")).unwrap(), b"mine");
 }
+
+#[test]
+fn leaves_an_app_as_it_was_signed() {
+    let guard = Guard::new(41);
+    let folder = guard.fixture.folder.path();
+    let helpers = folder.join("My.app/Contents/Helpers");
+    std::fs::create_dir_all(&helpers).unwrap();
+    let program = helpers.join("adbuddy");
+    std::fs::copy(env!("CARGO_BIN_EXE_adbuddy"), &program).unwrap();
+    // It is the same through a link from elsewhere.
+    let link = folder.join("adbuddy");
+    std::os::unix::fs::symlink(&program, &link).unwrap();
+    for program in [&program, &link] {
+        let mut command = Command::new(program);
+        let refused = reply(command.args(["guard", "path"]).env_clear());
+        assert_eq!(refused["error"]["code"], "OUTPUT_FAILED");
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(message.contains("part of an app"), "{message}");
+    }
+    assert_eq!(std::fs::read_dir(&helpers).unwrap().count(), 1);
+}
