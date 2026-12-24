@@ -503,7 +503,7 @@ fn on_hold(record: &PhoneRecord) -> Refusal {
 
 impl Engine<'_> {
     pub fn acquire_phone(&self, request: &Request) -> Result<Acquired> {
-        let end = self.world.elapsed() + request.wait;
+        let end = self.world.elapsed().saturating_add(request.wait);
         let phone = self.find_phone(&request.phone)?.phone;
         loop {
             let refusal = match self.try_to_acquire_phone(&phone, request)? {

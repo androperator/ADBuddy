@@ -762,7 +762,7 @@ impl<'s> Held<'s> {
     /// or cannot be known, or the caller canceled.
     pub(crate) fn wait_until_gone(&self, wait: Duration, waivers: Waivers) -> Option<Gone> {
         let world = self.fleet.engine.world;
-        let end = world.elapsed() + wait;
+        let end = world.elapsed().saturating_add(wait);
         loop {
             match self.barrier(waivers) {
                 Ok(Barrier::Gone(gone)) => return Some(gone),

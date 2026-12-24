@@ -320,7 +320,7 @@ impl Engine<'_> {
     }
 
     fn wait_for_boot(&self, boot: &Boot, limit: Duration) -> Result<Waited> {
-        let end = self.world.elapsed() + limit;
+        let end = self.world.elapsed().saturating_add(limit);
         let mut is_registered = false;
         let mut missed = 0;
         loop {

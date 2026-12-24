@@ -87,8 +87,9 @@ emulator was told to stop and has not gone. Canceling a boot also marks the leas
 and the emulator goes on: `release` with stop, or `restart`, deals with it once adb lists it.
 `recover` can do so at any time.
 
-An error names the caller's lease, and its log, if the lease may be on record. It never names
-anyone else's except in `holder`: the ID is all it takes to release a lease.
+If a lease may have been made, the error names it and its log, because the caller has no
+other way to learn the ID. An error never names anyone else's lease except in `holder`: the
+ID is all it takes to release a lease.
 
 Ports go from 5554 to 5584, because Android tools look for emulators only there. A port that
 is in any record is taken. Only a few emulator options are allowed, because others could

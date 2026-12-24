@@ -92,7 +92,7 @@ impl Engine<'_> {
     /// Reserves an emulator for the caller, and returns once Android on it is up.
     pub fn acquire(&self, request: &Request) -> Result<Acquired> {
         let options = request.start.emulator_options()?;
-        let end = self.world.elapsed() + request.wait;
+        let end = self.world.elapsed().saturating_add(request.wait);
         loop {
             match self.try_to_acquire(request, &options)? {
                 Outcome::Acquired(acquired) => return Ok(acquired),
