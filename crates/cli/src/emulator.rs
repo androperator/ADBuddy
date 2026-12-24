@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use adbuddy_core::adb::{Adb, Choice, Session};
-use adbuddy_core::avd_files::{self, NewAvd};
+use adbuddy_core::avd_files::NewAvd;
 use adbuddy_core::catalog::{self, Tools};
 use adbuddy_core::emulator::{self, Mode, Start, Which};
 use adbuddy_core::host::Host;
@@ -139,7 +139,7 @@ fn beside_leases(command: &Emulator) -> Result<Value> {
                         name: name.into(),
                         ..new_avd(args)
                     };
-                    avd_files::build(&tools, home, &new, session)
+                    adbuddy_core::avd_files::build(&tools, home, &new, session)
                 })?;
                 json!(emulator::created(&engine.world.avd_home(), &name)?)
             }
