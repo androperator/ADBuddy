@@ -7,6 +7,7 @@ use std::rc::Rc;
 use crate::Code;
 use crate::avds::{self, Avd};
 use crate::error::Refusal;
+use crate::fleet::MARKER;
 use crate::host::{self, Lookup, Process};
 use crate::records::{Identity, Launch, Place, Record, Session, name_key};
 use crate::world::World;
@@ -52,6 +53,10 @@ impl From<CannotTell> for crate::Error {
         }
     }
 }
+
+const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
+/// Neither a mark nor a boot ID has this in it.
+const BETWEEN: &str = "==";
 
 pub(crate) type Seen<T> = std::result::Result<T, CannotTell>;
 
@@ -133,34 +138,34 @@ impl<'a> View<'a> {
         }
         let mut emulators = Vec::new();
         for device in self.world.devices().map_err(CannotTell::Fleet)? {
-            let Some(port) = emulator_port(&device.serial) else {
-                continue;
-            };
-            // This works for an emulator that adb lists as offline too.
-            let avd = match self.world.avd_name(port) {
-                Ok(name) => Some(name),
-                Err(_) if self.is_other_program(port) => None,
-                // It could run any AVD, so nothing is known about any of them.
-                Err(error) => {
-                    return Err(CannotTell::Device {
-                        message: format!("Cannot tell which AVD {} runs: {error}", device.serial),
-                        serial: device.serial,
-                    });
-                }
-            };
-            let path = avd
-                .as_deref()
-                .and_then(|name| avds::find(&self.avds, name))
-                .map(|avd| avd.path.clone());
-            emulators.push(Emulator {
-                serial: device.serial,
-                avd,
-                path,
-            });
+            if let Some(port) = emulator_port(&device.serial) {
+                // If one does not answer, it could run any AVD, so nothing is known about
+                // any of them.
+                emulators.push(self.identify(device.serial, port)?);
+            }
         }
         let emulators: Rc<[_]> = emulators.into();
         *self.emulators.borrow_mut() = Some(emulators.clone());
         Ok(emulators)
+    }
+
+    /// Asks an emulator which AVD it runs. This works for one that adb lists as offline too.
+    fn identify(&self, serial: String, port: u16) -> Seen<Emulator> {
+        let avd = match self.world.avd_name(port) {
+            Ok(name) => Some(name),
+            Err(_) if self.is_other_program(port) => None,
+            Err(error) => {
+                return Err(CannotTell::Device {
+                    message: format!("Cannot tell which AVD {serial} runs: {error}"),
+                    serial,
+                });
+            }
+        };
+        let path = avd
+            .as_deref()
+            .and_then(|name| avds::find(&self.avds, name))
+            .map(|avd| avd.path.clone());
+        Ok(Emulator { serial, avd, path })
     }
 
     /// Some programs, such as DroidSim, register with adb under an emulator's serial but
@@ -194,6 +199,19 @@ impl<'a> View<'a> {
     /// Whether adb lists the emulator with this serial, and it runs the AVD at `path`.
     pub(crate) fn lists(&self, path: &str, serial: &str) -> Seen<bool> {
         Ok(self.serials_of(path)?.iter().any(|it| it == serial))
+    }
+
+    /// As [`View::lists`], but asks no other emulator, so it does not matter if one hangs.
+    pub(crate) fn lists_this(&self, path: &str, serial: &str) -> Seen<bool> {
+        if self.emulators.borrow().is_some() {
+            return self.lists(path, serial);
+        }
+        let devices = self.world.devices().map_err(CannotTell::Fleet)?;
+        let is_listed = devices.iter().any(|device| device.serial == serial);
+        let Some(port) = emulator_port(serial).filter(|_| is_listed) else {
+            return Ok(false);
+        };
+        Ok(self.identify(serial.into(), port)?.path.as_deref() == Some(path))
     }
 
     /// The serials of the emulators that adb lists for the AVD at `path`.
@@ -277,25 +295,42 @@ impl<'a> View<'a> {
             })
     }
 
+    /// Whether this very process serves the emulator. If it does, that takes no list of all
+    /// processes.
+    pub(crate) fn is_served_by(
+        &self,
+        identity: Identity,
+        place: &Place,
+        names: &HashSet<String>,
+    ) -> Seen<bool> {
+        let listeners = self.world.listeners(console_port(place)).ok();
+        if listeners.and_then(|pids| only(&pids)) == Some(identity.pid) && self.matches(identity) {
+            return Ok(true);
+        }
+        Ok(self.emulator_process(place, names)?.identity == identity)
+    }
+
+    /// What an emulator is marked with, and its boot ID. The mark is read first, so that a
+    /// restart in between shows.
+    pub(crate) fn mark_and_boot(&self, serial: &str) -> Seen<(String, Seen<String>)> {
+        let command = format!("cat {MARKER} 2>/dev/null; echo {BETWEEN}; cat {BOOT_ID}");
+        let output = self.world.shell(serial, &command);
+        let output = output.map_err(|reason| CannotTell::Guest {
+            serial: serial.into(),
+            message: format!("Cannot read the lease marker: {reason}"),
+        })?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let (mark, boot) = text.split_once(BETWEEN).unwrap_or((&text, ""));
+        let boot = boot_id(serial, boot, output.exit_code);
+        Ok((mark.trim().into(), boot))
+    }
+
     /// Changes each time Android starts, but not when a snapshot is loaded.
     pub(crate) fn guest_boot(&self, serial: &str) -> Seen<String> {
-        let cannot = |reason: String| CannotTell::Guest {
-            serial: serial.into(),
-            message: format!("Cannot read the boot ID of {serial}: {reason}"),
-        };
-        let output = self
-            .world
-            .shell(serial, "cat /proc/sys/kernel/random/boot_id")
-            .map_err(cannot)?;
-        let id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        let valid = id.len() == 36
-            && id
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f' | b'-'));
-        if output.exit_code != 0 || !valid {
-            return Err(cannot("it gave none".into()));
-        }
-        Ok(id)
+        let output = self.world.shell(serial, &format!("cat {BOOT_ID}"));
+        let output = output.map_err(|reason| no_boot_id(serial, &reason))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        boot_id(serial, &text, output.exit_code)
     }
 
     /// Whether the emulator is still in this session: the same Android boot, in the same
@@ -387,6 +422,25 @@ impl<'a> View<'a> {
                 });
         Ok(ours.then(|| Serving::on(place)))
     }
+}
+
+fn no_boot_id(serial: &str, reason: &str) -> CannotTell {
+    CannotTell::Guest {
+        serial: serial.into(),
+        message: format!("Cannot read the boot ID of {serial}: {reason}"),
+    }
+}
+
+fn boot_id(serial: &str, text: &str, exit_code: u8) -> Seen<String> {
+    let id = text.trim();
+    let is_valid = id.len() == 36
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f' | b'-'));
+    if exit_code != 0 || !is_valid {
+        return Err(no_boot_id(serial, "it gave none"));
+    }
+    Ok(id.into())
 }
 
 impl Serving {

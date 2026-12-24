@@ -810,6 +810,9 @@ fn explain(version: &str, scenario: &Value, old: &Value, new: &Value) -> Option<
     {
         return Some(reason);
     }
+    if operation["name"] == "check" && could_not_tell && explain_check(scenario, old, new) {
+        return Some("a check does not need to know about other emulators and processes");
+    }
     if ["create", "delete"]
         .iter()
         .any(|name| operation["name"] == *name)
@@ -1011,6 +1014,33 @@ fn explain_start_or_stop(
     None
 }
 
+/// Whether the new one rightly knows more about the lease than that something else failed.
+fn explain_check(scenario: &Value, old: &Value, new: &Value) -> bool {
+    let (mut old, mut unanswered) = (without_time(old), without_time(new));
+    old["result"] = Value::Null;
+    unanswered["result"] = Value::Null;
+    if old != unanswered {
+        return false;
+    }
+    let recorded = scenario["records"].as_object().unwrap();
+    let lease = recorded.values().find(|it| it["id"] == LEASE).unwrap();
+    let emulators = scenario["world"]["emulators"].as_array().unwrap();
+    let Some(own) = emulators.iter().find(|it| it["serial"] == lease["serial"]) else {
+        return false;
+    };
+    let session = &lease["session"];
+    let is_own = own["pid"] == session["process"]["pid"] && own["avd"] == lease["avd"];
+    let is_confirmed = is_own && own["marker"] == LEASE && own["bootId"] == session["bootId"];
+    match new["result"]["code"].as_str() {
+        None => is_confirmed,
+        Some("LEASE_EXPIRED") => is_confirmed && lease["expiresAt"] == RECENT,
+        Some("LEASE_BOOT_UNCONFIRMED") => is_own && own["guestHangs"] == true,
+        Some("LEASE_MARKER_MISMATCH") => is_own && own["marker"] != LEASE,
+        Some("LEASE_REBOOTED") => is_own && own["bootId"] != session["bootId"],
+        _ => false,
+    }
+}
+
 /// Of a situation where the AVD is not in the folder that a new one would get.
 const MOVED: &str = "| the AVD's folder is ";
 
@@ -1175,7 +1205,7 @@ fn in_parallel<T: Send>(scenarios: &[Value], run: impl Fn(&[Value]) -> Vec<T> + 
 #[test]
 fn deals_with_leases_as_the_published_versions_do() {
     let scenarios = scenarios(&operations(), &circumstances());
-    compare(&scenarios, [10, 7]);
+    compare(&scenarios, [11, 8]);
 }
 
 #[test]

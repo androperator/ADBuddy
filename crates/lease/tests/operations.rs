@@ -295,6 +295,40 @@ fn a_lease_can_be_kept_and_cleared_while_adb_is_broken() {
     assert_eq!(it.world.events(), ["SIGTERM 2000"]);
 }
 
+/// Everything about others that can hang or fail does, and is not even asked for.
+#[test]
+fn a_check_needs_only_its_own_emulator() {
+    let check = json!({ "name": "check", "lease": LEASE });
+    let with_a_mute_one = |own: &str| {
+        let it = situation("ready lease, adopted", own, json!({ "faults": ["ps"] }));
+        let mut emulators = device(own)["emulators"].as_array().unwrap().clone();
+        let mut mute = emulators[0].clone();
+        for (key, value) in [("serial", json!("emulator-5560")), ("pid", json!(4100))] {
+            mute[key] = value;
+        }
+        mute["consoleDead"] = true.into();
+        emulators.insert(0, mute);
+        it.world.replace("emulators", emulators.into());
+        it
+    };
+    let checked = with_a_mute_one("other emulator").run(&check);
+    assert_eq!(checked["ok"]["serial"], "emulator-5554", "{checked}");
+    // What is wrong with its own still counts.
+    for (own, code) in [
+        ("rebooted other emulator", "LEASE_REBOOTED"),
+        ("unmarked other emulator", "LEASE_MARKER_MISMATCH"),
+        ("hung other emulator", "LEASE_BOOT_UNCONFIRMED"),
+        ("mute other emulator", "ADB_QUERY_FAILED"),
+        // The lease's own process still runs, so this may pass.
+        ("renamed other emulator", "ADB_QUERY_FAILED"),
+        // Another process serves the port, and without `ps` nothing says which.
+        ("launched emulator", "ADB_QUERY_FAILED"),
+    ] {
+        let result = with_a_mute_one(own).run(&check);
+        assert_eq!(result["code"], code, "{own}: {result}");
+    }
+}
+
 /// A group that the launch does not lead has other processes in it. Group 1 means all.
 #[test]
 fn signals_go_only_to_a_group_that_the_launch_leads() {

@@ -33,6 +33,7 @@ use adbuddy_lease::{Error, Result};
 use serde_json::{Map, Value, json};
 
 const MARKER: &str = "/data/local/tmp/androperator-lease";
+const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 const PROBE: &str = "getprop ro.serialno; getprop ro.product.model; getprop ro.kernel.qemu; getprop ro.boot.qemu; cat /proc/sys/kernel/random/boot_id";
 
 /// What a run panics with at the moment it is to die.
@@ -650,11 +651,11 @@ impl World for Simulation {
                 exit_code: 0,
             })
         };
-        if command == "cat /proc/sys/kernel/random/boot_id" {
+        if command == format!("cat {BOOT_ID}") {
             return ok(format!("{}\n", text(&emulator["bootId"])));
         }
-        if command == format!("cat {MARKER} 2>/dev/null") {
-            return ok(format!("{marker}\n"));
+        if command == format!("cat {MARKER} 2>/dev/null; echo ==; cat {BOOT_ID}") {
+            return ok(format!("{marker}\n==\n{}\n", text(&emulator["bootId"])));
         }
         if command == "getprop sys.boot_completed" {
             let is_up = self.clock.get() >= emulator["bootedAt"].as_i64().unwrap_or(0);
