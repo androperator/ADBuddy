@@ -489,8 +489,9 @@ fn next_step(error: &Error) -> Option<String> {
             "Nothing here keeps others off a device. Ask the user which one you may use."
         }
         Code::LeasesNotReady => {
-            "Use `androperator-emulator lease` until adbuddy offers leases. Do not use a device \
-             without a lease instead."
+            "To test adbuddy itself, do what the message asks for, and leave this Mac's real leases \
+             alone. To use a device, take an installed adbuddy, with ADBUDDY_TEST_LEASE_ROOT unset. \
+             Do not use a device without a lease instead."
         }
         Code::LeaseEndpointMismatch => {
             "This record belongs to the ADB server in details.recorded. If the lease is yours, \
@@ -1119,12 +1120,9 @@ mod tests {
         for (name, hint) in all() {
             assert!(!hint.contains("  "), "{name}: {hint}");
             for command in commands(&hint) {
-                // Until there is something to offer, that is the older tool.
-                if command != "androperator-emulator lease" {
-                    let line = command.replace("--lease ID", "--lease 0123abcd");
-                    let parsed = Cli::try_parse_from(line.split(' '));
-                    assert!(parsed.is_ok(), "{line}: {:?}", parsed.err());
-                }
+                let line = command.replace("--lease ID", "--lease 0123abcd");
+                let parsed = Cli::try_parse_from(line.split(' '));
+                assert!(parsed.is_ok(), "{line}: {:?}", parsed.err());
             }
         }
     }

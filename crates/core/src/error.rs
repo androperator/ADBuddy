@@ -74,7 +74,7 @@ pub enum Code {
     LeaseStoreError,
     LeaseUnsupportedPlatform,
     LeaseWrongDevice,
-    /// This build of `adbuddy` does not offer leases yet.
+    /// A debug build, or one that was told to use a folder for tests which it cannot use.
     LeasesNotReady,
     PhoneNotConnected,
     PhoneOnHold,

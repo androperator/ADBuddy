@@ -30,8 +30,8 @@ pub enum Command {
     /// Start, stop, create and delete emulators
     #[command(subcommand)]
     Emulator(Emulator),
-    /// Reserve phones and emulators, so that nobody else uses them meanwhile
-    #[command(subcommand, hide = !cfg!(feature = "test-leases"))]
+    /// Reserve phones and emulators on a Mac with Apple silicon
+    #[command(subcommand)]
     Lease(Lease),
     /// Show which adbuddy this is
     Version,
@@ -385,11 +385,9 @@ pub enum Switch {
     Off,
 }
 
-/// Leaves out what this build does not offer yet.
 pub fn command_names() -> Vec<String> {
     Cli::command()
         .get_subcommands()
-        .filter(|command| !command.is_hide_set())
         .map(|command| command.get_name().to_owned())
         .collect()
 }

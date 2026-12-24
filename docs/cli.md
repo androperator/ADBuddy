@@ -11,10 +11,11 @@ It is under development. Its commands can still change between development build
 | `adbuddy avds` | Lists configured Android Virtual Devices |
 | `adbuddy screenshot --output FILE` | Saves one screen as a PNG |
 | `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. Other `emulator` commands stop, create and delete AVDs and download system images |
+| `adbuddy lease …` | Keeps a phone or emulator for you while you use it. Needs a Mac with Apple silicon |
 | `adbuddy version` | Shows which `adbuddy` this is |
 | `adbuddy capabilities` | Shows what this `adbuddy` can do |
 
-Only `emulator` changes anything on a device or an AVD. Run a command with `--help` for its options.
+Only `emulator` and `lease` change anything on a device or an AVD. Run a command with `--help` for its options.
 
 ## Installing
 
@@ -175,9 +176,8 @@ adbuddy emulator start Pixel_9 --headless
 adbuddy emulator stop Pixel_9
 ```
 
-**Not offered yet on Macs with Apple silicon**, except for `images`, `profiles` and
-`install-image`. There it has to respect [leases](#lease), so it fails with
-`LEASES_NOT_READY` until those are offered.
+On Macs with Apple silicon, starting, stopping, creating and deleting respect
+[leases](#lease).
 
 `emulator start` returns once Android is up. `data` has `avd`, `serial`, `started` (whether
 this command started it) and `log` (the emulator's output, if it did). The emulator goes on
@@ -226,8 +226,6 @@ These use `avdmanager` and `sdkmanager` from the Android SDK Command-line Tools.
 
 - `install-image` downloads nothing unless you add `--accept-licenses`, because installing an
   image accepts the Android SDK licenses. Add it only if whoever owns the SDK agrees to them.
-- `images`, `profiles` and `install-image` change no AVD, so they also work where `emulator`
-  is not offered yet.
 - `create` and `delete` leave alone an AVD that is running or, where there are leases, leased.
   An AVD whose folder another AVD uses too is never deleted or replaced.
 - Where there are no leases, an emulator that began to start a moment ago may not count as
@@ -238,12 +236,12 @@ These use `avdmanager` and `sdkmanager` from the Android SDK Command-line Tools.
 
 ## `lease`
 
-**Not offered yet.** `capabilities` says `"leases":{"available":false,"reason":"notBuilt"}`
-and every `lease` command fails with `LEASES_NOT_READY`. This is how it will work.
-
 A lease keeps a device for you while others on this Mac look for one. It needs a Mac with
-Apple silicon. Elsewhere the reason is `unsupportedPlatform` and the code
-`LEASE_UNSUPPORTED_PLATFORM`.
+Apple silicon. Elsewhere every `lease` command fails with `LEASE_UNSUPPORTED_PLATFORM`, and
+`capabilities` says `"leases":{"available":false,"reason":"unsupportedPlatform"}`.
+
+`adbuddy` and `@androperator/emulator` 0.4 share the same leases, so both can be used on one
+Mac.
 
 ```sh
 adbuddy lease acquire --purpose "Test the sign-in screen"
@@ -274,11 +272,55 @@ adbuddy lease release --lease 1a2b3c4d
   `CLAUDE_SESSION_ID` or `CODEX_THREAD_ID`. It also records the folder you work in. Once that
   is deleted, others can take over the lease. If you work on another computer, pass
   `--owner-host NAME`. No folder is recorded then unless you add `--worktree` with a full path.
-- `status` has `avds`, `phones`, `orphans` (records of AVDs that are not there),
-  `unidentified` devices, `maintenance`, `endpoint` (the `adb` server) and `root` (the folder of
-  the records). A device's `state` is `free`, `leased`, `stale` (its lease has ended, and
-  nobody took over), `idle`, `reserved`, `stopping`, `unleased-running`, `hold` or `corrupt`.
 - The `adb` server must be on this Mac.
+
+### Results
+
+`expiresAt` is a time in UTC and `expiresInSeconds` counts from now. A lease that has expired
+has a negative number. What is not known, or does not apply, is `null`.
+
+| Command | `data` for an emulator | `data` for a phone |
+| --- | --- | --- |
+| `acquire` | `lease`, `avd`, `serial`, `expiresAt`, `expiresInSeconds`, `launch`, `adopted`, `reclaimed` | `lease`, `phone`, `model`, `serial`, `transports`, `expiresAt`, `expiresInSeconds`, `reclaimed` |
+| `check` | `lease`, `avd`, `serial`, `bootId`, `expiresAt`, `expiresInSeconds` | The same as `acquire`, without `reclaimed` |
+| `renew` | `lease`, `avd`, `expiresAt`, `expiresInSeconds` | `lease`, `phone`, `expiresAt`, `expiresInSeconds` |
+| `restart` | `lease`, `avd`, `serial`, `expiresAt`, `expiresInSeconds`, `launch` | |
+| `release` | `released` (the lease), `avd`, `stopped` | `released`, `phone` |
+| `recover` | `avd`, `records` | |
+| `hold` | | `phone`, `model`, `note`, `since`, `ended` (the holder whose lease this ended) |
+| `unhold` | | `phone`, `removed` (whether it was on hold) |
+
+- `launch` has `id`, `pid` and `log` (the emulator's output). It is `null` if something else
+  started the emulator.
+- `adopted` says whether the emulator was running already, and `reclaimed` which lease this
+  one took over from.
+- `phone` is the hardware serial and `transports` every name that `adb` has for the phone.
+- `maintenance` has `maintenance`, which is `true` while it is on.
+- A holder, here and in `details.holder`, has `lease`, `purpose`, `owner` (`label`, `worktree`,
+  `host`), `expiresAt`, `expiresInSeconds` and `staleReason`, which says why the lease is no
+  longer in force.
+- Each of the `records` of `recover` has `kind`, `id`, `file`, `state`, `action`, `code`,
+  `signaled`, `inconsistent` and `groupMembers`. `action` is `stopped` (its emulator was
+  stopped and the record removed), `discarded` (another emulator runs the AVD now, so only the
+  record was removed), `removed`, `skipped` or `kept`; `code` says why it was one of the last
+  two. `inconsistent` is what an interrupted SDK command may have left behind, and
+  `groupMembers` are processes that may be left of a removed emulator or command.
+
+`status` has `avds`, `phones`, `orphans`, `unidentified`, `maintenance`, `endpoint` (the `adb`
+server) and `root` (the folder of the records):
+
+- Each of the `avds` has `name`, `aliases`, `api`, `form`, `playStore`, `serial`, `state`,
+  `holder` and `recordFiles`.
+- Each of the `phones` has `phone`, `model`, `serial`, `transports`, `state`, `holder`, `hold`
+  (`note`, `since`, `endedLease`) and `recordFile`.
+- `state` is `free`, `leased`, `stale` (its lease is no longer in force, and nobody took over),
+  `idle` (left running by a finished lease), `reserved`, `stopping`, `unleased-running`, `hold`
+  or `corrupt`.
+- The `holder` of an AVD also describes records that are not leases, so it has `kind`,
+  `recordState`, `note` and `heldAs` (the name the record is filed under) as well. If `kind`
+  is not `lease`, its `lease` is only the record's own ID, and nobody is named.
+- `orphans` are records of AVDs that are not there, with `holder` and `recordFiles`.
+  `unidentified` are devices that did not say what they are, with `serial` and `reason`.
 
 [How leases work](leases.md) has the rules behind this.
 
@@ -286,8 +328,7 @@ adbuddy lease release --lease 1a2b3c4d
 
 - `version`: `version`, `commit` (`null` unless it was set when building) and
   `platform` (`{os, arch}`).
-- `capabilities`: `platform`, `commands`, and `leases` (`{available, reason}`), which
-  this version does not offer.
+- `capabilities`: `platform`, `commands`, and `leases` (`{available, reason}`).
 
 ## Error codes
 
@@ -350,7 +391,7 @@ adbuddy lease release --lease 1a2b3c4d
 | `LEASE_STORE_ERROR` | The lease files cannot be used |
 | `LEASE_UNSUPPORTED_PLATFORM` | Leases need a Mac with Apple silicon |
 | `LEASE_WRONG_DEVICE` | The lease is for another device |
-| `LEASES_NOT_READY` | This `adbuddy` does not offer leases yet |
+| `LEASES_NOT_READY` | This `adbuddy` was built without `--release`, or `ADBUDDY_TEST_LEASE_ROOT` is set to something it cannot use. See [the architecture page](architecture.md#parts) |
 | `PHONE_NOT_CONNECTED` | No connected phone answers by this name |
 | `PHONE_ON_HOLD` | The phone's owner keeps everyone off it |
 | `PHONE_UNIDENTIFIED` | It cannot be told which phone this is |
