@@ -1319,33 +1319,71 @@ fn a_start_that_someone_else_cleared_up_after_still_counts() {
     assert_eq!(it.world.events()[1], "settings emulator-5554");
 }
 
+/// The start's own reservation may be over by then, which it cannot know.
 #[test]
-fn a_start_yields_to_a_lease_taken_meanwhile() {
+fn a_start_yields_to_whoever_took_the_avd_meanwhile() {
     for (from, reuse) in [("nothing", false), ("other emulator", true)] {
-        let it = without_records(from, json!({ "faults": [] }));
-        if reuse {
-            let mut emulators = it.world.replace("emulators", json!([]));
-            emulators[0]["bootedAt"] = (NOW + 20_000).into();
-            it.world.replace("emulators", emulators);
-        }
-        let store = it.store.clone();
-        *it.world.on_sleep.borrow_mut() = Some(Box::new(move |world| {
-            if world.has_emulator() && world.elapsed().as_secs() > 9 {
-                let mut lease = record("ready lease, adopted");
-                lease["updatedAt"] = LATER.into();
-                std::fs::write(store.root().join("leases/P.json"), lease.to_string()).unwrap();
+        for (taken, code) in [
+            ("ready lease, adopted", Some("LEASE_HELD")),
+            ("stopping reservation, adopted", Some("LEASE_RESERVED")),
+            // What a lease that has ended left.
+            ("idle", None),
+        ] {
+            let at = format!("{from}, {taken}");
+            let it = without_records(from, json!({}));
+            if reuse {
+                let mut emulators = it.world.replace("emulators", json!([]));
+                emulators[0]["bootedAt"] = (NOW + 20_000).into();
+                it.world.replace("emulators", emulators);
             }
-        }));
-        let refused = it.run(&start(json!({ "reuse": reuse, "developerOptions": true })));
-        assert_eq!(refused["code"], "LEASE_HELD", "{refused}");
-        assert_eq!(it.records()["P.json"]["id"], LEASE);
-        let settings = it
-            .world
-            .events()
-            .iter()
-            .any(|it| it.starts_with("settings"));
-        assert!(!settings);
+            let store = it.store.clone();
+            during_the_wait(&it, 10, move |world| {
+                assert!(world.has_emulator());
+                let mut record = record(taken);
+                record["updatedAt"] = LATER.into();
+                if !record["stoppingSince"].is_null() {
+                    record["stoppingSince"] = LATER.into();
+                }
+                std::fs::write(store.root().join("leases/P.json"), record.to_string()).unwrap();
+            });
+            let result = it.run(&start(json!({ "reuse": reuse, "developerOptions": true })));
+            assert_eq!(result["code"].as_str(), code, "{at}: {result}");
+            let settings = it
+                .world
+                .events()
+                .iter()
+                .any(|it| it.starts_with("settings"));
+            assert_eq!(settings, code.is_none(), "{at}");
+            if code == Some("LEASE_HELD") {
+                assert_eq!(it.records()["P.json"]["id"], LEASE);
+            }
+            if code.is_none() {
+                assert_eq!(it.records(), json!({}), "{at}");
+            }
+        }
     }
+}
+
+#[test]
+fn two_starts_of_one_lease_start_it_once() {
+    let it = situation("ready lease, adopted", "nothing", json!({}));
+    let store = it.store.clone();
+    during_the_wait(&it, 4, move |world| {
+        let request = adbuddy_lease::ordinary::Request {
+            avd: "P".into(),
+            mode: adbuddy_core::emulator::Mode::Cold,
+            headless: false,
+            reuse: false,
+            lease: Some(LEASE.into()),
+            developer_options: false,
+            boot_limit: std::time::Duration::from_secs(60),
+        };
+        let again = someone_else(world, &store, |engine| engine.start_emulator(&request));
+        assert_eq!(again.unwrap_err().code(), Code::LeaseNotReady);
+    });
+    let started = it.run(&start(json!({ "lease": LEASE })));
+    assert_eq!(started["ok"]["started"], true, "{started}");
+    assert_eq!(it.world.events().len(), 1);
 }
 
 #[test]
