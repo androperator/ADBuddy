@@ -21,6 +21,14 @@ final class ScreenRecordingTests: XCTestCase {
         XCTAssertEqual(feedback.detail, "Pixel-9-Pro.mp4 copied to the clipboard.")
     }
 
+    /// Banners about successes are off at first, and that must not hide a warning.
+    func testOnlyASuccessWithoutAWarningCanGoUnseen() {
+        let url = URL(fileURLWithPath: "/tmp/a.mp4")
+        XCTAssertFalse(ScreenRecordingFeedback.success(url, warning: nil, copiedToClipboard: true).needsAttention)
+        XCTAssertTrue(ScreenRecordingFeedback.success(url, warning: "Taps.", copiedToClipboard: true).needsAttention)
+        XCTAssertTrue(ScreenRecordingFeedback.failure("No picture.").needsAttention)
+    }
+
     func testAMilestoneIsReachedOnceOrNever() async {
         let reached = Milestone()
         reached.reach()

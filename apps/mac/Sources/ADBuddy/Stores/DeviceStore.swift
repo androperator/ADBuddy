@@ -688,7 +688,11 @@ final class DeviceStore {
             Task {
                 await mediaNotifier.notifyAboutSavedMedia(
                     at: output.primaryFileURLs,
-                    kind: .recording(copiedToClipboard: copiedToClipboard, clipCount: output.clips.count)
+                    kind: .recording(
+                        copiedToClipboard: copiedToClipboard,
+                        clipCount: output.clips.count,
+                        warning: output.warning
+                    )
                 )
             }
         case .failure(let error):
@@ -700,7 +704,7 @@ final class DeviceStore {
 
     private func showScreenRecordingFeedback(_ feedback: ScreenRecordingFeedback) {
         screenRecordingFeedback = feedback
-        let timeout: Duration = feedback.isSuccess ? .seconds(6) : .seconds(8)
+        let timeout: Duration = feedback.needsAttention ? .seconds(30) : .seconds(6)
 
         Task { [weak self, feedback] in
             try? await Task.sleep(for: timeout)

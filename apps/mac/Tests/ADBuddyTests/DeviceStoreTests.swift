@@ -425,7 +425,8 @@ final class DeviceStoreTests: XCTestCase {
         let recorder = TestRecorder([TestRecorder.clips("a.mp4", warning: "It ended early.")])
         recorder.endsByItself = false
         recorder.finishes = false
-        let (store, device) = try await makeRecordingStore(recorder)
+        let notifier = RecordingSessionNotifier()
+        let (store, device) = try await makeRecordingStore(recorder, notifier: notifier)
 
         store.startScreenRecording(of: device, options: taps)
         XCTAssertTrue(store.isPreparingScreenRecording(for: device))
@@ -449,6 +450,7 @@ final class DeviceStoreTests: XCTestCase {
         XCTAssertEqual(store.screenRecordingFeedback, .success(
             URL(fileURLWithPath: "/shots/a.mp4"), warning: "It ended early.", copiedToClipboard: true
         ))
+        await wait(for: "the notification") { await notifier.bodies == ["It ended early."] }
         XCTAssertNil(store.screenRecordingActivity)
         XCTAssertTrue(store.canStartScreenRecording(for: device))
     }
@@ -808,7 +810,9 @@ private struct TestMediaNotifier: SavedMediaNotifying {
 
 private actor RecordingSessionNotifier: SavedMediaNotifying {
     private(set) var fileGroups: [[URL]] = []
+    private(set) var bodies: [String] = []
     func notifyAboutSavedMedia(at fileURLs: [URL], kind: SavedMediaNotificationKind) async {
         fileGroups.append(fileURLs)
+        bodies.append(kind.body(for: fileURLs[0]))
     }
 }

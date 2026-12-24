@@ -113,6 +113,17 @@ final class MediaNotificationServiceTests: XCTestCase {
         XCTAssertFalse(MediaNotificationService.presentationOptions.contains(.sound))
     }
 
+    func testARecordingNotificationHasTheWarning() {
+        for (clipCount, title) in [(1, "Recording Saved with Warning"), (2, "Recording Clips Saved with Warning")] {
+            let content = MediaNotificationService.makeNotificationRequest(
+                for: URL(fileURLWithPath: "/tmp/clip.mp4"),
+                kind: .recording(copiedToClipboard: true, clipCount: clipCount, warning: "Show taps is still on.")
+            ).content
+            XCTAssertEqual(content.title, title)
+            XCTAssertEqual(content.body, "Show taps is still on.")
+        }
+    }
+
     func testUsesTheFirstVideoFrameForRecordingNotificationThumbnail() {
         let options = MediaNotificationService.notificationAttachmentOptions(
             for: .recording(copiedToClipboard: false)

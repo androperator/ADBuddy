@@ -27,7 +27,7 @@ struct ContentView: View {
                 }
 
                 if let feedback = deviceStore.screenRecordingFeedback,
-                   preferences.showSuccessFeedbackBanners || !feedback.isSuccess {
+                   preferences.showSuccessFeedbackBanners || feedback.needsAttention {
                     ScreenRecordingFeedbackBanner(feedback: feedback) {
                         deviceStore.clearScreenRecordingFeedback(ifMatching: feedback)
                     }
@@ -420,7 +420,9 @@ private struct ScreenshotFeedbackBanner: View {
                 Text(feedback.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    // What adb said is below the message.
+                    .lineLimit(feedback.isSuccess ? 2 : 12)
+                    .textSelection(.enabled)
             }
             Button("Dismiss", action: dismiss)
                 .buttonStyle(.borderless)
@@ -437,15 +439,17 @@ private struct ScreenRecordingFeedbackBanner: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: feedback.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(feedback.isSuccess ? .green : .orange)
+            Image(systemName: feedback.needsAttention ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .foregroundStyle(feedback.needsAttention ? .orange : .green)
             VStack(alignment: .leading, spacing: 2) {
                 Text(feedback.title)
                     .font(.subheadline.weight(.medium))
                 Text(feedback.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    // A warning can name a file in a hidden folder.
+                    .lineLimit(feedback.needsAttention ? 12 : 2)
+                    .textSelection(.enabled)
             }
             Button("Dismiss", action: dismiss)
                 .buttonStyle(.borderless)

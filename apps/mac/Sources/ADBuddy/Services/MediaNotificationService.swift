@@ -4,14 +4,14 @@ import Foundation
 
 enum SavedMediaNotificationKind: Sendable {
     case screenshot(copiedToClipboard: Bool)
-    case recording(copiedToClipboard: Bool, clipCount: Int = 1)
+    case recording(copiedToClipboard: Bool, clipCount: Int = 1, warning: String? = nil)
 
     var title: String {
         switch self {
         case .screenshot:
             "Screenshot Saved"
-        case .recording(_, let clipCount):
-            clipCount > 1 ? "Recording Clips Saved" : "Recording Saved"
+        case .recording(_, let clipCount, let warning):
+            (clipCount > 1 ? "Recording Clips Saved" : "Recording Saved") + (warning == nil ? "" : " with Warning")
         }
     }
 
@@ -21,7 +21,10 @@ enum SavedMediaNotificationKind: Sendable {
             copiedToClipboard
                 ? "\(fileURL.lastPathComponent) was copied to the clipboard."
                 : fileURL.lastPathComponent
-        case .recording(let copiedToClipboard, let clipCount):
+        // The app may have no window open that shows it.
+        case .recording(_, _, .some(let warning)):
+            warning
+        case .recording(let copiedToClipboard, let clipCount, nil):
             if clipCount > 1 {
                 copiedToClipboard
                     ? "Saved \(clipCount) recording clips and copied them to the clipboard."

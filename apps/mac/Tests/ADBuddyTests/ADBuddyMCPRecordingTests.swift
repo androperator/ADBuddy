@@ -61,7 +61,7 @@ final class ADBuddyMCPRecordingTests: XCTestCase {
         recorder.finishes = false
         let service = service(recorder)
         _ = try await start(service)
-        while (try? await start(service)) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try await wait { (try? await self.start(service)) != nil }
         recorder.finishes = true
     }
 
@@ -92,12 +92,20 @@ final class ADBuddyMCPRecordingTests: XCTestCase {
             await service.stopAllScreenRecordings()
             hasEnded = true
         }
-        while recorder.stopped < 2 { try await Task.sleep(for: .milliseconds(1)) }
+        try await wait { recorder.stopped == 2 }
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertFalse(hasEnded)
         recorder.saves = true
         await ending.value
         recorder.finishes = true
+    }
+
+    private func wait(until isDone: () async -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(10)
+        while await !isDone() {
+            guard ContinuousClock.now < end else { throw XCTestError(.timeoutWhileWaiting) }
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     private func start(_ service: ADBuddyMCPService, _ serial: String = "PHONE") async throws -> Data {

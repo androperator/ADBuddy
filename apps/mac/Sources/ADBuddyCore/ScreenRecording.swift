@@ -109,6 +109,14 @@ public enum ScreenRecordingFeedback: Equatable {
         return false
     }
 
+    /// Whether it says something that the user has to know, such as that taps are still shown.
+    public var needsAttention: Bool {
+        if case .success(_, warning: nil, _, _) = self {
+            return false
+        }
+        return true
+    }
+
     public var title: String {
         switch self {
         case .success(_, let warning, _, let clipCount):
