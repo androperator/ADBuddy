@@ -159,6 +159,8 @@ impl Engine<'_> {
         if !is_same {
             return Err(replaced(&found.avd, serial).into());
         }
+        // The last moment at which nothing has happened yet.
+        self.refuse_if_canceled()?;
         if let Some(idle) = idle {
             idle.let_run()?;
         }

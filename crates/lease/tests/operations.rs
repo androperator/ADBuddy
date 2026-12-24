@@ -864,8 +864,8 @@ fn cancels_anywhere(new: impl Fn() -> Situation, name: &str, operation: &Value) 
             assert!(late.len() <= 4 + settings, "{at}: {late:#?}");
             return;
         };
-        // Whatever began or ended is named, and not only told by a code.
-        if last[2] != first[2] && result["code"] == "CANCELED" {
+        // Whatever has changed is named, and not only told by a code.
+        if last != first && result["code"] == "CANCELED" {
             let details = &result["details"];
             let is_named = !details["lease"].is_null() || !details["avd"].is_null();
             assert!(is_named, "{at} | step {steps}: {result}");
@@ -906,6 +906,11 @@ fn nothing_begins_after_a_cancel_at_any_point() {
     cases.extend([
         (ready, "launched emulator", release(false)),
         (ready, "nothing", restart()),
+        (
+            "idle",
+            "other emulator",
+            start(json!({ "reuse": true, "developerOptions": true })),
+        ),
         ("idle", "other emulator", acquire(json!({}))),
         (expired, "launched emulator", acquire(taking)),
         (expired, "nothing", acquire(json!({ "reclaim": true }))),

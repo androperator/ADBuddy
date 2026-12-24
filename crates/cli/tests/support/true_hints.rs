@@ -211,6 +211,11 @@ impl Findings {
             assert_eq!(error.code, Code::LeaseHeld, "which lease? {at}");
         }
 
+        // Only a start that ran the emulator has its log.
+        let is_theirs = error.details.contains_key("log") && !error.details.contains_key("holder");
+        if operation["name"] == "start" && !is_theirs {
+            assert!(!hint.contains("emulator stop"), "whose emulator? {at}");
+        }
         if operation["name"] == "start" && own.is_some() {
             let is_new = it.world.has_emulator() && !had_emulator;
             assert!(named.is_some() || !is_new, "whose emulator? {at}");

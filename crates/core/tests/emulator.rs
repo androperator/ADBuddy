@@ -173,6 +173,19 @@ fn uses_a_running_emulator_only_if_asked() {
     let slow = fails(it.start_within(&reuse, 2), Code::EmulatorBootTimeout);
     assert_eq!(slow.details["serial"], "emulator-5554");
     assert!(!slow.details.contains_key("log"));
+
+    // Whoever cancels that has left nothing of their own.
+    fs::remove_file(it.path("calls")).unwrap();
+    let canceled = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !it.lines("calls").iter().any(|it| it.contains("getprop")) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            it.cancel.request();
+        });
+        fails(it.start(&reuse), Code::Canceled)
+    });
+    assert!(canceled.details.is_empty(), "{canceled:?}");
 }
 
 #[test]

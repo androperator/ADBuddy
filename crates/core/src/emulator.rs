@@ -403,6 +403,9 @@ impl Wait<'_> {
                 }
             }
             if self.session.cancel.is_requested() {
+                if self.child.is_none() {
+                    return Err(Error::new(Code::Canceled, "Canceled."));
+                }
                 let message = format!(
                     "Canceled, but the emulator for {} is still starting.",
                     self.avd.name

@@ -93,7 +93,10 @@ pub fn for_error(error: &Error) -> Option<String> {
     let says = |text: &str| hint.as_ref().is_some_and(|hint| hint.contains(text));
     let has_lease = details.contains_key("lease");
     // A start without a lease names the emulator's log.
-    let has_started = details.contains_key("avd") && details.contains_key("log");
+    let has_started = details.contains_key("avd")
+        && details.contains_key("log")
+        // By now it is someone else's.
+        && !details.contains_key("holder");
     // Any error may come after a lease was made, or an emulator started, and nothing else
     // would say so.
     let is_told = details.contains_key("leaseKept")
@@ -343,17 +346,29 @@ fn next_step(error: &Error) -> Option<String> {
                 names.stop()
             ));
         }
-        // Without a lease, the emulator is left as it is.
+        // Without a lease, the emulator is left as it is. If this did not start it, it may be
+        // someone else's.
+        Code::EmulatorBootTimeout if !details.contains_key("leaseKept") && !has("log") => {
+            return Some(format!(
+                "It may only need longer. Run `adbuddy emulator start {avd} --reuse \
+                 --boot-timeout 5m` once. If that fails too, use another AVD and report it to \
+                 the user. Stop it only if you started it, or the user says so."
+            ));
+        }
         Code::EmulatorBootTimeout if !details.contains_key("leaseKept") => {
             return Some(format!(
                 "It may only need longer. Run `adbuddy emulator start {avd} --reuse \
                  --boot-timeout 5m` once. If that fails too, run `adbuddy emulator stop {avd}` \
-                 and report the emulator's output, in details.log if you started it, to the user."
+                 and report details.log, the emulator's output, to the user."
             ));
         }
         Code::EmulatorBootTimeout => {
             "No lease was kept. Acquire again once with --boot-timeout 5m. If that fails too, use \
              another AVD and report details.log, the emulator's output, to the user."
+        }
+        Code::EmulatorStartFailed if !on("exited") && has("log") => {
+            "Read details.log, the emulator's output, for the cause. Run adbuddy devices to see \
+             what is running before you start it again."
         }
         Code::EmulatorStartFailed if !on("exited") => return None,
         Code::EmulatorStartFailed if on("leaseKept") => {
@@ -488,6 +503,12 @@ fn next_step(error: &Error) -> Option<String> {
                 "You still hold this lease. If you are done, run {}. To go on, run {}.",
                 names.stop(),
                 names.restart()
+            ));
+        }
+        Code::Canceled if has("avd") && !has("lease") && !has("log") => {
+            return Some(format!(
+                "The emulator goes on. To go on with it, run `adbuddy emulator start {avd} \
+                 --reuse`."
             ));
         }
         Code::Canceled if has("avd") && !has("lease") => {
