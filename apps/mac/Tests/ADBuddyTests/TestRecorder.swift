@@ -35,7 +35,7 @@ final class TestRecorder: ScreenRecording {
         while !endsByItself, !Task.isCancelled { await pause() }
         if Task.isCancelled { stopped += 1 }
         while !saves { await pause() }
-        onStage(.saved)
+        onStage(.saved(warning: try? result.get().warning))
         while !finishes { await pause() }
         return result
     }

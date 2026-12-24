@@ -124,6 +124,14 @@ final class MediaNotificationServiceTests: XCTestCase {
         }
     }
 
+    func testAFailureNotificationSaysWhy() {
+        let request = MediaNotificationService.makeFailureRequest("Show taps is still on.")
+        XCTAssertEqual(request.content.title, "Recording Failed")
+        XCTAssertEqual(request.content.body, "Show taps is still on.")
+        XCTAssertNil(request.content.sound)
+        XCTAssertTrue(request.content.categoryIdentifier.isEmpty, "There is no file to reveal")
+    }
+
     func testUsesTheFirstVideoFrameForRecordingNotificationThumbnail() {
         let options = MediaNotificationService.notificationAttachmentOptions(
             for: .recording(copiedToClipboard: false)

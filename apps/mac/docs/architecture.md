@@ -385,14 +385,16 @@ function.
 - **Stopping** closes the command's input. A recording cannot be thrown away: what was recorded
   is still saved, framed and shown.
 - **Quitting** stops the recording and waits up to 20 seconds until its clips are saved.
-  The command then draws the frames without the app, and no notification follows. If the app
+  If something went wrong with it, an alert says so before the app closes. The command then draws
+  the frames without the app, and nothing says when they are done. If the app
   crashes, the command's input closes too, with the same result. The MCP server does the same
   when its own input closes.
 - **Show taps** changes a setting of the device. If somebody else has leased the device,
   `DeviceStore` asks first, as for a mirror. The other choices record without taps, or not at
   all. The MCP server does not ask; an agent can name its own lease.
-- **Warnings** come with a saved recording, for example if a clip has no frame. They are shown
-  with it.
+- **Warnings** come with a saved recording, for example if a clip has no frame. The banner and
+  the notification have them, even if success banners are off. A failure has both too, because
+  a recording can be stopped from the menu bar with no window open.
 
 After a successful recording the clipboard receives all primary clips and one silent
 notification summarizes the session. Its Finder action selects all primary clips.

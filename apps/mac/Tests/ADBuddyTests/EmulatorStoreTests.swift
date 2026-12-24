@@ -213,6 +213,7 @@ final class EmulatorStoreTests: XCTestCase {
 
 private struct NoNotifier: SavedMediaNotifying {
     func notifyAboutSavedMedia(at fileURLs: [URL], kind: SavedMediaNotificationKind) async {}
+    func notifyAboutFailedRecording(_ message: String) async {}
 }
 
 private actor VirtualDevicePollingRunner: ProcessRunning {

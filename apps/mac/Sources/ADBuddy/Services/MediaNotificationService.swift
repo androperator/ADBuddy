@@ -40,6 +40,7 @@ enum SavedMediaNotificationKind: Sendable {
 
 protocol SavedMediaNotifying: Sendable {
     func notifyAboutSavedMedia(at fileURLs: [URL], kind: SavedMediaNotificationKind) async
+    func notifyAboutFailedRecording(_ message: String) async
 }
 
 enum MediaNotificationIdentifier {
@@ -75,6 +76,15 @@ final class MediaNotificationService: NSObject, SavedMediaNotifying, @unchecked 
 
     func notifyAboutSavedMedia(at fileURLs: [URL], kind: SavedMediaNotificationKind) async {
         guard let fileURL = fileURLs.first else { return }
+        await post(Self.makeNotificationRequest(for: fileURL, kind: kind, relatedFileURLs: fileURLs))
+    }
+
+    /// A recording can be stopped from the menu bar, with no window that says how it ended.
+    func notifyAboutFailedRecording(_ message: String) async {
+        await post(Self.makeFailureRequest(message))
+    }
+
+    private func post(_ request: UNNotificationRequest) async {
         AppLogger.notifications.info("Preparing saved media notification")
         guard await isAuthorizedToPostNotifications() else {
             AppLogger.notifications.info("Saved media notification was not authorized")
@@ -82,11 +92,19 @@ final class MediaNotificationService: NSObject, SavedMediaNotifying, @unchecked 
         }
 
         do {
-            try await notificationCenter.add(Self.makeNotificationRequest(for: fileURL, kind: kind, relatedFileURLs: fileURLs))
+            try await notificationCenter.add(request)
             AppLogger.notifications.info("Posted saved media notification")
         } catch {
             AppLogger.notifications.error("Could not post saved media notification: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    static func makeFailureRequest(_ message: String) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = "Recording Failed"
+        content.body = message
+        content.sound = nil
+        return UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
     }
 
     static func makeNotificationRequest(

@@ -65,7 +65,7 @@ pub fn run(args: &RecordArgs) -> Result<Value> {
     // Without a new one, there are no frames, but there is an answer.
     let cancel = cancel_on_signal().unwrap_or(prepared.cancel);
     let saved: Vec<_> = clips.iter().map(|clip| clip.to_string_lossy()).collect();
-    let _ = reply::tell("stopped", json!({ "ended": ended, "clips": saved }));
+    let _ = reply::tell("stopped", json!({ "ended": ended, "clips": saved, "warnings": warnings }));
     let clips = match framing {
         Some(framing) => recording::add_frames(clips, &framing, cancel, &mut warnings),
         None => clips.into_iter().map(Clip::from).collect(),

@@ -37,6 +37,8 @@ final class DeviceStore {
     private var screenRecordingTask: Task<Void, Never>?
     @ObservationIgnored
     private var recordingIsSaved = Milestone()
+    /// Why the last recording failed, or what went wrong with it besides frames.
+    private var recordingProblem: String?
     private var appActionDeviceSerials = Set<String>()
     private var deepLinkLaunchDeviceSerials = Set<String>()
     private var deviceSettingDeviceSerials = Set<String>()
@@ -327,7 +329,9 @@ final class DeviceStore {
         )
         let isSaved = Milestone()
         recordingIsSaved = isSaved
+        recordingProblem = nil
         screenRecordingTask = Task {
+            defer { isSaved.giveUp() }
             var result = await record(request, of: device, isSaved: isSaved)
             if case .failure(let error) = result, error.isAboutLease, !Task.isCancelled {
                 switch askAboutLease(device.displayName, error.message) {
@@ -342,7 +346,6 @@ final class DeviceStore {
                 }
                 result = await record(request, of: device, isSaved: isSaved)
             }
-            isSaved.giveUp()
             finishScreenRecording(with: result)
         }
     }
@@ -357,7 +360,8 @@ final class DeviceStore {
             case .started:
                 self?.screenRecordingActivity = .recording(device)
                 AppLogger.recording.info("Screen recording started")
-            case .saved:
+            case .saved(let warning):
+                self?.recordingProblem = warning
                 self?.screenRecordingActivity = .stopping(device)
                 isSaved.reach()
             }
@@ -365,12 +369,15 @@ final class DeviceStore {
     }
 
     /// Returns once every clip is safe. Frames are still drawn after the app has quit.
-    func stopScreenRecordingToQuit(atMost limit: Duration = .seconds(20)) async {
+    ///
+    /// The answer is what the user has to know, as nothing can tell them afterwards.
+    func stopScreenRecordingToQuit(atMost limit: Duration = .seconds(20)) async -> String? {
         guard let screenRecordingTask else {
-            return
+            return nil
         }
         screenRecordingTask.cancel()
         await recordingIsSaved.wait(atMost: limit)
+        return recordingProblem
     }
 
     func canStartScreenRecording(for device: AndroidDevice) -> Bool {
@@ -698,7 +705,10 @@ final class DeviceStore {
         case .failure(let error):
             // With a code, the message can hold private paths.
             AppLogger.recording.error("Screen recording failed: \(error.code ?? error.message, privacy: .public)")
+            recordingProblem = error.message
             showScreenRecordingFeedback(.failure(error.message))
+            let mediaNotifier = mediaNotifier
+            Task { await mediaNotifier.notifyAboutFailedRecording(error.message) }
         }
     }
 

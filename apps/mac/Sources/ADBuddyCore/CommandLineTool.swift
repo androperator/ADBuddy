@@ -77,11 +77,11 @@ public struct ScreenRecordingRequest: Sendable {
     }
 }
 
-public enum ScreenRecordingStage: Sendable {
+public enum ScreenRecordingStage: Equatable, Sendable {
     case started
     /// Every clip has its final name. Only the frames are missing, and they are drawn even if this
-    /// program quits.
-    case saved
+    /// program quits. The warning is for whoever does not wait for them.
+    case saved(warning: String?)
 }
 
 public protocol ScreenRecording: Sendable {
@@ -389,7 +389,7 @@ struct CommandLineReply: Sendable {
     var recordingStage: ScreenRecordingStage? {
         switch event {
         case "ready": .started
-        case "stopped": .saved
+        case "stopped": .saved(warning: Self.text(of: decoded(StoppedRecording.self)?.warnings ?? []))
         default: nil
         }
     }
@@ -397,15 +397,7 @@ struct CommandLineReply: Sendable {
     /// Nil if the line is not about a recording.
     var recording: ScreenRecordingResult? {
         if let failure { return .failure(failure) }
-        guard let saved = try? JSONDecoder().decode(Body<SavedRecording>.self, from: line).data,
-              !saved.clips.isEmpty else { return nil }
-        let warnings = saved.warnings.map { warning in
-            let name = warning.file.map { path in
-                // This one is still in a hidden folder.
-                warning.code == "CLIP_NOT_MOVED" ? path : URL(fileURLWithPath: path).lastPathComponent
-            }
-            return name.map { "\($0): \(warning.message)" } ?? warning.message
-        }
+        guard let saved = decoded(SavedRecording.self), !saved.clips.isEmpty else { return nil }
         return .success(ScreenRecordingCaptureOutput(
             clips: saved.clips.map { clip in
                 ScreenRecordingClip(
@@ -413,8 +405,23 @@ struct CommandLineReply: Sendable {
                     originalFileURL: clip.original.map { URL(fileURLWithPath: $0) }
                 )
             },
-            warning: warnings.isEmpty ? nil : warnings.joined(separator: " ")
+            warning: Self.text(of: saved.warnings)
         ))
+    }
+
+    private static func text(of warnings: [RecordingWarning]) -> String? {
+        let texts = warnings.map { warning in
+            let name = warning.file.map { path in
+                // This one is still in a hidden folder.
+                warning.code == "CLIP_NOT_MOVED" ? path : URL(fileURLWithPath: path).lastPathComponent
+            }
+            return name.map { "\($0): \(warning.message)" } ?? warning.message
+        }
+        return texts.isEmpty ? nil : texts.joined(separator: " ")
+    }
+
+    private func decoded<Content: Decodable>(_ content: Content.Type) -> Content? {
+        try? JSONDecoder().decode(Body<Content>.self, from: line).data
     }
 
     /// The process that has a mirror's window. Nil if the line is about something else.
@@ -465,13 +472,16 @@ struct CommandLineReply: Sendable {
             let output: String
             let original: String?
         }
-        struct Warning: Decodable {
-            let code: String
-            let message: String
-            let file: String?
-        }
         let clips: [Clip]
-        let warnings: [Warning]
+        let warnings: [RecordingWarning]
+    }
+
+    private struct StoppedRecording: Decodable { let warnings: [RecordingWarning] }
+
+    private struct RecordingWarning: Decodable {
+        let code: String
+        let message: String
+        let file: String?
     }
 
     private struct SavedScreenshot: Decodable {

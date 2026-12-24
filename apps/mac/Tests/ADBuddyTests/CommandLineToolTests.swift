@@ -320,6 +320,9 @@ final class CommandLineToolTests: XCTestCase {
         return (stages, result)
     }
 
+    /// Known before the frames are drawn, unlike the other warning in the saved answer.
+    private static let endedEarly = "The recording ended early: PHONE1 was disconnected, or stopped sending its screen."
+
     func testRecordsWithTheOptionsAndGivesEveryClip() async throws {
         try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/record.jsonl""#)
         let framed = ScreenRecordingFramingOptions(addsFrame: true, overlaysDeviceDetails: true)
@@ -337,7 +340,7 @@ final class CommandLineToolTests: XCTestCase {
             (request(access: .controlDespiteLease, lease: "abc"), ""),
         ] {
             let (stages, result) = await Self.record(tool, request)
-            XCTAssertEqual(stages, [.started, .saved])
+            XCTAssertEqual(stages, [.started, .saved(warning: Self.endedEarly)])
             let output = try result.get()
             let base = "/shots/Pixel-9_2026-12-25_093005_042_0"
             XCTAssertEqual(output.clips, [
@@ -346,7 +349,7 @@ final class CommandLineToolTests: XCTestCase {
                 .init(primaryFileURL: URL(fileURLWithPath: base + "2.mp4"), originalFileURL: nil),
             ])
             XCTAssertEqual(output.savedFileURLs.count, 3)
-            XCTAssertEqual(output.warning, "The recording ended early: PHONE1 was disconnected, or stopped sending its screen. "
+            XCTAssertEqual(output.warning, Self.endedEarly + " "
                 + "Pixel-9_2026-12-25_093005_042_02.mp4: The clip has no frame: adbuddy-media stopped without an answer.")
             XCTAssertEqual(try text("arguments"), "record\n--sdk=/my sdk\n--device=-S 1\n--folder=/my shots\n"
                 + "--bit-rate=12\n--scale=50\n" + options)
@@ -360,7 +363,7 @@ final class CommandLineToolTests: XCTestCase {
              [ScreenRecordingStage.started]),
             (#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"RECORDING_FAILED","message":"Nothing.","details":{"showTaps":"Show taps is still on.","recorderOutput":" gone "}}}'; exit 1"#,
              .init(code: "RECORDING_FAILED", message: "Nothing.\n\nShow taps is still on.\n\ngone"), []),
-            (#"head -n 2 "$contract/record.jsonl"; exit 3"#, .recordingStopped, [.started, .saved]),
+            (#"head -n 2 "$contract/record.jsonl"; exit 3"#, .recordingStopped, [.started, .saved(warning: Self.endedEarly)]),
             (#"echo '{"protocolVersion":1,"ok":true,"data":{"clips":[],"warnings":[]}}'"#, .recordingStopped, []),
         ] {
             try write(script)
@@ -397,7 +400,7 @@ final class CommandLineToolTests: XCTestCase {
         try await wait(for: "started")
         recording.cancel()
         let (stages, result) = await recording.value
-        XCTAssertEqual(stages, [.started, .saved])
+        XCTAssertEqual(stages, [.started, .saved(warning: Self.endedEarly)])
         XCTAssertEqual(try result.get().clips.count, 2)
     }
 

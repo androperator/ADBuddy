@@ -26,12 +26,23 @@ struct ADBuddyApp: App {
         _apkInstallationStore = State(initialValue: APKInstallationStore())
         // Not from a window: the menu bar item can record and mirror without one.
         appDelegate.prepareToQuit = {
-            async let recording: Void = deviceStore.stopScreenRecordingToQuit()
+            async let recording = deviceStore.stopScreenRecordingToQuit()
             async let mirrors: Void = deviceStore.mirrors.stopAll()
             await desktopHeadUnit.stopAll()
-            _ = await (recording, mirrors)
+            await mirrors
+            if let problem = await recording {
+                Self.tell("There Was a Problem With Your Recording", problem)
+            }
         }
         AppLogger.lifecycle.info("ADBuddy launch requested")
+    }
+
+    private static func tell(_ title: String, _ text: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     var body: some Scene {

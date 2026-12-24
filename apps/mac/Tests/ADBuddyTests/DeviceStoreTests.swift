@@ -469,10 +469,12 @@ final class DeviceStoreTests: XCTestCase {
 
     func testAFailedRecordingSaysWhyAndAllowsAnother() async throws {
         let recorder = TestRecorder([.failure(.init(code: "RECORDING_FAILED", message: "No picture.")), TestRecorder.clips("a.mp4")])
-        let (store, device) = try await makeRecordingStore(recorder)
+        let notifier = RecordingSessionNotifier()
+        let (store, device) = try await makeRecordingStore(recorder, notifier: notifier)
         store.startScreenRecording(of: device, options: .default)
         await waitForScreenRecordingFeedback(in: store)
         XCTAssertEqual(store.screenRecordingFeedback, .failure("No picture."))
+        await wait(for: "the notification") { await notifier.bodies == ["No picture."] }
         store.startScreenRecording(of: device, options: .default)
         await wait(for: "the second recording") { store.screenRecordingFeedback?.isSuccess == true }
     }
@@ -510,28 +512,42 @@ final class DeviceStoreTests: XCTestCase {
     }
 
     func testQuittingWaitsForTheClipsButNotForTheFrames() async throws {
-        let recorder = TestRecorder([TestRecorder.clips("a.mp4")])
+        let recorder = TestRecorder([TestRecorder.clips("a.mp4", warning: "Taps are still shown.")])
         recorder.endsByItself = false
         recorder.saves = false
         recorder.finishes = false
         let (store, device) = try await makeRecordingStore(recorder)
-        await store.stopScreenRecordingToQuit()
+        let nothing = await store.stopScreenRecordingToQuit()
+        XCTAssertNil(nothing)
         store.startScreenRecording(of: device, options: .default)
         await wait(for: "the recording") { store.hasActiveScreenRecording }
 
         var hasQuit = false
         let quitting = Task {
-            await store.stopScreenRecordingToQuit()
+            let problem = await store.stopScreenRecordingToQuit()
             hasQuit = true
+            return problem
         }
         await wait(for: "the request to stop") { recorder.stopped == 1 }
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertFalse(hasQuit)
         recorder.saves = true
-        await quitting.value
+        // The frames are not done, so nothing else has said it.
+        let problem = await quitting.value
+        XCTAssertEqual(problem, "Taps are still shown.")
         XCTAssertNil(store.screenRecordingFeedback)
         recorder.finishes = true
         await waitForScreenRecordingFeedback(in: store)
+    }
+
+    func testQuittingWhileNothingIsRecordedYetSaysWhyAtOnce() async throws {
+        let recorder = TestRecorder([.failure(.init(code: "RECORDING_FAILED", message: "Taps are still shown."))])
+        let (store, device) = try await makeRecordingStore(recorder)
+        store.startScreenRecording(of: device, options: .default)
+        let start = ContinuousClock.now
+        let problem = await store.stopScreenRecordingToQuit()
+        XCTAssertEqual(problem, "Taps are still shown.")
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
     }
 
     func testQuittingGivesUpOnClipsThatNeverCome() async throws {
@@ -540,7 +556,7 @@ final class DeviceStoreTests: XCTestCase {
         let (store, device) = try await makeRecordingStore(recorder)
         store.startScreenRecording(of: device, options: .default)
         await wait(for: "the recording") { store.hasActiveScreenRecording }
-        await store.stopScreenRecordingToQuit(atMost: .milliseconds(20))
+        _ = await store.stopScreenRecordingToQuit(atMost: .milliseconds(20))
         recorder.saves = true
         await waitForScreenRecordingFeedback(in: store)
     }
@@ -806,6 +822,7 @@ private final class RecordingMediaFinderRevealer: MediaFinderRevealing {
 
 private struct TestMediaNotifier: SavedMediaNotifying {
     func notifyAboutSavedMedia(at fileURLs: [URL], kind: SavedMediaNotificationKind) async {}
+    func notifyAboutFailedRecording(_ message: String) async {}
 }
 
 private actor RecordingSessionNotifier: SavedMediaNotifying {
@@ -814,5 +831,9 @@ private actor RecordingSessionNotifier: SavedMediaNotifying {
     func notifyAboutSavedMedia(at fileURLs: [URL], kind: SavedMediaNotificationKind) async {
         fileGroups.append(fileURLs)
         bodies.append(kind.body(for: fileURLs[0]))
+    }
+
+    func notifyAboutFailedRecording(_ message: String) async {
+        bodies.append(message)
     }
 }
