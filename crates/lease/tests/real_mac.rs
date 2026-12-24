@@ -368,6 +368,17 @@ fn an_emulator_is_started_restarted_and_stopped() {
     let held = sdk.acquire(HOUR, LONG).unwrap_err();
     assert_eq!(held.code(), Code::LeaseHeld);
 
+    // Without the program nothing could be started again, so nothing is stopped.
+    let program = sdk
+        .root
+        .join("emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless");
+    let aside = program.with_extension("aside");
+    std::fs::rename(&program, &aside).unwrap();
+    let missing = sdk.engine().restart(&ready.lease, &Start::default());
+    assert_eq!(missing.unwrap_err().code(), Code::AndroidSdkToolMissing);
+    assert_eq!(sdk.android.emulator().unwrap().1, pid);
+    std::fs::rename(&aside, &program).unwrap();
+
     let again = sdk
         .engine()
         .restart(&ready.lease, &Start::default())

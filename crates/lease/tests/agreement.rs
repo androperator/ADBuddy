@@ -807,6 +807,7 @@ fn compare(scenarios: &[Value], reasons: [usize; 2]) {
                 scenarios.len()
             );
         }
+        println!("{version} differs on purpose: {explained:?}");
         // A reason that no longer occurs has to go. A share may lack a rare one.
         let reasons = if version == "0.4.0" { 10 } else { 7 };
 }

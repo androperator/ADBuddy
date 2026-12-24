@@ -233,6 +233,12 @@ fn differs_from_the_older_tool_on_purpose() {
     assert_eq!(it.run(&recover())["ok"]["recovered"], true);
     assert_eq!(it.records(), json!({}));
 
+    // A deleted AVD's emulator may only be known to adb. While it runs, so does the record.
+    let gone = json!({ "avdList": [] });
+    let it = situation("stopping lease, adopted", UNNAMED, gone);
+    assert_eq!(it.run(&release(true))["code"], "LEASE_NOT_GONE");
+    assert_eq!(it.records()["P.json"]["state"], "stopping");
+
     // A deleted AVD's record goes once the launcher has, as another AVD's does.
     let left = "only something the launch left";
     let it = situation("failed lease, seen launch", left, json!({ "avdList": [] }));
@@ -647,4 +653,51 @@ fn only_harmless_emulator_options_are_passed_on() {
     for options in refused {
         assert_eq!(start(options), (Err(Code::LeaseOptionRefused), vec![]));
     }
+}
+
+/// A look may find nothing while a program changes into another, or not be possible at all.
+#[test]
+fn one_bad_look_does_not_end_a_boot() {
+    for (part, value) in [("processes", json!([])), ("faults", json!(["ps", "adb"]))] {
+        let it = free(json!({}));
+        let was = std::cell::RefCell::new(None);
+        let seen = std::rc::Rc::new(std::cell::Cell::new(false));
+        let is_seen = seen.clone();
+        it.world.on_sleep.replace(Some(Box::new(move |world| {
+            let seconds = world.elapsed().as_secs_f64();
+            if seconds >= 9.0 && was.borrow().is_none() {
+                was.replace(Some(world.replace(part, value.clone())));
+            } else if seconds > 9.0 && !is_seen.replace(true) {
+                let was = was.borrow().clone().unwrap();
+                world.replace(part, was);
+            }
+        })));
+        let result = it.run(&acquire(json!({})));
+        assert!(result["ok"]["lease"].is_string(), "{part}: {result}");
+        assert!(seen.get());
+    }
+}
+
+/// What makes a new start impossible has to come up before the old emulator is stopped.
+#[test]
+fn a_restart_that_cannot_work_stops_nothing() {
+    let it = situation("ready lease, adopted", "other emulator", json!({}));
+    let start = Start {
+        options: vec!["-wipe-data".into()],
+        ..Start::default()
+    };
+    let error = it.engine().restart(LEASE, &start).unwrap_err();
+    assert_eq!(error.code(), Code::LeaseOptionRefused);
+
+    let it = situation(
+        "ready lease, adopted",
+        "other emulator",
+        json!({ "faults": ["programs"] }),
+    );
+    let before = it.records();
+    assert_eq!(it.run(&restart())["code"], "ADB_QUERY_FAILED");
+    let take = acquire(json!({ "reclaim": true }));
+    assert_eq!(it.run(&take)["code"], "LEASE_HELD");
+    assert_eq!(it.records(), before);
+    assert_eq!(it.world.events(), [""; 0]);
 }

@@ -85,6 +85,11 @@ impl Simulation {
         !self.list("emulators").is_empty()
     }
 
+    /// Changes part of the world, and returns what it was.
+    pub fn replace(&self, part: &str, value: Value) -> Value {
+        std::mem::replace(&mut self.world.borrow_mut()[part], value)
+    }
+
     /// The groups of the processes that run an AVD.
     pub fn groups(&self) -> BTreeSet<u64> {
         self.list("processes")
@@ -102,19 +107,29 @@ impl Simulation {
         }
     }
 
-    fn check_lock_is(&self, held: bool) {
+    fn is_locked(&self) -> bool {
         // Asked of the kernel, because `Store::lock` also finds out who holds it.
-        let Ok(lock) = File::open(self.store.root().join("fleet.lock")) else {
-            return assert!(!held);
-        };
-        let is_held = matches!(lock.try_lock(), Err(TryLockError::WouldBlock));
-        assert_eq!(is_held, held);
+        File::open(self.store.root().join("fleet.lock"))
+            .is_ok_and(|lock| matches!(lock.try_lock(), Err(TryLockError::WouldBlock)))
+    }
+
+    fn check_lock_is_held(&self) {
+        assert!(self.is_locked());
+    }
+
+    fn check_lock_is_free(&self) {
+        // Another test that starts a program shares every open file with it for a moment.
+        let give_up = std::time::Instant::now() + Duration::from_secs(5);
+        while self.is_locked() {
+            assert!(std::time::Instant::now() < give_up, "the lock is held");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Whoever comes next has to find that this was being stopped, or they might give it
     /// to someone. So this must be on disk, and the lock held, before anything is sent.
     fn check_stop_is_on_record(&self, is_target: impl Fn(&Value) -> bool) {
-        self.check_lock_is(true);
+        self.check_lock_is_held();
         let records = self.store.read().unwrap().valid;
         assert!(records.iter().any(|stored| {
             let record = stored.record.to_json();
@@ -195,7 +210,7 @@ fn is(value: &Value) -> bool {
 
 impl World for Simulation {
     fn prepare(&self, _: Option<&Cancel>) -> Result<()> {
-        self.check_lock_is(false);
+        self.check_lock_is_free();
         self.check("server").map_err(Error::CannotTell)
     }
 
@@ -253,7 +268,7 @@ impl World for Simulation {
         // The wait for a boot also looks without the lock, and then again with it.
         let events = self.events.borrow();
         if !events.iter().any(|event| event.starts_with("launch")) {
-            self.check_lock_is(true);
+            self.check_lock_is_held();
         }
         self.check("avds")?;
         let avd = |avd: Value| Avd {
@@ -333,6 +348,7 @@ impl World for Simulation {
 
     fn emulator_programs(&self, options: &[String]) -> Result<(String, String)> {
         self.step();
+        self.check("programs").map_err(Error::CannotTell)?;
         let suffix = if options.iter().any(|option| option == "-no-window") {
             "-headless"
         } else {
