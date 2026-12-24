@@ -341,6 +341,7 @@ fn describes_itself() {
             "screenshot",
             "emulator",
             "lease",
+            "guard",
             "version",
             "capabilities"
         ])

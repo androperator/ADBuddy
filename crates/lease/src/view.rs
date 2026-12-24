@@ -310,9 +310,10 @@ impl<'a> View<'a> {
         Ok(self.emulator_process(place, names)?.identity == identity)
     }
 
-    /// What an emulator is marked with, and its boot ID. The mark is read first, so that a
-    /// restart in between shows. A missing boot ID does not hide the mark, which counts first.
-    pub(crate) fn mark_and_boot(&self, serial: &str) -> Seen<(String, Seen<String>)> {
+    /// What an emulator is marked with, its boot ID and its connection to adb. The mark is read
+    /// first, so that a restart in between shows. A missing boot ID does not hide the mark, which
+    /// counts first.
+    pub(crate) fn mark_and_boot(&self, serial: &str) -> Seen<(String, Seen<String>, u64)> {
         let command = format!("cat {MARKER} 2>/dev/null; echo {BETWEEN}; cat {BOOT_ID}");
         let output = self.world.shell(serial, &command);
         let output = output.map_err(|reason| CannotTell::Guest {
@@ -322,7 +323,7 @@ impl<'a> View<'a> {
         let text = String::from_utf8_lossy(&output.stdout);
         let (mark, boot) = text.split_once(BETWEEN).unwrap_or((&text, ""));
         let boot = boot_id(serial, boot, output.exit_code);
-        Ok((mark.trim().into(), boot))
+        Ok((mark.trim().into(), boot, output.transport))
     }
 
     /// Changes each time Android starts, but not when a snapshot is loaded.

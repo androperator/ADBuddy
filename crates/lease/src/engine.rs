@@ -8,6 +8,7 @@ use std::time::Duration;
 use adbuddy_core::process::Cancel;
 use serde::Serialize;
 
+use crate::acquire::RETRY;
 use crate::error::Refusal;
 use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Gone, Held, NotOurs, Waivers};
 use crate::records::{Kind, LeaseState, Owner, Place, Record, Session, name_key};
@@ -16,6 +17,11 @@ use crate::time::Time;
 use crate::view::{CannotTell, Seen};
 use crate::world::World;
 use crate::{Code, Error, Result};
+
+/// How long a phone may take to restart.
+const PHONE_BACK: Duration = Duration::from_secs(120);
+/// How long an emulator may take to restart its adb. Restarting itself ends its lease.
+const EMULATOR_BACK: Duration = Duration::from_secs(30);
 
 pub struct Engine<'a> {
     pub world: &'a dyn World,
@@ -28,6 +34,9 @@ pub struct Engine<'a> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Checked {
+    /// The connection that confirmed it, for `adb -t`.
+    #[serde(skip)]
+    pub transport: u64,
     pub lease: String,
     pub avd: String,
     pub serial: String,
@@ -43,6 +52,16 @@ pub struct Renewed {
     pub avd: String,
     #[serde(flatten)]
     pub expires: Expiry,
+}
+
+/// The device that a lease allows a command on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Permit {
+    pub serial: String,
+    /// Its connection, for `adb -t`. If the device goes and another gets its serial, adb
+    /// refuses the number.
+    pub transport: u64,
+    pub is_phone: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -154,7 +173,7 @@ impl Engine<'_> {
         }
         // It is this lease's emulator. If Android does not answer, it hangs, and only the
         // holder can do something about that.
-        let (mark, boot_id) = fleet.view.mark_and_boot(&place.serial).map_err(own)?;
+        let (mark, boot_id, transport) = fleet.view.mark_and_boot(&place.serial).map_err(own)?;
         if mark != lease {
             return Err(Refusal::new(
                 Code::LeaseMarkerMismatch,
@@ -179,12 +198,50 @@ impl Engine<'_> {
             return Err(expired(lease, place).into());
         }
         Ok(Checked {
+            transport,
             lease: lease.into(),
             avd: held.avd.clone(),
             serial: place.serial.clone(),
             boot_id,
             expires,
         })
+    }
+
+    /// As [`Engine::check`] or [`Engine::check_phone`], for one command on the device, which
+    /// should then use only this connection. `device` is a serial that adb lists.
+    pub fn permit(&self, lease: &str, device: Option<&str>) -> Result<Permit> {
+        if self.phone_of(lease)?.is_some() {
+            return self.permit_phone(lease, device);
+        }
+        let checked = self.check(lease, device, &[])?;
+        Ok(Permit {
+            serial: checked.serial,
+            transport: checked.transport,
+            is_phone: false,
+        })
+    }
+
+    /// As [`Engine::permit`], but gives a device that may only be restarting some time to come
+    /// back. The time is short, because nobody can tell whether it will.
+    pub fn permit_when_back(&self, lease: &str, device: Option<&str>) -> Result<Permit> {
+        let limit = match self.phone_of(lease)? {
+            Some(_) => PHONE_BACK,
+            None => EMULATOR_BACK,
+        };
+        let end = self.world.elapsed() + limit;
+        let mut pause = Duration::from_secs(1);
+        loop {
+            let error = match self.permit(lease, device) {
+                Err(error) if may_pass(error.code()) => error,
+                done => return done,
+            };
+            let left = end.saturating_sub(self.world.elapsed());
+            if left.is_zero() {
+                return Err(error);
+            }
+            self.pause(left.min(pause))?;
+            pause = (pause * 2).min(RETRY);
+        }
     }
 
     /// Also brings back an expired lease that nobody has taken over.
@@ -315,6 +372,14 @@ fn ready_session(record: &Record) -> Option<&Session> {
         } => Some(session),
         _ => None,
     }
+}
+
+/// Whether this is what a device causes that is just restarting, or its adb.
+fn may_pass(code: Code) -> bool {
+    matches!(
+        code,
+        Code::PhoneNotConnected | Code::AdbQueryFailed | Code::LeaseBootUnconfirmed
+    )
 }
 
 pub(crate) fn expired(lease: &str, place: &Place) -> Refusal {

@@ -13,10 +13,14 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 use adbuddy_lease::time::Time;
 use serde_json::{Value, json};
 use situations::*;
+
+/// Takes the situations one by one: all at once, they would fill the memory.
+type Add<'a> = &'a mut dyn FnMut(Value);
 
 fn operations() -> Vec<Value> {
     vec![
@@ -96,8 +100,7 @@ fn circumstances() -> Vec<(&'static str, Value)> {
 }
 
 /// Every record with every device, in every circumstance.
-fn scenarios(operations: &[Value], circumstances: &[(&str, Value)]) -> Vec<Value> {
-    let mut scenarios = Vec::new();
+fn scenarios(operations: &[Value], circumstances: &[(&str, Value)], add: Add) {
     let singles = records()
         .into_iter()
         .map(|(name, record)| (name, json!({ "P": record })));
@@ -123,7 +126,7 @@ fn scenarios(operations: &[Value], circumstances: &[(&str, Value)]) -> Vec<Value
                     {
                         continue;
                     }
-                    scenarios.push(json!({
+                    add(json!({
                         "name": name,
                         "records": records,
                         "world": world(&device, changes.clone()),
@@ -133,10 +136,9 @@ fn scenarios(operations: &[Value], circumstances: &[(&str, Value)]) -> Vec<Value
             }
         }
     }
-    scenarios
 }
 
-fn starts_and_stops() -> Vec<Value> {
+fn starts_and_stops(add: Add) {
     let start = |changes: Value| {
         // The old version takes a running emulator without being told to.
         let mut operation = json!({
@@ -149,7 +151,7 @@ fn starts_and_stops() -> Vec<Value> {
     };
     let mut circumstances = circumstances();
     circumstances.retain(|(name, _)| !name.contains("marker") && !name.contains("SDK"));
-    let mut scenarios = scenarios(
+    scenarios(
         &[
             start(json!({})),
             start(json!({ "lease": LEASE })),
@@ -157,6 +159,7 @@ fn starts_and_stops() -> Vec<Value> {
             json!({ "name": "stop", "serial": "emulator-5556" }),
         ],
         &circumstances,
+        add,
     );
     let nothing = json!({ "processes": [], "emulators": [] });
     let leased = records()
@@ -184,7 +187,7 @@ fn starts_and_stops() -> Vec<Value> {
                     "launchPlan": launch_plan(&changes),
                     "faults": fault.into_iter().collect::<Vec<_>>(),
                 });
-                scenarios.push(json!({
+                add(json!({
                     "name": format!("a start that {plan}, {fault:?} fails"),
                     "records": records, "world": world(&nothing, changes),
                     "operation": start(asked),
@@ -192,12 +195,11 @@ fn starts_and_stops() -> Vec<Value> {
             }
         }
     }
-    scenarios
 }
 
 #[test]
 fn starts_and_stops_as_the_published_versions_do() {
-    compare(&starts_and_stops(), [13, 10]);
+    compare(|add| starts_and_stops(add), [13, 10]);
 }
 
 /// What may happen between asking for an emulator and having it.
@@ -233,7 +235,7 @@ fn plans() -> Vec<(&'static str, Value)> {
     ]
 }
 
-fn beginnings() -> Vec<Value> {
+fn beginnings(add: Add) {
     let ask = |changes: Value| {
         let mut operation = json!({ "name": "acquire" });
         for (key, value) in changes.as_object().unwrap() {
@@ -248,7 +250,7 @@ fn beginnings() -> Vec<Value> {
         "the marker cannot be written",
         json!({ "faults": ["writeMarker"] }),
     ));
-    let mut scenarios = scenarios(
+    scenarios(
         &[
             restart.clone(),
             ask(json!({ "avd": "p" })),
@@ -258,6 +260,7 @@ fn beginnings() -> Vec<Value> {
             ask(json!({})),
         ],
         &circumstances,
+        add,
     );
 
     let records = records();
@@ -266,7 +269,7 @@ fn beginnings() -> Vec<Value> {
     let device = |name: &str| devices.iter().find(|(it, _)| it == name).unwrap().1.clone();
     let mut add =
         |name: String, records: Value, device: &Value, changes: Value, operation: &Value| {
-            scenarios.push(json!({
+            add(json!({
                 "name": name, "records": records, "world": world(device, changes),
                 "operation": operation,
             }));
@@ -427,11 +430,10 @@ fn beginnings() -> Vec<Value> {
         json!({}),
         &paused,
     );
-    scenarios
 }
 
 /// `N` is a new name.
-fn changes_of_avds() -> Vec<Value> {
+fn changes_of_avds(add: Add) {
     let new = ["/avds/N.ini", "/avds/N.avd"];
     let mut circumstances = circumstances();
     circumstances.retain(|(name, _)| !name.contains("marker") && !name.contains("SDK"));
@@ -465,32 +467,33 @@ fn changes_of_avds() -> Vec<Value> {
         changes["missing"] = missing.into();
         changes["sdkFilesWhole"] = true.into();
     }
-    let mut all = scenarios(
+    scenarios(
         &[
             json!({ "name": "create", "avd": "P" }),
             json!({ "name": "create", "avd": "P", "replace": true }),
             json!({ "name": "delete", "avd": "P" }),
         ],
         &circumstances,
+        add,
     );
     // Little about the other AVD matters to these.
     circumstances.retain(|(name, _)| {
         ["", "adb is down", "the Mac's boot cannot be read"].contains(name)
             || name.contains("new name")
     });
-    all.extend(scenarios(
+    scenarios(
         &[
             json!({ "name": "create", "avd": "N" }),
             json!({ "name": "create", "avd": "N", "replace": true }),
         ],
         &circumstances,
-    ));
-    all
+        add,
+    );
 }
 
 #[test]
 fn changes_avds_as_the_published_versions_do() {
-    compare(&changes_of_avds(), [7, 5]);
+    compare(|add| changes_of_avds(add), [7, 5]);
 }
 
 fn run_old(version: &str, scenarios: &[Value]) -> Vec<Value> {
@@ -875,6 +878,12 @@ fn keeps_leases(scenario: &Value, new: &Value) -> bool {
 /// The old version takes the AVD for one that nothing runs, and removes its records. So the
 /// new one may keep some of them, and say why, or end the launch that is still there.
 fn sees_renamed_emulator(scenario: &Value, old: &Value, new: &Value) -> bool {
+    if scenario["operation"]["name"] == "status" {
+        let mut expected = old.clone();
+        let state = &mut expected["result"]["ok"]["avds"][0]["state"];
+        let was = std::mem::replace(state, "unleased-running".into());
+        return was == "free" && expected == *new;
+    }
     let is_launch_ended = scenario["operation"]["name"] == "recover"
         && scenario["records"]["P"]["launch"]["phase"] == "exec-failed"
         && new["events"] == json!(["SIGTERM 2000"]);
@@ -1029,17 +1038,22 @@ fn explain_check(scenario: &Value, old: &Value, new: &Value) -> bool {
         return false;
     };
     let session = &lease["session"];
-    let is_own = own["pid"] == session["process"]["pid"] && own["avd"] == lease["avd"];
-    let is_confirmed = is_own && own["marker"] == LEASE && own["bootId"] == session["bootId"];
+    // The lease may know the AVD by another name for the same folder.
+    let avds = scenario["world"]["avdList"].as_array().unwrap();
+    let runs_leased_avd = avds
+        .iter()
+        .any(|avd| avd["name"] == own["avd"] && avd["path"] == lease["path"]);
+    let is_own = own["pid"] == session["process"]["pid"] && runs_leased_avd;
+    let answers = own["guestHangs"] != true && own["offline"] != true;
+    let is_confirmed =
+        is_own && answers && own["marker"] == LEASE && own["bootId"] == session["bootId"];
     match new["result"]["code"].as_str() {
         None => is_confirmed,
         Some("LEASE_EXPIRED") => is_confirmed && lease["expiresAt"] == RECENT,
-        Some("LEASE_BOOT_UNCONFIRMED") => is_own && own["guestHangs"] == true,
-        Some("LEASE_MARKER_MISMATCH") => {
-            is_own && own["guestHangs"] != true && own["marker"] != LEASE
-        }
+        Some("LEASE_BOOT_UNCONFIRMED") => is_own && !answers,
+        Some("LEASE_MARKER_MISMATCH") => is_own && answers && own["marker"] != LEASE,
         Some("LEASE_REBOOTED") => {
-            is_own && own["marker"] == LEASE && own["bootId"] != session["bootId"]
+            is_own && answers && own["marker"] == LEASE && own["bootId"] != session["bootId"]
         }
         _ => false,
     }
@@ -1191,30 +1205,45 @@ fn explain_beginning(scenario: &Value, old: &Value, new: &Value) -> Option<&'sta
     None
 }
 
-/// Splits the work, because there are thousands of situations.
-fn in_parallel<T: Send>(scenarios: &[Value], run: impl Fn(&[Value]) -> Vec<T> + Sync) -> Vec<T> {
-    let workers = std::thread::available_parallelism().map_or(4, |count| count.get().min(8));
+/// What each version did in some situations.
+struct Outcomes {
+    new: Vec<Value>,
+    old: [Vec<Value>; 2],
+}
+
+const VERSIONS: [&str; 2] = ["0.4.0", "0.4.1"];
+
+/// Uses half of the computer, whatever the number of tests that call this at once.
+fn run_all(batch: &[Value]) -> Vec<Outcomes> {
+    static ONE_BATCH: Mutex<()> = Mutex::new(());
+    let _turn = ONE_BATCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let workers = std::thread::available_parallelism().map_or(2, |count| count.get().div_ceil(2));
     std::thread::scope(|scope| {
-        let parts: Vec<_> = scenarios
-            .chunks(scenarios.len().div_ceil(workers))
-            .map(|part| scope.spawn(|| run(part)))
+        let parts: Vec<_> = batch
+            .chunks(batch.len().div_ceil(workers))
+            .map(|part| {
+                scope.spawn(|| Outcomes {
+                    new: part.iter().map(simulation::run).collect(),
+                    old: VERSIONS.map(|version| run_old(version, part)),
+                })
+            })
             .collect();
-        parts
-            .into_iter()
-            .flat_map(|part| part.join().unwrap())
-            .collect()
+        let parts = parts.into_iter();
+        parts.map(|part| part.join().unwrap()).collect()
     })
 }
 
 #[test]
 fn deals_with_leases_as_the_published_versions_do() {
-    let scenarios = scenarios(&operations(), &circumstances());
-    compare(&scenarios, [11, 8]);
+    compare(
+        |add| scenarios(&operations(), &circumstances(), add),
+        [11, 8],
+    );
 }
 
 #[test]
 fn begins_leases_as_the_published_versions_do() {
-    compare(&beginnings(), [16, 12]);
+    compare(|add| beginnings(add), [16, 12]);
 }
 
 #[test]
@@ -1222,13 +1251,13 @@ fn reports_as_the_published_versions_do() {
     let mut circumstances = circumstances();
     circumstances.retain(|(name, _)| !name.contains("signals") && !name.contains("SIGTERM"));
     compare(
-        &scenarios(&[json!({ "name": "status" })], &circumstances),
-        [0, 0],
+        |add| scenarios(&[json!({ "name": "status" })], &circumstances, add),
+        [1, 1],
     );
 }
 
 /// Every record of a phone, with every way it can be connected, for every operation.
-fn phone_scenarios() -> Vec<Value> {
+fn phone_scenarios(add: Add) {
     const PHONE: &str = "PHONE1";
     const WIFI: &str = "adb-PHONE1-ab cd._adb-tls-connect._tcp";
     let at = |seconds| Time::from_millis(NOW + seconds * 1000).to_string();
@@ -1362,14 +1391,13 @@ fn phone_scenarios() -> Vec<Value> {
         ("the worktree is gone", json!({ "missing": ["/work"] })),
     ];
     let nothing = json!({ "processes": [], "emulators": [] });
-    let mut scenarios = Vec::new();
     for (record, phones) in &records {
         for (connection, connected) in &connections {
             for (circumstance, changes) in &circumstances {
                 for operation in &operations {
                     let mut world = world(&nothing, changes.clone());
                     world["phones"] = connected.clone();
-                    scenarios.push(json!({
+                    add(json!({
                         "name": format!("{record} | {connection} | {circumstance}"),
                         "records": {}, "phones": phones, "world": world, "operation": operation,
                     }));
@@ -1377,59 +1405,93 @@ fn phone_scenarios() -> Vec<Value> {
             }
         }
     }
-    scenarios
 }
 
 #[test]
 fn leases_phones_as_the_published_versions_do() {
-    compare(&phone_scenarios(), [1, 1]);
+    compare(|add| phone_scenarios(add), [1, 1]);
+}
+
+/// How one of the older versions differs.
+#[derive(Default)]
+struct Differences {
+    explained: BTreeMap<&'static str, usize>,
+    unexplained: BTreeMap<String, Vec<String>>,
+}
+
+impl Differences {
+    fn note(&mut self, version: &str, scenario: &Value, old: &Value, new: &Value) {
+        let mut unexplained = |kind: String| {
+            let cases = self.unexplained.entry(kind).or_default();
+            cases.push(scenario["name"].to_string());
+        };
+        let lost = lost_details(scenario, old, new);
+        let (old, new) = (essence(old), essence(new));
+        if !lost.is_empty() {
+            unexplained(format!("{} loses {lost:?}", old["result"]["code"]));
+        }
+        if old == new {
+            return;
+        }
+        if let Some(reason) = explain(version, scenario, &old, &new) {
+            *self.explained.entry(reason).or_default() += 1;
+            return;
+        }
+        let mut found = Vec::new();
+        differences("", &old, &new, &mut found);
+        unexplained(format!("{} {}", scenario["operation"], found.join("; ")));
+    }
+}
+
+/// Runs a batch in each version and notes how they differ.
+fn compare_batch(batch: &[Value], all: &mut [Differences; 2]) {
+    if batch.is_empty() {
+        return;
+    }
+    let mut scenarios = batch.iter();
+    for part in run_all(batch) {
+        let [first, second] = &part.old;
+        assert_eq!([first.len(), second.len()], [part.new.len(); 2]);
+        for (index, new) in part.new.iter().enumerate() {
+            let scenario = scenarios.next().unwrap();
+            for ((differences, version), old) in all.iter_mut().zip(VERSIONS).zip(&part.old) {
+                differences.note(version, scenario, &old[index], new);
+            }
+        }
+    }
+    assert!(scenarios.next().is_none());
 }
 
 /// `reasons` is how many reasons each version has to differ, over all situations.
-fn compare(scenarios: &[Value], reasons: [usize; 2]) {
-    let new = in_parallel(scenarios, |part| part.iter().map(simulation::run).collect());
-    let mut failures = String::new();
-    for (version, reasons) in ["0.4.0", "0.4.1"].into_iter().zip(reasons) {
-        let old = in_parallel(scenarios, |part| run_old(version, part));
-        assert_eq!(old.len(), scenarios.len());
-        let mut explained: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut unexplained: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for ((scenario, old), new) in scenarios.iter().zip(&old).zip(&new) {
-            let lost = lost_details(scenario, old, new);
-            let (old, new) = (essence(old), essence(new));
-            if !lost.is_empty() {
-                unexplained
-                    .entry(format!("{} loses {lost:?}", old["result"]["code"]))
-                    .or_default()
-                    .push(scenario["name"].to_string());
-            }
-            if old == new {
-                continue;
-            }
-            if let Some(reason) = explain(version, scenario, &old, &new) {
-                *explained.entry(reason).or_default() += 1;
-                continue;
-            }
-            let mut found = Vec::new();
-            differences("", &old, &new, &mut found);
-            unexplained
-                .entry(format!("{} {}", scenario["operation"], found.join("; ")))
-                .or_default()
-                .push(scenario["name"].to_string());
+fn compare(situations: impl FnOnce(Add), reasons: [usize; 2]) {
+    let mut all = [Differences::default(), Differences::default()];
+    let mut batch = Vec::new();
+    let mut total = 0;
+    situations(&mut |scenario| {
+        batch.push(scenario);
+        total += 1;
+        if batch.len() == 2000 {
+            compare_batch(&batch, &mut all);
+            batch.clear();
         }
+    });
+    compare_batch(&batch, &mut all);
+    let mut failures = String::new();
+    for ((differences, version), reasons) in all.iter().zip(VERSIONS).zip(reasons) {
+        let Differences {
+            explained,
+            unexplained,
+        } = differences;
         let count: usize = unexplained.values().map(Vec::len).sum();
         let mut report = String::new();
-        for (kind, cases) in &unexplained {
+        for (kind, cases) in unexplained {
             report += &format!("\n{kind}: {} cases\n", cases.len());
             for case in cases.iter().step_by((cases.len() / 4).max(1)).take(4) {
                 report += &format!("  {case}\n");
             }
         }
         if count > 0 {
-            failures += &format!(
-                "\n{version} differs in {count} of {} situations:\n{report}",
-                scenarios.len()
-            );
+            failures += &format!("\n{version} differs in {count} of {total} situations:\n{report}");
         }
         println!("{version} differs on purpose: {explained:?}");
         // A reason that no longer occurs has to go. A share may lack a rare one.
@@ -1437,5 +1499,6 @@ fn compare(scenarios: &[Value], reasons: [usize; 2]) {
             failures += &format!("\n{version} has other reasons: {explained:?}\n");
         }
     }
+    println!("{total} situations");
     assert!(failures.is_empty(), "{failures}");
 }

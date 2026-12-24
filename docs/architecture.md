@@ -37,8 +37,8 @@ both against the same files.
 
 - **`adbuddy`** finds devices, AVDs and `adb`, takes screenshots, and starts, stops, creates
   and deletes emulators, on macOS and Linux. On Macs with Apple silicon it also has leases,
-  which keep agents off each other's devices. It will own recording, installs and settings
-  too. Framing and recording will start as macOS features.
+  which keep agents off each other's devices, and a [guard](cli.md#guard) for `adb`. It
+  will own recording, installs and settings too. Framing and recording will start as macOS features.
 - **The Mac app** owns windows, menus, notifications, the clipboard, Finder, and
   anything else a person sees. It will call `adbuddy` for device work instead of doing
   it itself.

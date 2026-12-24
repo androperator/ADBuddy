@@ -10,11 +10,13 @@ mod simulation;
 mod situations;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Duration;
 
 use adbuddy_lease::Code;
 use adbuddy_lease::acquire::Request;
 use adbuddy_lease::boot::Start;
 use adbuddy_lease::engine::Engine;
+use adbuddy_lease::store::Store;
 use adbuddy_lease::world::World;
 use serde_json::{Value, json};
 use simulation::{Died, Situation};
@@ -206,6 +208,107 @@ fn a_check_can_ask_for_a_certain_device() {
         Err(Code::LeaseWrongDevice)
     );
     assert_eq!(check(None, &["Other"]), Err(Code::LeaseWrongDevice));
+}
+
+/// Whatever is on record and whatever runs, a command is let through only if a check
+/// passes, on the connection that was checked, and asking changes nothing.
+#[test]
+fn a_permit_is_a_check() {
+    let mut permitted = 0;
+    for (record_name, record) in records() {
+        for (device_name, device) in devices() {
+            let at = format!("{record_name} | {device_name}");
+            let situation = Situation::new(&json!({
+                "records": { "P": record }, "world": world(&device, json!({})),
+            }));
+            let before = situation.records();
+            let engine = situation.engine();
+            let checked = engine.check(LEASE, None, &[]).map_err(|it| it.code());
+            let permit = engine.permit(LEASE, None).map_err(|it| it.code());
+            permitted += usize::from(permit.is_ok());
+            if let Ok(permit) = &permit {
+                assert_eq!((permit.transport, permit.is_phone), (7, false), "{at}");
+            }
+            assert_eq!(
+                permit.map(|it| it.serial),
+                checked.map(|it| it.serial),
+                "{at}"
+            );
+            assert_eq!(situation.records(), before, "{at}");
+            assert_eq!(situation.world.events(), [""; 0], "{at}");
+        }
+    }
+    assert!(permitted > 0);
+
+    let situation = situation("ready lease, adopted", "other emulator", json!({}));
+    let permit = |serial| situation.engine().permit(LEASE, Some(serial));
+    assert_eq!(permit("emulator-5554").unwrap().serial, "emulator-5554");
+    let other = permit("emulator-5556").unwrap_err();
+    assert_eq!(other.code(), Code::LeaseWrongDevice);
+}
+
+/// Restarting adb inside takes a moment. Waiting for anything else would be in vain, and
+/// others need the lock meanwhile.
+#[test]
+fn gives_an_emulator_a_short_time_to_come_back() {
+    const READY: &str = "ready lease, adopted";
+    let good = device("other emulator")["emulators"].clone();
+    for (name, code) in [
+        ("offline other emulator", Code::LeaseBootUnconfirmed),
+        ("hung other emulator", Code::LeaseBootUnconfirmed),
+        ("unlisted other emulator", Code::AdbQueryFailed),
+    ] {
+        let it = situation(READY, name, json!({}));
+        let root = it.store.root().to_owned();
+        it.world.on_sleep.replace(Some(Box::new(move |_| {
+            let store = Store::new(&root);
+            let free = store.lock(Duration::ZERO, None).is_ok();
+            assert!(free, "others can use their leases during a pause");
+        })));
+        let before = it.records();
+        let refused = it.engine().permit_when_back(LEASE, None).unwrap_err();
+        assert_eq!(refused.code(), code, "{name}");
+        assert_eq!(it.world.elapsed().as_secs(), 30, "{name}");
+        assert_eq!(it.records(), before);
+
+        let it = situation(READY, name, json!({}));
+        let good = good.clone();
+        it.world.on_sleep.replace(Some(Box::new(move |world| {
+            if world.elapsed().as_secs() >= 5 {
+                world.replace("emulators", good.clone());
+            }
+        })));
+        let permit = it.engine().permit_when_back(LEASE, None).unwrap();
+        assert_eq!(permit.serial, "emulator-5554");
+        assert!(it.world.elapsed().as_secs() < 15, "{name}");
+    }
+    for (record, device, serial, code) in [
+        (READY, "nothing", None, Code::LeaseWrongDevice),
+        (READY, "rebooted other emulator", None, Code::LeaseRebooted),
+        (
+            READY,
+            "offline other emulator",
+            Some("emulator-5556"),
+            Code::LeaseWrongDevice,
+        ),
+        (
+            "failed lease, adopted",
+            "nothing",
+            None,
+            Code::LeaseNotReady,
+        ),
+        (
+            "expired ready lease, adopted",
+            "other emulator",
+            None,
+            Code::LeaseExpired,
+        ),
+    ] {
+        let it = situation(record, device, json!({}));
+        let refused = it.engine().permit_when_back(LEASE, serial).unwrap_err();
+        assert_eq!(refused.code(), code, "{record} | {device}");
+        assert_eq!(it.world.elapsed(), Duration::ZERO, "{record} | {device}");
+    }
 }
 
 /// What each does otherwise than version 0.4.1, which got stuck in these places.

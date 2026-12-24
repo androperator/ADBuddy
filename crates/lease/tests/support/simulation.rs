@@ -614,14 +614,16 @@ impl World for Simulation {
         }
         let phones = self.list("phones");
         let ask = |serial: &String| {
-            let phone = phones.iter().find(|phone| phone["serial"] == **serial);
-            let phone = phone.unwrap();
+            let at = phones.iter().position(|phone| phone["serial"] == **serial);
+            let at = at.unwrap();
+            let phone = &phones[at];
             if phone["silent"] == true {
                 return Err("silent".to_owned());
             }
             let text = |name: &str| phone[name].as_str().unwrap_or_default();
             let answer = ["hardware", "model", "qemu", "none", "bootId"].map(text);
             Ok(wire::ShellOutput {
+                transport: 100 + at as u64,
                 stdout: answer.join("\n").into_bytes(),
                 stderr: Vec::new(),
                 exit_code: 0,
@@ -646,6 +648,7 @@ impl World for Simulation {
         let marker = text(&emulator["marker"]);
         let ok = |stdout: String| {
             Ok(wire::ShellOutput {
+                transport: 7,
                 stdout: stdout.into_bytes(),
                 stderr: Vec::new(),
                 exit_code: 0,

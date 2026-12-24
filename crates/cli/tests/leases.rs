@@ -33,8 +33,9 @@ impl Fixture {
         let adb_port = listener.local_addr().unwrap().port();
         let served = phones.clone();
         std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                answer(stream.unwrap(), &served.lock().unwrap());
+            // Whoever connects may be gone before this accepts it.
+            for stream in listener.incoming().flatten() {
+                answer(stream, &served.lock().unwrap());
             }
         });
         // Without this it is refused.
@@ -111,19 +112,24 @@ fn answer(mut stream: TcpStream, phones: &[[&str; 3]]) {
         let mut text = vec![0; length];
         stream.read_exact(&mut text).ok()?;
         stream.write_all(b"OKAY").ok()?;
+        if text.starts_with(b"host:tport:") {
+            stream.write_all(&1u64.to_le_bytes()).ok()?;
+        }
         String::from_utf8(text).ok()
     };
     let Some(first) = request() else {
         return;
     };
-    let reply = if first == "host:devices" {
+    let reply = if first == "host:version" {
+        b"00040029".to_vec()
+    } else if first == "host:devices" {
         let list = phones
             .iter()
             .map(|[serial, ..]| format!("{serial}\tdevice\n"));
         let list: String = list.collect();
         format!("{:04x}{list}", list.len()).into_bytes()
     } else {
-        let serial = first.strip_prefix("host:transport:").unwrap();
+        let serial = first.strip_prefix("host:tport:serial:").unwrap();
         let [_, hardware, boot] = phones.iter().find(|phone| phone[0] == serial).unwrap();
         // Leases only ever read a phone.
         let asked = request().unwrap();
@@ -518,4 +524,367 @@ fn only_one_of_two_makes_an_avd() {
         avd_files(&it),
         ["New.avd", "New.ini", "Pixel.avd", "Pixel.ini"]
     );
+}
+
+// The guard
+
+/// A folder with the guard, and an `adb` that says how it was called.
+struct Guard {
+    fixture: Fixture,
+}
+
+impl Guard {
+    /// `version` is what its `adb` says. The server has 41.
+    fn new(version: u32) -> Self {
+        let fixture = Fixture::new();
+        let sdk = fixture.folder.path().join("sdk/platform-tools");
+        std::fs::create_dir_all(&sdk).unwrap();
+        let text = format!(
+            "#!/bin/sh\nif [ \"$1\" = version ]; then echo 'Android Debug Bridge version 1.0.{version}'; exit; fi\n\
+             echo \"$ADB_SERVER_SOCKET$ANDROID_ADB_SERVER_ADDRESS$ANDROID_ADB_SERVER_PORT$@\" >> \"$0.calls\"\nprintf 'serial=%s' \"$ANDROID_SERIAL\"\ncat\nexit 7\n"
+        );
+        std::fs::write(sdk.join("adb"), text).unwrap();
+        std::fs::set_permissions(sdk.join("adb"), PermissionsExt::from_mode(0o755)).unwrap();
+        let folder = fixture.folder.path().join("guard");
+        std::fs::create_dir(&folder).unwrap();
+        let program = env!("CARGO_BIN_EXE_adbuddy");
+        std::os::unix::fs::symlink(program, folder.join("adb")).unwrap();
+        Self { fixture }
+    }
+
+    fn lease(&self) -> String {
+        let data = self.fixture.data("acquire --phone PHONE1 --purpose tests");
+        data["lease"].as_str().unwrap().to_owned()
+    }
+
+    fn command(&self, args: &str) -> Command {
+        let folder = self.fixture.folder.path();
+        let like = self.fixture.command("status");
+        let mut command = Command::new(folder.join("guard/adb"));
+        command
+            .args(args.split_whitespace())
+            .env_clear()
+            .envs(
+                like.get_envs()
+                    .filter_map(|(name, value)| Some((name, value?))),
+            )
+            .env("ANDROID_HOME", folder.join("sdk"))
+            .stdin(std::process::Stdio::null());
+        command
+    }
+
+    /// How the real `adb` was called since the last time.
+    fn calls(&self) -> Vec<String> {
+        let file = self
+            .fixture
+            .folder
+            .path()
+            .join("sdk/platform-tools/adb.calls");
+        let calls = std::fs::read_to_string(&file).unwrap_or_default();
+        let _ = std::fs::remove_file(file);
+        calls.lines().map(str::to_owned).collect()
+    }
+
+    #[track_caller]
+    fn refuses(&self, command: &mut Command, expected: &str) {
+        let output = command.output().unwrap();
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(said.starts_with("adb: refused by adbuddy: "), "{said}");
+        assert!(said.contains(expected), "{said}");
+        assert!(said.contains("\nhint: "), "{said}");
+        assert_eq!((output.stdout, output.status.code()), (vec![], Some(1)));
+        assert_eq!(self.calls(), [""; 0]);
+    }
+}
+
+#[test]
+fn the_guard_runs_a_command_on_the_leased_phone() {
+    let guard = Guard::new(41);
+    let lease = guard.lease();
+    let port = guard.fixture.adb_port;
+    for (args, serial) in [
+        ("shell echo  -s x", None),
+        ("-s PHONE1 shell echo -s x", Some("PHONE2")),
+        ("shell echo -s x", Some("PHONE1")),
+    ] {
+        let mut command = guard.command(args);
+        command.env("ADBUDDY_LEASE", &lease);
+        serial.map(|serial| command.env("ANDROID_SERIAL", serial));
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b" input").unwrap();
+        let output = child.wait_with_output().unwrap();
+        // It became the real one: input, output and exit status are not in between.
+        assert_eq!(output.stdout, b"serial= input", "{args}");
+        assert_eq!(output.status.code(), Some(7));
+        assert_eq!(guard.calls(), [format!("-P {port} -t 1 shell echo -s x")]);
+    }
+    let mut older = guard.command("reboot");
+    assert_eq!(
+        older.env("EMULATOR_LEASE", &lease).status().unwrap().code(),
+        Some(7)
+    );
+    assert_eq!(guard.calls(), [format!("-P {port} -t 1 reboot")]);
+}
+
+#[test]
+fn the_guard_keeps_commands_off_everything_else() {
+    let guard = Guard::new(41);
+    let lease = guard.lease();
+    let with = |args: &str| {
+        let mut command = guard.command(args);
+        command.env("ADBUDDY_LEASE", &lease);
+        command
+    };
+    guard.refuses(&mut guard.command("shell"), "no lease is named");
+    guard.refuses(&mut with("kill-server"), "everyone's devices");
+    guard.refuses(&mut with("-s PHONE2 shell"), "LEASE_WRONG_DEVICE");
+    guard.refuses(
+        with("wait-for-device").env("ANDROID_SERIAL", "emulator-5554"),
+        "LEASE_WRONG_DEVICE",
+    );
+    guard.refuses(
+        with("shell").env("EMULATOR_LEASE", "0123abcd"),
+        "different leases",
+    );
+    guard.refuses(
+        with("shell").env("ADBUDDY_LEASE", "0123abcd"),
+        "LEASE_NOT_FOUND",
+    );
+    guard.refuses(
+        with("shell").env("ANDROID_ADB_SERVER_ADDRESS", "10.0.0.1"),
+        "LEASE_REMOTE",
+    );
+    let other = ["PHONE2", "PHONE2", "boot"];
+    guard.fixture.phones.lock().unwrap().push(other);
+    guard.refuses(&mut with("-s PHONE2 shell"), "LEASE_WRONG_DEVICE");
+
+    guard.fixture.data(&format!("release --lease {lease}"));
+    guard.refuses(&mut with("shell"), "LEASE_NOT_FOUND");
+}
+
+#[test]
+fn what_touches_no_device_needs_no_lease_but_the_right_version() {
+    let guard = Guard::new(41);
+    let port = guard.fixture.adb_port;
+    assert_eq!(
+        guard.command("devices -l").status().unwrap().code(),
+        Some(7)
+    );
+    assert_eq!(guard.command("help").status().unwrap().code(), Some(7));
+    // Help asks no server, so its variables are left alone.
+    assert_eq!(
+        guard.calls(),
+        [format!("-P {port} devices -l"), format!("{port}help")]
+    );
+
+    // It would end the server that everyone uses.
+    let guard = Guard::new(40);
+    let lease = guard.lease();
+    let expected = "version 40 and the running adb server version 41";
+    guard.refuses(&mut guard.command("devices"), expected);
+    guard.refuses(
+        guard.command("shell").env("ADBUDDY_LEASE", &lease),
+        expected,
+    );
+    assert_eq!(guard.command("help").status().unwrap().code(), Some(7));
+    // Without a server there is nothing to end.
+    let mut command = guard.command("devices");
+    let unused = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = unused.local_addr().unwrap().port();
+    drop(unused);
+    command.env("ANDROID_ADB_SERVER_PORT", port.to_string());
+    assert_eq!(command.status().unwrap().code(), Some(7));
+}
+
+#[test]
+fn the_guard_never_runs_itself() {
+    let guard = Guard::new(41);
+    let folder = guard.fixture.folder.path();
+    let copy = folder.join("copy");
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_adbuddy"), copy.join("adbuddy")).unwrap();
+    std::os::unix::fs::symlink("adbuddy", copy.join("adb")).unwrap();
+    let path = std::env::join_paths([folder.join("guard"), copy.clone()]).unwrap();
+    let mut command = guard.command("help");
+    command.env_remove("ANDROID_HOME").env("PATH", &path);
+    guard.refuses(&mut command, "ADB_NOT_FOUND");
+    guard.refuses(
+        guard.command("help").env("ADB_PATH", copy.join("adb")),
+        "ADB_INVALID",
+    );
+
+    // Something in between that hides it. It gives up by itself, should the guard not.
+    let script = folder.join("wrapper");
+    for exec in ["exec", ""] {
+        let text = format!(
+            "#!/bin/sh\necho >> \"$0.runs\"\n[ $(wc -l < \"$0.runs\") -gt 9 ] && exit\n{exec} '{}' \"$@\"\n",
+            copy.join("adb").display()
+        );
+        std::fs::write(&script, text).unwrap();
+        std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
+        guard.refuses(
+            guard.command("help").env("ADB_PATH", &script),
+            "leads back to adbuddy",
+        );
+        let runs = folder.join("wrapper.runs");
+        assert_eq!(std::fs::read(&runs).unwrap(), b"\n");
+        std::fs::remove_file(runs).unwrap();
+    }
+}
+
+#[test]
+fn the_guard_starts_no_server_beside_one_that_is_busy() {
+    let guard = Guard::new(40);
+    let lease = guard.lease();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 16];
+            // Closes every other request, such as the one for the list of devices.
+            if stream.read_exact(&mut request).is_ok() && &request == b"000chost:version" {
+                stream.write_all(b"OKAY00040029").unwrap();
+            }
+        }
+    });
+    let mut command = guard.command("shell");
+    command
+        .env("ADBUDDY_LEASE", &lease)
+        .env("ANDROID_ADB_SERVER_PORT", port.to_string());
+    // An adb of version 40 would end it.
+    guard.refuses(&mut command, "running adb server version 41");
+}
+
+#[test]
+fn the_real_adb_uses_the_server_that_was_checked() {
+    let guard = Guard::new(41);
+    let lease = guard.lease();
+    let port = guard.fixture.adb_port;
+    for (args, expected) in [("shell", "-t 1 shell"), ("devices", "devices")] {
+        let mut command = guard.command(args);
+        command
+            .env("ADBUDDY_LEASE", &lease)
+            .env("ADB_SERVER_SOCKET", format!("tcp:{port}"))
+            .env("ANDROID_ADB_SERVER_ADDRESS", "10.0.0.1");
+        assert_eq!(command.status().unwrap().code(), Some(7));
+        assert_eq!(guard.calls(), [format!("-P {port} {expected}")]);
+    }
+}
+
+#[test]
+fn a_server_that_was_replaced_meanwhile_is_noticed() {
+    let guard = Guard::new(41);
+    let lease = guard.lease();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let successor = std::thread::spawn(move || {
+        let phones = [["PHONE1", "PHONE1", "boot"]];
+        for stream in listener.incoming().flatten() {
+            let mut start = [0; 14];
+            while stream.peek(&mut start).unwrap() < start.len() {}
+            if start.ends_with(b"host:tport") {
+                // The answer comes from the old server, and another one is there by then.
+                drop(listener);
+                let mut next = Command::new("/usr/bin/nc");
+                let port = port.to_string();
+                let next = next.args(["-l", "127.0.0.1", &port]);
+                let next = next
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                let mut next = next.spawn().unwrap();
+                while !adbuddy_lease::host::listeners(port.parse().unwrap())
+                    .unwrap()
+                    .contains(&next.id().into())
+                {
+                    assert!(next.try_wait().unwrap().is_none(), "nc ended");
+                }
+                answer(stream, &phones);
+                return next;
+            }
+            answer(stream, &phones);
+        }
+        unreachable!()
+    });
+    let mut command = guard.command("shell");
+    command
+        .env("ADBUDDY_LEASE", &lease)
+        .env("ANDROID_ADB_SERVER_PORT", port.to_string());
+    let output = command.output().unwrap();
+    let mut next = successor.join().unwrap();
+    next.kill().unwrap();
+    next.wait().unwrap();
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("restarted meanwhile"), "{said}");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(guard.calls(), [""; 0]);
+}
+
+#[test]
+fn waits_for_a_phone_that_restarts() {
+    let guard = Guard::new(41);
+    let lease = guard.lease();
+    guard.fixture.phones.lock().unwrap().clear();
+    let mut command = guard.command("wait-for-device");
+    let mut waiting = command.env("ADBUDDY_LEASE", &lease).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(waiting.try_wait().unwrap().is_none());
+    let back = ["PHONE1", "PHONE1", "another boot"];
+    guard.fixture.phones.lock().unwrap().push(back);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let ended = loop {
+        if let Some(ended) = waiting.try_wait().unwrap() {
+            break ended;
+        }
+        if Instant::now() > deadline {
+            waiting.kill().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(ended.success());
+    assert_eq!(guard.calls(), [""; 0]);
+}
+
+#[test]
+fn sets_up_the_guard_beside_the_program() {
+    let guard = Guard::new(41);
+    let folder = guard.fixture.folder.path();
+    let program = folder.join("bin/adbuddy");
+    std::fs::create_dir(folder.join("bin")).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_adbuddy"), &program).unwrap();
+    let run = |args: &str, path: &std::path::Path| {
+        let mut command = guard.command(args);
+        let envs: Vec<_> = command
+            .get_envs()
+            .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
+            .collect();
+        command = Command::new(&program);
+        let command = command.args(["guard", args]).env_clear().envs(envs);
+        reply(command.env("PATH", path))["data"].clone()
+    };
+    let real = folder.join("sdk/platform-tools");
+    let status = run("status", &real);
+    assert_eq!(status["active"], false);
+    assert_eq!(status["folder"], Value::Null);
+    let made = folder.canonicalize().unwrap().join("bin/guard");
+    for _ in 0..2 {
+        assert_eq!(run("path", &real), json!({ "folder": made }));
+    }
+    let status = run("status", &made);
+    assert_eq!(status["active"], true, "{status}");
+    assert_eq!(status["adb"], json!(made.join("adb")));
+    assert_eq!(status["folder"], json!(made));
+    assert_eq!(status["real"]["path"], json!(real.join("adb")));
+
+    // What is there already may be needed.
+    std::fs::remove_file(made.join("adb")).unwrap();
+    std::fs::write(made.join("adb"), "mine").unwrap();
+    let mut command = Command::new(&program);
+    let failed = reply(command.args(["guard", "path"]).env_clear());
+    assert_eq!(failed["error"]["code"], "OUTPUT_FAILED");
+    assert_eq!(std::fs::read(made.join("adb")).unwrap(), b"mine");
 }

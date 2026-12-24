@@ -29,6 +29,7 @@ printf 'disk.dataPartition.size=2G\nhw.device.name=%s\nimage.sysdir.1=%s/\n' \
     "$device" "$(echo "$image" | tr ';' '/')" >"$folder/config.ini"
 if [ -e "$sdk/slow" ]; then
     touch "$sdk/is-slow"
-    sleep 60
+    # Ends with its test: it may hold the output of another one.
+    while [ -e "$sdk/is-slow" ]; do sleep 0.1; done
 fi
 printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-36\n' "$folder" >"$ANDROID_AVD_HOME/$name.ini"

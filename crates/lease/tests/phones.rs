@@ -13,6 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::rc::Rc;
 use std::time::Duration;
 
+use adbuddy_lease::Code;
 use adbuddy_lease::engine::Engine;
 use adbuddy_lease::phones::Request;
 use adbuddy_lease::records::Owner;
@@ -191,13 +192,118 @@ fn one_of_two_callers_gets_a_phone() {
 }
 
 #[test]
+fn a_permit_is_for_the_leased_phone_and_its_connection() {
+    let it = situation();
+    let lease = lease(&it);
+    let others = |leased_as: &str| {
+        let phone = |serial: &str, hardware: &str| json!({ "serial": serial, "hardware": hardware, "model": "Model", "bootId": hardware });
+        let mut silent = phone("PHONE2", "PHONE2");
+        silent["silent"] = true.into();
+        let mut emulator = phone("10.0.0.6:5555", "EMULATOR");
+        emulator["qemu"] = "1".into();
+        let leased = phone(leased_as, PHONE);
+        it.world.replace(
+            "phones",
+            json!([silent, phone("PHONE3", "PHONE3"), leased, emulator]),
+        );
+    };
+    let permit = |device: Option<&str>| {
+        let permit = it.engine().permit(&lease, device);
+        permit.map(|it| (it.serial, it.transport, it.is_phone))
+    };
+    let refused = |device: &str| permit(Some(device)).unwrap_err().code();
+    let before = it.phone_records();
+
+    others(PHONE);
+    let asked = it.world.events().len();
+    for device in [None, Some(PHONE)] {
+        assert_eq!(permit(device).unwrap(), (PHONE.into(), 102, true));
+    }
+    // Not the one that is silent.
+    assert_eq!(it.world.events()[asked..], ["read PHONE1", "read PHONE1"]);
+    assert_eq!(refused("PHONE3"), Code::LeaseWrongDevice);
+    assert_eq!(refused("10.0.0.6:5555"), Code::LeaseWrongDevice);
+    // Also if nothing answers there: the leased phone is connected.
+    for device in ["PHONE2", WIFI, "emulator-5554"] {
+        assert_eq!(refused(device), Code::LeaseWrongDevice);
+    }
+
+    // Without its cable it has to be looked for.
+    others(WIFI);
+    for device in [None, Some(WIFI)] {
+        assert_eq!(permit(device).unwrap(), (WIFI.into(), 102, true));
+    }
+    assert_eq!(refused(PHONE), Code::LeaseWrongDevice);
+    it.world.replace("phones", json!([]));
+    assert_eq!(refused(PHONE), Code::PhoneNotConnected);
+    assert_eq!(it.phone_records(), before);
+}
+
+#[test]
 fn a_check_does_not_outlive_its_lease() {
     for (act, code) in [(None, "LEASE_NOT_FOUND"), (Some(hold()), "PHONE_ON_HOLD")] {
         let it = situation();
         let lease = lease(&it);
-        after_reading(&it, 1, act.unwrap_or_else(|| release(&lease)));
+        let act = act.unwrap_or_else(|| release(&lease));
+        after_reading(&it, 1, act.clone());
         assert_eq!(it.run(&on("checkPhone", &lease))["code"], code);
+
+        let it = situation();
+        let lease = self::lease(&it);
+        after_reading(&it, 1, act);
+        let permit = it.engine().permit(&lease, None);
+        let refused = serde_json::to_value(permit.unwrap_err().code()).unwrap();
+        assert_eq!(refused, code);
     }
+}
+
+#[test]
+fn gives_a_phone_time_to_restart() {
+    let absent = || {
+        let it = situation();
+        let lease = lease(&it);
+        it.world.replace("phones", json!([]));
+        (it, lease)
+    };
+    let connect = |it: &Situation, serial: &'static str| {
+        it.world.on_sleep.replace(Some(Box::new(move |world| {
+            if world.elapsed().as_secs() >= 60 {
+                world.replace("phones", connected_as(serial));
+            }
+        })));
+    };
+    for serial in [PHONE, WIFI] {
+        let (it, lease) = absent();
+        connect(&it, serial);
+        let permit = it.engine().permit_when_back(&lease, None).unwrap();
+        assert_eq!(permit.serial, serial);
+        assert!((60..=70).contains(&it.world.elapsed().as_secs()));
+    }
+    let code = |it: &Situation, lease: &str, device| {
+        let permit = it.engine().permit_when_back(lease, device);
+        (permit.unwrap_err().code(), it.world.elapsed().as_secs())
+    };
+    let (it, lease) = absent();
+    assert_eq!(code(&it, &lease, None), (Code::PhoneNotConnected, 120));
+    // One that is listed but too slow to answer is asked again.
+    let (it, lease) = absent();
+    let mut slow = connected_as(WIFI);
+    slow[0]["silent"] = true.into();
+    it.world.replace("phones", slow);
+    connect(&it, WIFI);
+    let permit = it.engine().permit_when_back(&lease, None).unwrap();
+    assert_eq!(permit.serial, WIFI);
+    // Whoever ends the lease ends the wait.
+    let (it, lease) = absent();
+    during_the_wait(&it, 20, release(&lease));
+    let (ended, after) = code(&it, &lease, None);
+    assert_eq!(ended, Code::LeaseNotFound);
+    assert!(after <= 30, "{after}");
+
+    let it = situation();
+    let lease = self::lease(&it);
+    let wrong = code(&it, &lease, Some("emulator-5554"));
+    assert_eq!(wrong, (Code::LeaseWrongDevice, 0));
 }
 
 #[test]

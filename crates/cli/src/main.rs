@@ -1,5 +1,7 @@
 mod args;
 mod emulator;
+#[cfg(target_os = "macos")]
+mod guard;
 mod hints;
 mod lease;
 mod reply;
@@ -17,10 +19,14 @@ use adbuddy_core::{Code, Error, Result, avds, devices};
 use clap::Parser;
 use serde_json::{Value, json};
 
-use args::{AdbOptions, Cli, Command, ScreenshotArgs, SdkOptions};
+use args::{AdbOptions, Cli, Command, Guard, ScreenshotArgs, SdkOptions};
 use reply::{Stream, fail, succeed};
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    if guard::is_called() {
+        return guard::run();
+    }
     signals::notice_finished_children();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -51,6 +57,12 @@ fn main() -> ExitCode {
         Command::Lease(command) => answer_with(lease::run(&command), |data| {
             hints::for_lease(&command, data)
         }),
+        #[cfg(target_os = "macos")]
+        Command::Guard(Guard::Path) => answer(guard::path()),
+        #[cfg(target_os = "macos")]
+        Command::Guard(Guard::Status) => answer(guard::status()),
+        #[cfg(not(target_os = "macos"))]
+        Command::Guard(Guard::Path | Guard::Status) => answer(Err(lease::unsupported())),
         Command::Emulator(command) => answer(emulator::run(&command)),
         Command::Version => answer(Ok(version())),
         Command::Capabilities => answer(Ok(capabilities())),
