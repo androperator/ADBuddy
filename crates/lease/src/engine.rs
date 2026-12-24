@@ -9,11 +9,11 @@ use adbuddy_core::process::Cancel;
 
 use crate::Result;
 use crate::error::{Code, Refusal};
-use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Gone, Held, MARKER, Stopping, Waivers};
-use crate::records::{Kind, LeaseState, Record, Session, name_key};
+use crate::fleet::{DeviceState, Fleet, GONE_WAIT, Gone, Held, MARKER, NotOurs, Waivers};
+use crate::records::{Kind, LeaseState, Place, Record, Session, name_key};
 use crate::store::Store;
 use crate::time::Time;
-use crate::view::CannotTell;
+use crate::view::{CannotTell, Seen};
 use crate::world::World;
 
 pub struct Engine<'a> {
@@ -141,13 +141,7 @@ impl Engine<'_> {
         // Last, because the reads above take time.
         let expires = expiry(&fleet, terms.expires_at);
         if terms.expires_at <= fleet.now() {
-            return Err(Refusal::new(
-                Code::LeaseExpired,
-                format!("Lease {lease} has expired. Renew it."),
-            )
-            .with("lease", lease)
-            .with("serial", place.serial.clone())
-            .into());
+            return Err(expired(lease, place).into());
         }
         Ok(Checked {
             lease: lease.into(),
@@ -189,56 +183,64 @@ impl Engine<'_> {
         };
         let (still_there, stopped) = (released(false), released(true));
 
-        if held.is_stopping() {
-            let ended = held.mark_stopping()?.finish(GONE_WAIT)?;
-            return remove_stopped(ended).map(|()| stopped);
-        }
         let (held, state) = held.classify()?;
-        let state = match state {
-            Ok(state) => state,
-            // It is the lease's own emulator that hangs, so it can still be stopped.
-            Err(CannotTell::Guest { .. }) if stop => {
-                let ended = held.mark_stopping()?.finish(GONE_WAIT)?;
-                return remove_stopped(ended).map(|()| stopped);
-            }
-            Err(cannot) => return Err(cannot.refusal().with("lease", lease).into()),
-        };
-        match state {
-            DeviceState::Ours(_) if !stop => {
-                held.clear_marker()
-                    .map_err(|cannot| cannot.refusal().with("lease", lease))?;
-                held.into_idle()?;
-                Ok(still_there)
-            }
-            DeviceState::Ours(serving) | DeviceState::OwnRegistered(serving) => {
-                remove_stopped(held.stop(serving, GONE_WAIT)?).map(|()| stopped)
-            }
-            DeviceState::OwnUnregistered => {
-                Err(not_gone(&*held.mark_failed("launch never registered")?).into())
-            }
-            DeviceState::Foreign(not_ours) => {
-                held.disown(not_ours)?;
-                Ok(still_there)
-            }
-            DeviceState::Absent => match held.wait_until_gone(GONE_WAIT, Waivers::default()) {
-                Some(gone) => {
-                    held.remove_gone(gone)?;
-                    Ok(still_there)
+        if !stop && !held.is_stopping() {
+            match &state {
+                Ok(DeviceState::Ours(_)) => {
+                    held.clear_marker()
+                        .map_err(|cannot| cannot.refusal().with("lease", lease))?;
+                    held.into_idle()?;
+                    return Ok(still_there);
                 }
-                None => Err(not_gone(&*held.mark_failed("not confirmed gone")?).into()),
-            },
+                Ok(_) => {}
+                Err(cannot) => return Err(cannot.clone().refusal().with("lease", lease).into()),
+            }
+        }
+        match end_emulator(held, state)? {
+            Ended::Stopped(held, gone) => held.remove_gone(gone).map(|()| stopped),
+            Ended::WasGone(held, gone) => held.remove_gone(gone).map(|()| still_there),
+            Ended::NotOurs(held, not_ours) => held.disown(not_ours).map(|()| still_there),
         }
     }
 }
 
-fn remove_stopped((stopping, gone): (Stopping<'_>, Option<Gone>)) -> Result<()> {
+/// What became of a lease's emulator that had to go.
+pub(crate) enum Ended<'s> {
+    Stopped(Held<'s>, Gone),
+    WasGone(Held<'s>, Gone),
+    /// Something else runs the AVD, and was left alone.
+    NotOurs(Held<'s>, NotOurs),
+}
+
+/// Makes sure that a lease's emulator is gone, and stops it if need be. Unless that is
+/// certain, it fails and the lease stays.
+pub(crate) fn end_emulator<'s>(held: Held<'s>, state: Seen<DeviceState>) -> Result<Ended<'s>> {
+    let (stopping, gone) = match state {
+        _ if held.is_stopping() => held.mark_stopping()?.finish(GONE_WAIT)?,
+        Ok(DeviceState::Ours(serving) | DeviceState::OwnRegistered(serving)) => {
+            held.stop(serving, GONE_WAIT)?
+        }
+        // It is the lease's own emulator that hangs, so it can still be stopped.
+        Err(CannotTell::Guest { .. }) => held.mark_stopping()?.finish(GONE_WAIT)?,
+        Err(cannot) => return Err(cannot.refusal().with("lease", held.id.clone()).into()),
+        Ok(DeviceState::OwnUnregistered) => {
+            return Err(not_gone(&*held.mark_failed("launch never registered")?).into());
+        }
+        Ok(DeviceState::Foreign(not_ours)) => return Ok(Ended::NotOurs(held, not_ours)),
+        Ok(DeviceState::Absent) => {
+            return match held.wait_until_gone(GONE_WAIT, Waivers::default()) {
+                Some(gone) => Ok(Ended::WasGone(held, gone)),
+                None => Err(not_gone(&*held.mark_failed("not confirmed gone")?).into()),
+            };
+        }
+    };
     match gone {
-        Some(gone) => stopping.remove_gone(gone),
+        Some(gone) => Ok(Ended::Stopped(stopping.over(&gone), gone)),
         None => Err(not_gone(&stopping).into()),
     }
 }
 
-fn not_gone(record: &Record) -> Refusal {
+pub(crate) fn not_gone(record: &Record) -> Refusal {
     Refusal::new(
         Code::LeaseNotGone,
         format!(
@@ -252,7 +254,7 @@ fn not_gone(record: &Record) -> Refusal {
 }
 
 /// What another adb server lists says nothing about this record's emulator.
-fn check_endpoint(fleet: &Fleet, held: &Held) -> Result<()> {
+pub(crate) fn check_endpoint(fleet: &Fleet, held: &Held) -> Result<()> {
     let current = fleet.engine.world.endpoint();
     if held.endpoint == current {
         return Ok(());
@@ -279,7 +281,16 @@ fn ready_session(record: &Record) -> Option<&Session> {
     }
 }
 
-fn expiry(fleet: &Fleet, at: Time) -> Expiry {
+pub(crate) fn expired(lease: &str, place: &Place) -> Refusal {
+    Refusal::new(
+        Code::LeaseExpired,
+        format!("Lease {lease} has expired. Renew it."),
+    )
+    .with("lease", lease)
+    .with("serial", place.serial.clone())
+}
+
+pub(crate) fn expiry(fleet: &Fleet, at: Time) -> Expiry {
     Expiry {
         at,
         in_seconds: at.seconds_since(fleet.now()),

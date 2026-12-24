@@ -228,6 +228,15 @@ pub struct PhoneRecord {
     pub kind: PhoneKind,
 }
 
+impl Place {
+    pub(crate) fn on(port: u16) -> Self {
+        Self {
+            serial: format!("emulator-{port}"),
+            port: port.into(),
+        }
+    }
+}
+
 impl Record {
     pub(crate) fn place(&self) -> Option<&Place> {
         match &self.kind {
@@ -289,6 +298,17 @@ impl Record {
             Kind::Ordinary { replaces, .. } => replaces.as_deref(),
             Kind::Idle { .. } | Kind::Sdk { .. } => None,
         }
+    }
+
+    /// A lease whose emulator nobody has confirmed, given up or stopped yet.
+    pub(crate) fn is_booting(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Lease {
+                state: LeaseState::Booting { .. },
+                ..
+            }
+        )
     }
 
     pub(crate) fn is_stopping(&self) -> bool {

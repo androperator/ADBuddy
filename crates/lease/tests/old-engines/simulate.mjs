@@ -27,7 +27,9 @@ class Host {
     this.events = [];
     this.timers = [];
     this.ids = 0;
+    this.launches = 0;
   }
+  isListed(it) { return it.listed && this.clock >= (it.listedAt ?? 0); }
   emulator(serial) { return this.emulators.find((it) => it.serial === serial); }
   end(gone) {
     this.processes = this.processes.filter((it) => !gone(it));
@@ -63,14 +65,49 @@ class Host {
         if (emulator.lingers === 0) await this.sleep(0);
         return { ok: true, stdout: "", exitCode: 0 };
       },
+      launch: async ({ program, args }, progress) => this.launch(program, args, progress),
     });
+  }
+
+  async launch(program, args, progress) {
+    const plan = this.launchPlan;
+    if (plan.refused) throw Object.assign(new Error("refused"), { code: "EMULATOR_START_FAILED" });
+    const pid = 5000 + 10 * this.launches++;
+    const start = { pgid: pid, startSec: Math.floor(this.clock / 1000), startUsec: pid };
+    progress.identified({ pid, ...start });
+    progress.granted();
+    this.events.push(`launch ${args.join(" ")}`);
+    if (plan.execFails) return { kind: "exec-failed", errno: 2 };
+    const line = args.join(" ");
+    const qemu = this.binaries(args).qemu;
+    const emulatorPid = plan.becomes ? pid : pid + 1;
+    if (!plan.becomes) this.processes.push({ pid, ...start, args: `${program} ${line}`, path: program });
+    this.processes.push({ pid: emulatorPid, ...start, args: `${qemu} ${line}`, path: qemu });
+    this.emulators.push({
+      ...plan.emulator, serial: `emulator-${args[3]}`, avd: args[1], pid: emulatorPid,
+      listedAt: this.clock + plan.listedAfter, bootedAt: this.clock + plan.bootedAfter,
+    });
+    if (plan.exitsAfter !== null) {
+      const gone = (process) => process.pgid === pid && process.args.includes("-avd");
+      if (plan.leaves) this.processes.push({ pid: pid + 2, ...start, args: "/sdk/emulator/helper", path: "/sdk/emulator/helper" });
+      this.timers.push({ at: this.clock + plan.exitsAfter, run: () => this.end(gone) });
+    }
+    return { kind: "possibly-launched" };
+  }
+  binaries(options) {
+    const suffix = options.includes("-no-window") ? "-headless" : "";
+    return { launcher: "/sdk/emulator/emulator", qemu: `/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64${suffix}` };
+  }
+  logPath(avd, id) { return `/logs/${avd}-${id}.log`; }
+  async bindProbe(port) {
+    return !this.busyPorts.includes(port) && !this.emulators.some((it) => [port, port - 1].includes(Number(it.serial.slice(9))));
   }
 
   async avds() { this.check("avds"); return this.avdList; }
   async resolveAvd(name) { return this.avdList.find((avd) => avd.name.toLowerCase() === name.toLowerCase())?.path ?? null; }
   async adbDevices() {
     this.check("adb");
-    return this.emulators.filter((it) => it.listed).map((it) => ({ serial: it.serial, state: it.offline ? "offline" : "device" }));
+    return this.emulators.filter((it) => this.isListed(it)).map((it) => ({ serial: it.serial, state: it.offline ? "offline" : "device" }));
   }
   async avdName(serial) {
     const emulator = this.emulator(serial);
@@ -79,11 +116,18 @@ class Host {
   }
   async shell(serial, command) {
     const emulator = this.emulator(serial);
-    if (!emulator?.listed || emulator.offline || emulator.guestHangs) throw new Error("guest");
+    if (!emulator || !this.isListed(emulator) || emulator.offline || emulator.guestHangs) throw new Error("guest");
     const marker = "/data/local/tmp/androperator-lease";
     const ok = (stdout) => ({ stdout, stderr: "", exitCode: 0 });
     if (command === "cat /proc/sys/kernel/random/boot_id") return ok(`${emulator.bootId}\n`);
     if (command === `cat ${marker} 2>/dev/null`) return ok(`${emulator.marker}\n`);
+    if (command === "getprop sys.boot_completed") return ok(this.clock >= (emulator.bootedAt ?? 0) ? "1\n" : "\n");
+    const write = /^echo (\w+) > (\S+) && cat (\S+)$/.exec(command);
+    if (write && write[2] === marker && write[3] === marker) {
+      this.check("writeMarker");
+      emulator.marker = write[1];
+      return ok(`${write[1]}\n`);
+    }
     const clear = `if [ "$(cat ${marker} 2>/dev/null)" = "`;
     if (command.startsWith(clear)) {
       this.check("clearMarker");
@@ -112,6 +156,8 @@ const operations = {
   check: (engine, { lease }) => engine.check({ lease }),
   renew: (engine, { lease }) => engine.renew({ lease, ttlSeconds: 600 }),
   release: (engine, { lease, stop }) => engine.release({ lease, stop }),
+  acquire: (engine, { name, ...request }) => engine.acquire({ purpose: "test", ttlSeconds: 600, ...request }),
+  restart: (engine, { lease }) => engine.restart({ lease }),
   recover: (engine, { avd }) => engine.recover({ avd }),
 };
 

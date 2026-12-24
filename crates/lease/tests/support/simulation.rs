@@ -6,18 +6,21 @@
 #![allow(dead_code, reason = "each test file uses part of this")]
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use adbuddy_core::process::Cancel;
 use adbuddy_core::wire;
+use adbuddy_lease::acquire::{Request, Wanted};
 use adbuddy_lease::avds::{Avd, Form};
+use adbuddy_lease::boot::{Ready, Start};
 use adbuddy_lease::engine::Engine;
 use adbuddy_lease::host::{Listed, Lookup, Process};
-use adbuddy_lease::records::{Identity, SdkOperation};
-use adbuddy_lease::store::Store;
+use adbuddy_lease::launch::{Journal, Outcome};
+use adbuddy_lease::records::{Identity, Launch, LaunchProcess, Owner, SdkOperation};
+use adbuddy_lease::store::{Section, Store};
 use adbuddy_lease::time::Time;
 use adbuddy_lease::world::{Answer, Signal, World};
 use adbuddy_lease::{Error, Result};
@@ -37,14 +40,29 @@ pub struct Simulation {
     /// How far the clock on the wall was moved.
     pub wall: Cell<i64>,
     pub on_sleep: RefCell<Option<OnSleep>>,
+    /// What happens once a launch has run, or was refused, before that is on record.
+    pub on_launch: RefCell<Option<OnSleep>>,
+    /// Called once, after so many more steps.
+    pub on_step: RefCell<Option<(u32, OnSleep)>>,
+    /// Called once, when the next ID is made up.
+    pub on_id: RefCell<Option<OnSleep>>,
     /// The scenario's `world`, changed as things happen.
     world: RefCell<Value>,
     start: i64,
     clock: Cell<i64>,
     events: RefCell<Vec<String>>,
     /// When a group of processes ends.
-    timers: RefCell<Vec<(i64, u64)>>,
+    timers: RefCell<Vec<(i64, u64, Ending)>>,
     ids: Cell<u32>,
+    launches: Cell<u64>,
+}
+
+/// Which processes of a group end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    All,
+    /// Those that a tool can recognize as an emulator.
+    Emulator,
 }
 
 impl Simulation {
@@ -55,12 +73,16 @@ impl Simulation {
             dies_after: Cell::new(None),
             wall: Cell::new(0),
             on_sleep: RefCell::default(),
+            on_launch: RefCell::default(),
+            on_step: RefCell::default(),
+            on_id: RefCell::default(),
             world: RefCell::new(world.clone()),
             start: clock,
             clock: Cell::new(clock),
             events: RefCell::default(),
             timers: RefCell::default(),
             ids: Cell::new(0),
+            launches: Cell::new(0),
         }
     }
 
@@ -72,27 +94,64 @@ impl Simulation {
         !self.list("emulators").is_empty()
     }
 
+    /// Changes part of the world, and returns what it was.
+    pub fn replace(&self, part: &str, value: Value) -> Value {
+        std::mem::replace(&mut self.world.borrow_mut()[part], value)
+    }
+
+    /// The groups of the processes that run an AVD.
+    pub fn groups(&self) -> BTreeSet<u64> {
+        self.list("processes")
+            .iter()
+            .filter(|process| text(&process["args"]).contains("-avd"))
+            .map(|process| number(&process["pgid"]))
+            .collect()
+    }
+
     fn step(&self) {
         match self.dies_after.get() {
             Some(0) => std::panic::resume_unwind(Box::new(Died)),
             Some(left) => self.dies_after.set(Some(left - 1)),
             None => {}
         }
+        let next = self.on_step.take();
+        match next {
+            Some((0, on_step)) => on_step(self),
+            Some((left, on_step)) => {
+                self.on_step.replace(Some((left - 1, on_step)));
+            }
+            None => {}
+        }
+    }
+
+    fn is_locked(&self) -> bool {
+        // Asked of the kernel, because `Store::lock` also finds out who holds it.
+        File::open(self.store.root().join("fleet.lock"))
+            .is_ok_and(|lock| matches!(lock.try_lock(), Err(TryLockError::WouldBlock)))
     }
 
     fn check_lock_is_held(&self) {
-        // Asked of the kernel, because `Store::lock` also finds out who holds it.
-        let lock = File::open(self.store.root().join("fleet.lock")).unwrap();
-        assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
+        assert!(self.is_locked());
+    }
+
+    fn check_lock_is_free(&self) {
+        // Another test that starts a program shares every open file with it for a moment.
+        let give_up = std::time::Instant::now() + Duration::from_secs(5);
+        while self.is_locked() {
+            assert!(std::time::Instant::now() < give_up, "the lock is held");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Whoever comes next has to find that this was being stopped, or they might give it
     /// to someone. So this must be on disk, and the lock held, before anything is sent.
     fn check_stop_is_on_record(&self, is_target: impl Fn(&Value) -> bool) {
         self.check_lock_is_held();
-        let records = self.store.read().unwrap().valid;
-        assert!(records.iter().any(|stored| {
-            let record = stored.record.to_json();
+        // Not with `Store::read`, which one file that cannot be read stops.
+        let mut files = std::fs::read_dir(self.store.root().join("leases")).unwrap();
+        assert!(files.any(|file| {
+            let text = std::fs::read(file.unwrap().path()).unwrap_or_default();
+            let record: Value = serde_json::from_slice(&text).unwrap_or_default();
             record["state"] == "stopping" && is_target(&record)
         }));
     }
@@ -117,10 +176,17 @@ impl Simulation {
             .for_each(change);
     }
 
-    fn end_group(&self, pgid: u64) {
+    fn is_listed(&self, emulator: &Value) -> bool {
+        is(&emulator["listed"]) && self.clock.get() >= emulator["listedAt"].as_i64().unwrap_or(0)
+    }
+
+    fn end_group(&self, pgid: u64, ending: Ending) {
         let mut world = self.world.borrow_mut();
         let processes = world["processes"].as_array_mut().unwrap();
-        processes.retain(|process| process["pgid"] != pgid);
+        processes.retain(|process| {
+            let spared = ending == Ending::Emulator && !text(&process["args"]).contains("-avd");
+            process["pgid"] != pgid || spared
+        });
         let left: Vec<Value> = processes
             .iter()
             .map(|process| process["pid"].clone())
@@ -134,10 +200,10 @@ impl Simulation {
             .timers
             .take()
             .into_iter()
-            .partition(|(at, _)| *at <= self.clock.get());
+            .partition(|(at, ..)| *at <= self.clock.get());
         self.timers.replace(later);
-        for (_, pgid) in due {
-            self.end_group(pgid);
+        for (_, pgid, ending) in due {
+            self.end_group(pgid, ending);
         }
     }
 
@@ -163,6 +229,7 @@ fn is(value: &Value) -> bool {
 
 impl World for Simulation {
     fn prepare(&self, _: Option<&Cancel>) -> Result<()> {
+        self.check_lock_is_free();
         self.check("server").map_err(Error::CannotTell)
     }
 
@@ -191,6 +258,9 @@ impl World for Simulation {
     fn random_hex(&self) -> Answer<String> {
         self.step();
         self.ids.set(self.ids.get() + 1);
+        if let Some(on_id) = self.on_id.take() {
+            on_id(self);
+        }
         Ok(format!("{:08x}", self.ids.get()))
     }
 
@@ -217,14 +287,22 @@ impl World for Simulation {
 
     fn avds(&self) -> Answer<Vec<Avd>> {
         self.step();
-        self.check_lock_is_held();
+        // The wait for a boot also looks without the lock, and then again with it.
+        let events = self.events.borrow();
+        if !events.iter().any(|event| event.starts_with("launch")) {
+            self.check_lock_is_held();
+        }
         self.check("avds")?;
         let avd = |avd: Value| Avd {
             name: text(&avd["name"]),
             path: text(&avd["path"]),
-            api: Some(35),
-            form: Form::Phone,
-            play_store: false,
+            api: avd["api"].as_u64().map(|api| api as u32),
+            form: if avd["form"] == "wear" {
+                Form::Wear
+            } else {
+                Form::Phone
+            },
+            play_store: is(&avd["playStore"]),
         };
         Ok(self.list("avdList").into_iter().map(avd).collect())
     }
@@ -286,8 +364,101 @@ impl World for Simulation {
         };
         self.events.borrow_mut().push(format!("{signal} {pgid}"));
         if !self.list("ignored").iter().any(|name| name == signal) {
-            self.end_group(pgid);
+            self.end_group(pgid, Ending::All);
         }
+    }
+
+    fn emulator_programs(&self, options: &[String]) -> Result<(String, String)> {
+        self.step();
+        self.check("programs").map_err(Error::CannotTell)?;
+        let suffix = if options.iter().any(|option| option == "-no-window") {
+            "-headless"
+        } else {
+            ""
+        };
+        let qemu = format!("/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64{suffix}");
+        Ok(("/sdk/emulator/emulator".into(), qemu))
+    }
+
+    fn is_port_free(&self, port: u16) -> bool {
+        self.step();
+        !self.list("busyPorts").iter().any(|busy| *busy == port)
+            && self.emulator(port).is_none()
+            && self.emulator(port - 1).is_none()
+    }
+
+    fn launch(
+        &self,
+        _: &Section,
+        avd: &str,
+        port: u16,
+        launch: &Launch,
+        journal: &mut dyn Journal,
+    ) -> Result<Outcome> {
+        self.step();
+        let plan = self.world.borrow()["launchPlan"].clone();
+        let launched = || {
+            if let Some(on_launch) = &*self.on_launch.borrow() {
+                on_launch(self);
+            }
+        };
+        if is(&plan["refused"]) {
+            launched();
+            return Err(Error::LaunchFailed("refused".into()));
+        }
+        let pid = 5000 + 10 * self.launches.get();
+        self.launches.set(self.launches.get() + 1);
+        let identity = Identity {
+            pid,
+            start_sec: (self.clock.get() / 1000) as u64,
+            start_usec: pid,
+        };
+        journal.identified(LaunchProcess {
+            identity,
+            pgid: pid,
+        })?;
+        self.step();
+        journal.granted()?;
+        self.step();
+        let args = format!("-avd {avd} -port {port} {}", launch.options.join(" "));
+        self.events.borrow_mut().push(format!("launch {args}"));
+        launched();
+        if is(&plan["execFails"]) {
+            return Ok(Outcome::ExecFailed(std::io::Error::from_raw_os_error(2)));
+        }
+        let process = |pid: u64, args: String, path: &str| {
+            json!({
+                "pid": pid, "pgid": identity.pid, "startSec": identity.start_sec,
+                "startUsec": identity.start_usec, "args": args, "path": path,
+            })
+        };
+        let (launcher, qemu) = (&launch.launcher.path, &launch.qemu.path);
+        let becomes = is(&plan["becomes"]);
+        let mut processes = Vec::new();
+        if !becomes {
+            processes.push(process(pid, format!("{launcher} {args}"), launcher));
+        }
+        let emulator_pid = if becomes { pid } else { pid + 1 };
+        processes.push(process(emulator_pid, format!("{qemu} {args}"), qemu));
+        let mut emulator = plan["emulator"].clone();
+        let after = |time: &str| self.clock.get() + plan[time].as_i64().unwrap();
+        emulator["serial"] = format!("emulator-{port}").into();
+        emulator["avd"] = avd.into();
+        emulator["pid"] = emulator_pid.into();
+        emulator["listedAt"] = after("listedAfter").into();
+        emulator["bootedAt"] = after("bootedAfter").into();
+        if !plan["exitsAfter"].is_null() {
+            if is(&plan["leaves"]) {
+                let helper = "/sdk/emulator/helper";
+                processes.push(process(pid + 2, helper.into(), helper));
+            }
+            let exit = (after("exitsAfter"), pid, Ending::Emulator);
+            self.timers.borrow_mut().push(exit);
+        }
+        let mut world = self.world.borrow_mut();
+        world["processes"].as_array_mut().unwrap().extend(processes);
+        world["emulators"].as_array_mut().unwrap().push(emulator);
+        Ok(Outcome::PossiblyLaunched)
     }
 
     fn devices(&self) -> Answer<Vec<wire::Listed>> {
@@ -296,7 +467,7 @@ impl World for Simulation {
         Ok(self
             .list("emulators")
             .into_iter()
-            .filter(|emulator| is(&emulator["listed"]))
+            .filter(|emulator| self.is_listed(emulator))
             .map(|emulator| wire::Listed {
                 serial: text(&emulator["serial"]),
                 state: if is(&emulator["offline"]) {
@@ -337,7 +508,7 @@ impl World for Simulation {
         let process = processes.iter().find(|it| it["pid"] == emulator["pid"]);
         let pgid = number(&process.unwrap()["pgid"]);
         let at = self.clock.get() + emulator["lingers"].as_i64().unwrap();
-        self.timers.borrow_mut().push((at, pgid));
+        self.timers.borrow_mut().push((at, pgid, Ending::All));
         self.run_timers();
     }
 
@@ -347,7 +518,7 @@ impl World for Simulation {
             .list("emulators")
             .into_iter()
             .find(|emulator| emulator["serial"] == serial)
-            .filter(|it| is(&it["listed"]) && !is(&it["offline"]) && !is(&it["guestHangs"]))
+            .filter(|it| self.is_listed(it) && !is(&it["offline"]) && !is(&it["guestHangs"]))
             .ok_or("guest")?;
         let marker = text(&emulator["marker"]);
         let ok = |stdout: String| {
@@ -362,6 +533,22 @@ impl World for Simulation {
         }
         if command == format!("cat {MARKER} 2>/dev/null") {
             return ok(format!("{marker}\n"));
+        }
+        if command == "getprop sys.boot_completed" {
+            let is_up = self.clock.get() >= emulator["bootedAt"].as_i64().unwrap_or(0);
+            return ok(if is_up { "1\n" } else { "\n" }.into());
+        }
+        if let Some(rest) = command.strip_prefix("echo ") {
+            let lease = rest.split(' ').next().unwrap();
+            assert_eq!(command, format!("echo {lease} > {MARKER} && cat {MARKER}"));
+            self.check("writeMarker")?;
+            self.change_emulator(serial, |emulator| {
+                emulator["marker"] = lease.into();
+                if let Some(next) = emulator.get("restartsAs").cloned() {
+                    emulator["bootId"] = next;
+                }
+            });
+            return ok(format!("{lease}\n"));
         }
         let clear = format!("if [ \"$(cat {MARKER} 2>/dev/null)\" = \"");
         assert!(command.starts_with(&clear), "unknown command: {command}");
@@ -450,6 +637,14 @@ impl Situation {
             "release" => engine
                 .release(lease, operation["stop"] == true)
                 .map(|it| json!({ "released": it.lease, "avd": it.avd, "stopped": it.stopped })),
+            "acquire" => engine.acquire(&request(operation)).map(|it| {
+                let mut value = ready(it.ready);
+                value["endpoint"] = self.world.endpoint().into();
+                value["adopted"] = it.adopted.into();
+                value["reclaimed"] = it.reclaimed.into();
+                value
+            }),
+            "restart" => engine.restart(lease, &Start::default()).map(ready),
             "recover" => engine
                 .recover(operation["avd"].as_str().unwrap())
                 .map(|entries| {
@@ -469,6 +664,41 @@ impl Situation {
             }
         }
     }
+}
+
+pub fn request(operation: &Value) -> Request {
+    let flag = |name: &str| operation[name] == true;
+    let seconds =
+        |name: &str, default| Duration::from_secs(operation[name].as_u64().unwrap_or(default));
+    let port = operation["port"].as_u64();
+    Request {
+        wanted: match operation["avd"].as_str() {
+            Some(name) => Wanted::Avd {
+                name: name.into(),
+                take_running: flag("takeRunning"),
+                reclaim: flag("reclaim"),
+            },
+            None => Wanted::Any {
+                api: operation["api"].as_u64().map(|api| api as u32),
+                form: (operation["form"] == "wear").then_some(Form::Wear),
+                play_store: operation["playStore"].as_bool(),
+            },
+        },
+        port: port.map(|port| port as u16),
+        purpose: "test".into(),
+        owner: Owner::default(),
+        time: seconds("ttlSeconds", 600),
+        wait: seconds("waitSeconds", 0),
+        start: Start::default(),
+    }
+}
+
+fn ready(it: Ready) -> Value {
+    json!({
+        "lease": it.lease, "avd": it.avd, "serial": it.serial,
+        "expiresAt": it.expires.at.to_string(), "expiresInSeconds": it.expires.in_seconds,
+        "launch": it.launch.map(|it| json!({ "id": it.id, "pid": it.pid, "log": it.log })),
+    })
 }
 
 /// Runs a scenario's operation, and returns all that `simulate.mjs` prints.

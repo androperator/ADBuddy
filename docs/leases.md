@@ -37,7 +37,7 @@ leaves the record as it is. It never counts as no.
 - **Alive launch:** the process the record started still runs, or its process group has
   members, and the Mac has not restarted. Process IDs are compared with their start time.
 - **Registered launch:** the launch is alive and serves the record's serial. The first
-  operation that sees this notes it in the record.
+  operation that sees this and may change the record notes it there.
 
 An operation then finds one of these:
 
@@ -63,13 +63,42 @@ It counts as gone only for emulator versions known not to do that, which
 
 A stopping record is never given to someone else. A foreign emulator is never stopped.
 
+## Starting
+
+1. A lease in state `booting` is filed, with a new launch, before anything runs.
+2. The new process waits until its ID is on record. Only then may it become the emulator.
+   So whatever runs, some record knows of it, even if the tool dies at that moment.
+3. The lock is let go while Android boots, which takes minutes. Anyone may act on the lease
+   meanwhile, so each look at it checks that it still waits for the same launch.
+4. Once Android is up, the lease's marker is written, and the boot ID is read before and
+   after. The lease is `ready` with that session.
+
+An emulator that runs already goes through the last step only. Until that succeeds,
+nothing on record changes. The marker may have been written by then, so `check` can fail
+for an earlier holder who renews an expired lease.
+
+An emulator that ends early or does not boot in time is stopped, and its lease goes. After
+`restart`, or if something may be left, the lease stays as `failed`, or as `stopping` if the
+emulator was told to stop and has not gone. Canceling a boot also marks the lease `failed`,
+and the emulator goes on: `release` with stop, or `restart`, deals with it once adb lists it.
+`recover` can do so at any time.
+
+An error names the caller's lease, and its log, if the lease may be on record. It never names
+anyone else's except in `holder`: the ID is all it takes to release a lease.
+
+Ports go from 5554 to 5584, because Android tools look for emulators only there. A port that
+is in any record is taken. Only a few emulator options are allowed, because others could
+change the port or the AVD.
+
 ## Operations
 
 Each first finishes what an earlier one left undone, except `check` and `renew`. Holders can
-use all of these while leases are paused for maintenance.
+use all but the first two while leases are paused for maintenance.
 
 | Operation | Does |
 | --- | --- |
+| `acquire` | Gets an AVD by name, or any that fits. Takes over an idle emulator or starts one. Can wait for one in use |
+| `restart` | Stops the lease's emulator and starts it again, on the same port if that is free |
 | `check` | Confirms the lease, its emulator, its Android boot and its marker on the device. Changes nothing |
 | `renew` | Sets a new end. Also brings back an expired lease that nobody took over |
 | `release` | Leaves an emulator that is still ours `idle`, and gives up a foreign one. Stops one that was never confirmed |
@@ -77,11 +106,13 @@ use all of these while leases are paused for maintenance.
 | `recover` | For a person: clears an AVD's records that are no longer in force, and stops what they started |
 
 A lease is no longer in force once it has expired or failed, its worktree on this Mac was
-deleted, or it has been stopping for five minutes. That alone frees nothing.
+deleted, or it has been stopping for five minutes. That alone frees nothing. Someone has to
+ask `acquire` for that AVD by name, and to reclaim it. An emulator that runs without a lease
+also has to be asked for: by name, and to take it over.
 
-`recover` is the only operation that uses signals. It first asks the emulator to stop. If
-that does not help and the launch still runs, it sends SIGTERM to the process group, then
-SIGKILL. Each goes only to a process that still has the recorded ID, start time and group.
+`recover` is the only operation that uses signals. It first asks the emulator to stop,
+unless its AVD was deleted. If that does not help and the launch still runs, it sends SIGTERM
+to the process group, then SIGKILL. Each goes only to a process that still has the recorded ID, start time and group.
 
 Canceling ends a wait as if its time had run out, and `recover` then sends no more signals.
 The record stays, and says what was going on.
@@ -92,22 +123,37 @@ These are on purpose. `tests/agreement.rs` puts both in the same situations and 
 other difference in records, actions, results, error codes or the names of error details.
 New details and other wording are fine.
 
-- `release` with stop does not need the marker to be cleared. The emulator goes away.
-- `release` with stop still waits for a stop already on record when the process that serves
-  the emulator cannot be identified. It sends nothing.
+- `release` with stop, and `restart`, do not need the marker to be cleared. The emulator goes
+  away.
+- Both also wait for the emulator to go when the process that serves it cannot be identified.
+  They send nothing.
 - `recover` clears a launch that was planned but never started, even if the Mac's boot
   cannot be read.
 - `recover` clears a deleted AVD's record once the launcher has ended, even if something
   remains in its process group. It already did so for other AVDs.
   A launcher that could not run the emulator at all does not count either.
 - The record of a deleted AVD also stays while adb still lists an emulator with its name.
-  If the AVD was renamed instead, an emulator listed by its former name still runs it.
+  If the AVD was renamed instead, an emulator listed by its former name still
+  runs it, unless another AVD has that name now.
+  0.4 would start a second one.
 - `recover` does not use signals after it is canceled, and signals a process group only if
   the launch leads it.
 - A worktree counts as deleted only if its folder is not there, not if it cannot be read.
+- An emulator is confirmed before a lease takes it over. If that fails, no lease is filed,
+  and an idle emulator stays idle. The error says why, where 0.4 has `LEASE_HANDOFF_FAILED`
+  for an idle one.
+- `acquire` fails if nothing can be known about any emulator. For an AVD that runs but does
+  not answer, 0.4 has `ADB_QUERY_FAILED`. Here it is `LEASE_BOOT_UNCONFIRMED` if a lease that
+  is no longer in force has it, and `LEASE_RESERVED` if someone is starting or stopping it.
+- If the emulator cannot be run, the reason is in the message, not in `errno`.
+- A lease that `acquire` clears is removed before the new one is filed, so the new one does
+  not name it in `replaces`. The result always names it.
+- A launch that was never seen as an emulator and has ended makes `restart` mark the lease
+  `failed`, so that `recover` can clear it.
 - If several processes listen on an emulator's port, their IDs are in the message, not in
   `listeners`.
 
 Version 0.4.0 also lacks three fixes from 0.4.1: it does not know a launcher that became the
 emulator, it trusts a process ID that was reused, and it waits for what waiting cannot
-change.
+change. An emulator that ends during its boot is one such case, so 0.4.0 then has
+`EMULATOR_BOOT_TIMEOUT`, not `EMULATOR_START_FAILED`.

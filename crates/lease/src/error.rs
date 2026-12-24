@@ -10,7 +10,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Code {
     /// This Mac could not answer a question that the decision depends on.
     AdbQueryFailed,
+    AndroidSdkToolMissing,
     Canceled,
+    EmulatorBootTimeout,
     EmulatorStartFailed,
     LeaseBootUnconfirmed,
     LeaseConflictingRecords,
@@ -19,13 +21,20 @@ pub enum Code {
     LeaseExpired,
     LeaseHeld,
     LeaseLockTimeout,
+    LeaseMaintenance,
+    LeaseMarkerFailed,
     LeaseMarkerMismatch,
+    LeaseNoMatchingAvd,
+    LeaseNoneAvailable,
     LeaseNotFound,
     LeaseNotGone,
     LeaseNotReady,
+    LeaseOptionRefused,
+    LeasePortBusy,
     LeaseRebooted,
     LeaseRemoteEndpoint,
     LeaseReserved,
+    LeaseRunningUnleased,
     LeaseStoreError,
     LeaseWrongDevice,
 }
@@ -34,7 +43,9 @@ impl Code {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::AdbQueryFailed => "ADB_QUERY_FAILED",
+            Self::AndroidSdkToolMissing => "ANDROID_SDK_TOOL_MISSING",
             Self::Canceled => "CANCELED",
+            Self::EmulatorBootTimeout => "EMULATOR_BOOT_TIMEOUT",
             Self::EmulatorStartFailed => "EMULATOR_START_FAILED",
             Self::LeaseBootUnconfirmed => "LEASE_BOOT_UNCONFIRMED",
             Self::LeaseConflictingRecords => "LEASE_CONFLICTING_RECORDS",
@@ -43,13 +54,20 @@ impl Code {
             Self::LeaseExpired => "LEASE_EXPIRED",
             Self::LeaseHeld => "LEASE_HELD",
             Self::LeaseLockTimeout => "LEASE_LOCK_TIMEOUT",
+            Self::LeaseMaintenance => "LEASE_MAINTENANCE",
+            Self::LeaseMarkerFailed => "LEASE_MARKER_FAILED",
             Self::LeaseMarkerMismatch => "LEASE_MARKER_MISMATCH",
+            Self::LeaseNoMatchingAvd => "LEASE_NO_MATCHING_AVD",
+            Self::LeaseNoneAvailable => "LEASE_NONE_AVAILABLE",
             Self::LeaseNotFound => "LEASE_NOT_FOUND",
             Self::LeaseNotGone => "LEASE_NOT_GONE",
             Self::LeaseNotReady => "LEASE_NOT_READY",
+            Self::LeaseOptionRefused => "LEASE_OPTION_REFUSED",
+            Self::LeasePortBusy => "LEASE_PORT_BUSY",
             Self::LeaseRebooted => "LEASE_REBOOTED",
             Self::LeaseRemoteEndpoint => "LEASE_REMOTE_ENDPOINT",
             Self::LeaseReserved => "LEASE_RESERVED",
+            Self::LeaseRunningUnleased => "LEASE_RUNNING_UNLEASED",
             Self::LeaseStoreError => "LEASE_STORE_ERROR",
             Self::LeaseWrongDevice => "LEASE_WRONG_DEVICE",
         }
@@ -105,7 +123,8 @@ pub enum Error {
         phone: String,
         taken_by: String,
     },
-    /// This Mac could not answer a question that a decision depends on.
+    /// This Mac could not answer a question that a decision depends on, which concerns every
+    /// emulator.
     CannotTell(String),
     /// The program was never allowed to run.
     LaunchFailed(String),
@@ -154,3 +173,19 @@ impl std::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// For callers who add to it.
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        let refusal = Self::new(error.code(), error.to_string());
+        match error {
+            Error::Refused(refusal) => refusal,
+            Error::Store { path, .. } => refusal.with("path", path.to_string_lossy()),
+            Error::LockTimeout { holders, .. } => refusal.with("holders", holders),
+            Error::PhoneNameTaken { phone, taken_by } => {
+                refusal.with("phone", phone).with("takenBy", taken_by)
+            }
+            Error::Canceled | Error::CannotTell(_) | Error::LaunchFailed(_) => refusal,
+        }
+    }
+}

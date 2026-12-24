@@ -16,8 +16,8 @@ which parts exist.
 The Rust code has three parts. `crates/core` does the device work; it never prints or
 reads arguments. `crates/cli` is the command: options, JSON results, signals and exit
 codes. `crates/lease` is device leases: the shared lock and records, starting a program
-that is on record before it runs, and checking, renewing, releasing and recovering a lease.
-It cannot give out a lease yet, and the command does not use it.
+that is on record before it runs, and getting, checking, renewing, restarting, releasing and
+recovering a lease. The command does not use it yet.
 [How leases work](leases.md) has the rules.
 
 The lease files are shared with `@androperator/emulator` 0.4, so their fields, folder
