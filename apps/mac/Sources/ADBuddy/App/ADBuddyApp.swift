@@ -10,7 +10,7 @@ struct ADBuddyApp: App {
     @State private var emulatorStore: EmulatorStore
     @State private var preferences: AppPreferences
     @State private var apkInstallationStore: APKInstallationStore
-    @State private var droidSimStore = DroidSimStore()
+    @State private var droidSimStore: DroidSimStore
 
     init() {
         UserDefaults.standard.set(false, forKey: "NSFullScreenMenuItemEverywhere")
@@ -25,6 +25,9 @@ struct ADBuddyApp: App {
         _deviceStore = State(initialValue: deviceStore)
         _emulatorStore = State(initialValue: emulatorStore)
         _apkInstallationStore = State(initialValue: APKInstallationStore())
+        let droidSimStore = DroidSimStore()
+        _droidSimStore = State(initialValue: droidSimStore)
+        Task { await droidSimStore.refreshAvailability() }
         // Not from a window: the menu bar item can record and mirror without one.
         appDelegate.prepareToQuit = {
             async let recording = deviceStore.stopScreenRecordingToQuit()

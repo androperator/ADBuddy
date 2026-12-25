@@ -1,13 +1,17 @@
-import Foundation
+import ADBuddyCore
 
 enum DroidSimFeedback: Equatable {
     case openRequested(String)
     case stopped(String)
-    case failure(DroidSimFailure)
+    case notOpened(CommandLineToolError)
+    case notListed(CommandLineToolError)
+    case notStopped(CommandLineToolError)
 
     var isSuccess: Bool {
-        if case .failure = self { return false }
-        return true
+        switch self {
+        case .openRequested, .stopped: true
+        case .notOpened, .notListed, .notStopped: false
+        }
     }
 
     var title: String {
@@ -16,8 +20,16 @@ enum DroidSimFeedback: Equatable {
             "Opening App in DroidSim"
         case .stopped:
             "DroidSim App Stopped"
-        case .failure(let failure):
-            failure.title
+        case .notOpened(let error) where error.code == "DROIDSIM_NOT_SET_UP":
+            "DroidSim Is Not Available"
+        case .notOpened(let error) where error.code == "DROIDSIM_ALREADY_OPEN":
+            "App Is Already Open in DroidSim"
+        case .notOpened:
+            "Could Not Open App in DroidSim"
+        case .notListed:
+            "DroidSim App Is Not Listed"
+        case .notStopped:
+            "Could Not Stop DroidSim App"
         }
     }
 
@@ -27,8 +39,8 @@ enum DroidSimFeedback: Equatable {
             "\(name) opens in its own window."
         case .stopped(let name):
             "\(name) was closed."
-        case .failure(let failure):
-            failure.detail
+        case .notOpened(let error), .notListed(let error), .notStopped(let error):
+            error.message
         }
     }
 }

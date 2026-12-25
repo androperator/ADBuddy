@@ -16,7 +16,7 @@ struct APKInstallationSheet: View {
 
     @State private var selectedDeviceIDs: Set<AndroidDevice.ID>
     @State private var isDroidSimSelected: Bool
-    @State private var droidSimProfile = DroidSimService.defaultProfile
+    @State private var droidSimProfile = DroidSimOpening.defaultProfile
     @State private var installsOnDroidSim = false
     @State private var openAfterInstall = false
     @State private var validationMessage: String?
@@ -139,6 +139,10 @@ struct APKInstallationSheet: View {
         .frame(width: 520)
         .onChange(of: devices) { _, devices in
             selectedDeviceIDs = DeviceSelection.updated(selectedDeviceIDs, in: devices)
+        }
+        // Right after a launch, this is not known at once.
+        .onChange(of: droidSimProfiles.isEmpty) { _, isUnavailable in
+            if !isUnavailable, selectedDeviceIDs.isEmpty { isDroidSimSelected = true }
         }
     }
 
