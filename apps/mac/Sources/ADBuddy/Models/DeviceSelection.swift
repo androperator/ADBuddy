@@ -4,17 +4,22 @@ import ADBuddyCore
 ///
 /// It goes by connection. Another emulator with the same serial is not what the person chose.
 enum DeviceSelection {
+    /// The first one only if nobody asked for another.
     static func initial(preferred: AndroidDevice.ID?, in devices: [AndroidDevice]) -> AndroidDevice.ID? {
-        devices.first { $0.id == preferred }?.id ?? devices.first?.id
+        guard let preferred else { return devices.first?.id }
+        return devices.first { $0.id == preferred }?.id
     }
 
-    /// Never selects a device that nobody chose.
-    static func updated(
-        _ selected: Set<AndroidDevice.ID>, preferred: AndroidDevice.ID?, in devices: [AndroidDevice]
-    ) -> Set<AndroidDevice.ID> {
-        let present = Set(devices.map(\.id))
-        let left = selected.intersection(present)
-        guard left.isEmpty, let preferred, present.contains(preferred) else { return left }
-        return [preferred]
+    /// Nothing takes the place of a device that left.
+    static func updated(_ selected: Set<AndroidDevice.ID>, in devices: [AndroidDevice]) -> Set<AndroidDevice.ID> {
+        selected.intersection(devices.map(\.id))
+    }
+
+    /// The device that the person chose, if it is there. A phone keeps its serial when it is plugged
+    /// in again. An emulator's serial goes to the next one.
+    static func current(_ chosen: AndroidDevice?, in devices: [AndroidDevice]) -> AndroidDevice? {
+        guard let chosen else { return nil }
+        return devices.first { $0.id == chosen.id }
+            ?? devices.first { $0.serial == chosen.serial && $0.kind == .physical && chosen.kind == .physical }
     }
 }
