@@ -5,15 +5,15 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 
 use crate::adb::{self, Adb, Session};
 use crate::devices::{self, Device};
+use crate::droidsim;
 use crate::host::Host;
-use crate::process::{self, Ending, Limits, Output};
+use crate::process::{Ending, Output};
 use crate::{Code, Error, Result};
 
 const IMAGE_LIMIT: usize = 64 * 1024 * 1024;
@@ -34,14 +34,28 @@ pub struct CaptureError {
     pub partial: Vec<u8>,
 }
 
-/// Picks the device named by `serial`, else the only one that is ready.
-pub fn choose_device(devices: Vec<Device>, serial: Option<&str>) -> Result<Device> {
+/// Picks the device named by `serial`, else the only one that is ready. With `transport_id`, it is
+/// only the connection that somebody saw before: emulators use the same serials again.
+pub fn choose_device(
+    devices: Vec<Device>,
+    serial: Option<&str>,
+    transport_id: Option<&str>,
+) -> Result<Device> {
     let device = if let Some(serial) = serial {
         let connected = serials(&devices);
         let mut named: Vec<_> = devices
             .into_iter()
             .filter(|device| device.serial == serial)
             .collect();
+        let ids: Vec<_> = named.iter().map(|it| json!(it.transport_id)).collect();
+        if let (Some(wanted), false) = (transport_id, named.is_empty()) {
+            named.retain(|it| it.transport_id.as_deref() == Some(wanted));
+            if named.is_empty() {
+                let message = format!("{serial} was reconnected or replaced since it was chosen.");
+                let error = Error::new(Code::DeviceReplaced, message);
+                return Err(error.with("serial", serial).with("transportIds", ids));
+            }
+        }
         match named.len() {
             1 => named.remove(0),
             0 => {
@@ -53,10 +67,6 @@ pub fn choose_device(devices: Vec<Device>, serial: Option<&str>) -> Result<Devic
             }
             // Some makers give every phone the same serial.
             _ => {
-                let ids: Vec<_> = named
-                    .iter()
-                    .map(|device| json!(device.transport_id))
-                    .collect();
                 return Err(Error::new(
                     Code::DeviceAmbiguous,
                     format!("More than one connected device has the serial {serial}."),
@@ -104,8 +114,13 @@ fn serials(devices: &[Device]) -> Vec<Value> {
 }
 
 /// Lists devices and picks one. See [`choose_device`].
-pub fn find_device(adb: &Adb, serial: Option<&str>, session: Session) -> Result<Device> {
-    choose_device(devices::list(adb, session)?, serial)
+pub fn find_device(
+    adb: &Adb,
+    serial: Option<&str>,
+    transport_id: Option<&str>,
+    session: Session,
+) -> Result<Device> {
+    choose_device(devices::list(adb, session)?, serial, transport_id)
 }
 
 /// Captures one screen of a phone or an emulator. `display` is a physical display ID; without
@@ -159,31 +174,16 @@ pub fn capture_droidsim(
         error,
         partial: Vec::new(),
     };
-    let Some(droidsim) = &device.droidsim else {
+    let Some(unit) = &device.droidsim else {
         let error = Error::new(
             Code::DeviceNotReady,
             format!("{} did not say which DroidSim unit it is.", device.serial),
         );
         return Err(refuse(error));
     };
-    let Some(program) = droidsim_program(host) else {
-        let error = Error::new(Code::UnsupportedDevice, "DroidSim is not set up here.");
-        return Err(refuse(error));
-    };
-    let mut command = Command::new(&program);
-    command
-        .args(["apksim", "--", "screenshot", "--instance"])
-        .args([&droidsim.instance, "-"])
-        .env("ANDROID_CLI_APKSIM", "1");
-    let limits = Limits {
-        deadline: session.deadline,
-        stdout: IMAGE_LIMIT,
-        cancel: session.cancel,
-    };
-    let output = process::run(&mut command, limits).map_err(|error| {
-        let message = format!("Could not run DroidSim: {error}");
-        refuse(Error::new(Code::CaptureFailed, message))
-    })?;
+    let args = ["screenshot", "--instance", &unit.instance, "-"];
+    let output =
+        droidsim::run(&args, host, IMAGE_LIMIT, Code::CaptureFailed, session).map_err(refuse)?;
     check(output, |output| match output.ending {
         // It says so with this status.
         Ending::Exited(3) => Error::new(
@@ -193,7 +193,7 @@ pub fn capture_droidsim(
         Ending::Canceled => adb::failure(output.ending, Code::CaptureFailed),
         Ending::TimedOut => Error::new(Code::Timeout, "DroidSim did not finish in time."),
         ending => {
-            let message = droidsim_message(&output.stderr)
+            let message = droidsim::message(&output.stderr)
                 .unwrap_or_else(|| "DroidSim could not capture the window.".into());
             let error = Error::new(Code::CaptureFailed, message);
             match ending {
@@ -202,26 +202,6 @@ pub fn capture_droidsim(
             }
         }
     })
-}
-
-/// What DroidSim itself said. Other lines are from the app that runs in it, and can be private.
-fn droidsim_message(stderr: &[u8]) -> Option<String> {
-    let starts = ["droidsim: ", "droidsim adbd: ", "droidsim ctl: "];
-    String::from_utf8_lossy(stderr)
-        .lines()
-        .find_map(|line| starts.iter().find_map(|start| line.strip_prefix(start)))
-        .map(str::to_owned)
-}
-
-/// Without a pack that is there already, `android-cli` could start to download one.
-fn droidsim_program(host: &Host) -> Option<PathBuf> {
-    let android = host.home.as_ref()?.join(".android");
-    let program = android.join("bin/android-cli");
-    let has_pack = fs::read_dir(android.join("cli/packs"))
-        .ok()?
-        .filter_map(std::result::Result::ok)
-        .any(|pack| adb::is_program(&pack.path().join("apksim/bin/apksim")));
-    (has_pack && adb::is_program(&program)).then_some(program)
 }
 
 fn check(

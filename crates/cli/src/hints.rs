@@ -217,6 +217,22 @@ fn next_step(error: &Error) -> Option<String> {
             "details.done names the steps that worked, and details.adbOutput has what the device \
              said. Check that the package is installed and has the right name."
         }
+        Code::DeviceSettingFailed if is("step", "unsupported") => {
+            "The device's maker left this out. Choose another kind, or use another device."
+        }
+        Code::DeviceSettingFailed if is("step", "refresh") => {
+            "The setting is on the device. Restart the app you look at, such as with `adbuddy app \
+             restart PACKAGE`."
+        }
+        Code::DeviceSettingFailed if is("step", "verify") => {
+            "Look at the device to see which setting it has. If it is the wrong one, change it in \
+             Android's Settings, which `adbuddy device open-settings` opens."
+        }
+        Code::DeviceSettingFailed => {
+            "Nothing was changed. This may need a newer version of Android; `adbuddy device show` \
+             says which one it is. The setting may also be in Android's Settings, which `adbuddy \
+             device open-settings` opens."
+        }
         Code::OpenFailed => {
             "details.adbOutput has the reason. Check that the device has an app for this, and that \
              its screen is unlocked."
@@ -235,7 +251,11 @@ fn next_step(error: &Error) -> Option<String> {
              ANDROID_SERIAL."
         }
         Code::DeviceAmbiguous => {
-            "Name one with --device. If they share a serial, disconnect all but one."
+            "Name one with --device. If they share a serial, add --transport-id."
+        }
+        Code::DeviceReplaced => {
+            "Nothing was done. Run adbuddy devices, make sure that it is the device you want, and \
+             use its new transportId."
         }
         Code::DeviceNotReady => {
             "Run adbuddy devices to see its state. If it is unauthorized, accept the prompt on the \
@@ -1072,6 +1092,14 @@ mod tests {
             ),
             ("", AppActionFailed, json!({ "step": "start" })),
             ("", OpenFailed, json!({})),
+            ("", DeviceSettingFailed, json!({ "step": "set" })),
+            (
+                "unsupported",
+                DeviceSettingFailed,
+                json!({ "step": "unsupported" }),
+            ),
+            ("verify", DeviceSettingFailed, json!({ "step": "verify" })),
+            ("refresh", DeviceSettingFailed, json!({ "step": "refresh" })),
             ("", HeadUnitNotInstalled, json!({})),
             ("no SDK", HeadUnitNotInstalled, json!({ "hasSdk": false })),
             ("failed", HeadUnitNotInstalled, json!({ "license": false })),

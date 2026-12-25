@@ -9,8 +9,7 @@ use crate::devices::Device;
 use crate::process::{Ending, Output};
 use crate::{Code, Error, Result};
 
-/// Room for all that a device says about its activities.
-const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
+const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 /// How much of what adb said is kept in an error.
 const OUTPUT_KEPT: usize = 4_000;
 
@@ -84,23 +83,11 @@ pub fn link(text: &str) -> Option<&str> {
 
 /// The app that is in front.
 pub fn foreground(adb: &Adb, device: &Device, session: Session) -> Result<String> {
-    let activities = ask(adb, device, "dumpsys activity activities", session)?;
+    let activities = adb.ask(device, "dumpsys activity activities", session)?;
     front(&activities).map(str::to_owned).ok_or_else(|| {
         let message = format!("Could not tell which app is in front on {}.", device.serial);
         Error::new(Code::NoForegroundApp, message)
     })
-}
-
-/// Runs a command in the device's shell that changes nothing.
-fn ask(adb: &Adb, device: &Device, command: &str, session: Session) -> Result<String> {
-    let [how, whom] = adb::target(device.transport_id.as_deref(), &device.serial);
-    let output = adb.run(&[how, whom, "shell", command], OUTPUT_LIMIT, session)?;
-    if !output.succeeded() {
-        let error = adb::gone(&output, device)
-            .unwrap_or_else(|| adb::failure_with(output.ending, &output.stderr));
-        return Err(error);
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Android 6 to 16 write one of these before the activity in front.
@@ -151,7 +138,7 @@ fn take(adb: &Adb, device: &Device, package: &str, step: Step, session: Session)
             const ICON: &str = "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
             let query =
                 format!("cmd package query-activities --brief --user current {ICON} -p {app}");
-            let said = ask(adb, device, &query, session)?;
+            let said = adb.ask(device, &query, session)?;
             let Some(activity) = icon(&said, package) else {
                 let said = said.trim();
                 return Err(error.with("adbOutput", said));
@@ -187,9 +174,12 @@ pub fn open_link(
     if let Some(package) = package {
         intent += &format!(" -p {}", quoted(package));
     }
+    start_activity(adb, device, &intent, nothing_opened(device), session)
+}
+
+pub(crate) fn nothing_opened(device: &Device) -> Error {
     let message = format!("Nothing was opened on {}.", device.serial);
-    let error = Error::new(Code::OpenFailed, message);
-    start_activity(adb, device, &intent, error, session)
+    Error::new(Code::OpenFailed, message)
 }
 
 /// Runs `am start`. Whatever is not fixed in `intent` must be [`quoted`]. The `error` is for when
@@ -250,7 +240,12 @@ impl Answer {
         }
     }
 
-    fn has_line(&self, starts: &[&str]) -> bool {
+    /// Adds what the device said.
+    pub fn explain(&self, error: Error) -> Error {
+        with_output(error, &self.output)
+    }
+
+    pub fn has_line(&self, starts: &[&str]) -> bool {
         let said = catalog::text(&self.output);
         said.lines()
             .any(|line| starts.iter().any(|start| line.trim().starts_with(start)))

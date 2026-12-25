@@ -20,7 +20,7 @@ const UNINSTALL: Duration = Duration::from_secs(60);
 
 /// Closing its input does not end it: cut off halfway, nobody would know what was done.
 fn prepare(options: &ChangeOptions) -> Result<Prepared> {
-    target::find(&options.sdk, options.device.as_deref(), DROIDSIM)
+    target::find(&options.sdk, &options.device, DROIDSIM)
 }
 
 pub fn install(args: &InstallArgs) -> Result<Value> {
@@ -70,7 +70,7 @@ pub fn open_link(args: &OpenLinkArgs) -> Result<Value> {
 pub fn run(command: &App) -> Result<Value> {
     let (which, target, steps): (_, _, &[Step]) = match command {
         App::Current { device, adb } => {
-            let to = target::find(&adb.sdk, device.as_deref(), DROIDSIM)?;
+            let to = target::find(&adb.sdk, device, DROIDSIM)?;
             let session = to.session_of(adb.timeout.unwrap_or(LOOK));
             let package = apps::foreground(&to.adb, &to.device, session)?;
             return Ok(answer(&to, &package));

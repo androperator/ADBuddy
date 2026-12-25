@@ -45,6 +45,9 @@ pub enum Command {
     App(App),
     /// Open a link in the app that takes it
     OpenLink(OpenLinkArgs),
+    /// Show a device's Android version and screen, or change its settings
+    #[command(subcommand)]
+    Device(DeviceCommand),
     /// Start, stop, create and delete emulators
     #[command(subcommand)]
     Emulator(Emulator),
@@ -92,9 +95,8 @@ pub struct AdbOptions {
 #[derive(Args)]
 #[command(group = clap::ArgGroup::new("destination").required(true).args(["output", "stdout", "folder"]))]
 pub struct ScreenshotArgs {
-    /// The device's serial. Default: ANDROID_SERIAL, or the only device that is ready
-    #[arg(long, value_name = "SERIAL")]
-    pub device: Option<String>,
+    #[command(flatten)]
+    pub device: DeviceChoice,
     /// Save the image here
     #[arg(long, value_name = "FILE")]
     pub output: Option<PathBuf>,
@@ -128,9 +130,8 @@ pub struct ScreenshotArgs {
 
 #[derive(Args)]
 pub struct MirrorArgs {
-    /// The device's serial. Default: ANDROID_SERIAL, or the only device that is ready
-    #[arg(long, value_name = "SERIAL")]
-    pub device: Option<String>,
+    #[command(flatten)]
+    pub device: DeviceChoice,
     /// Only show it. This needs no lease
     #[arg(long, conflicts_with_all = ["lease", "ignore_lease"])]
     pub view_only: bool,
@@ -142,9 +143,8 @@ pub struct MirrorArgs {
 
 #[derive(Args)]
 pub struct RecordArgs {
-    /// The device's serial. Default: ANDROID_SERIAL, or the only device that is ready
-    #[arg(long, value_name = "SERIAL")]
-    pub device: Option<String>,
+    #[command(flatten)]
+    pub device: DeviceChoice,
     /// Save the recording in this folder, under a name made of the device and the time
     #[arg(long, value_name = "FOLDER")]
     pub folder: PathBuf,
@@ -201,12 +201,70 @@ pub struct OpenLinkArgs {
 }
 
 #[derive(Subcommand)]
+pub enum DeviceCommand {
+    /// Show the Android version, the language and the screens
+    Show {
+        #[command(flatten)]
+        device: DeviceChoice,
+        #[command(flatten)]
+        adb: AdbOptions,
+    },
+    /// Change a setting
+    #[command(subcommand)]
+    Set(DeviceSetting),
+    /// Open Android's Settings on the device
+    OpenSettings(ChangeOptions),
+}
+
+#[derive(Subcommand)]
+pub enum DeviceSetting {
+    /// Android's dark theme
+    DarkTheme {
+        value: OnOffToggle,
+        #[command(flatten)]
+        target: ChangeOptions,
+    },
+    /// How people go back and home
+    Navigation {
+        value: NavigationKind,
+        #[command(flatten)]
+        target: ChangeOptions,
+    },
+    /// Outlines around everything on the screen
+    LayoutBounds {
+        value: Switch,
+        #[command(flatten)]
+        target: ChangeOptions,
+    },
+    /// Bars that show how long each frame took to draw
+    GpuBars {
+        value: Switch,
+        #[command(flatten)]
+        target: ChangeOptions,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum OnOffToggle {
+    On,
+    Off,
+    /// Whichever it is not now
+    Toggle,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum NavigationKind {
+    Gestures,
+    /// Three buttons
+    Buttons,
+}
+
+#[derive(Subcommand)]
 pub enum App {
     /// Show which app is in front
     Current {
-        /// The device's serial. Default: ANDROID_SERIAL, or the only device that is ready
-        #[arg(long, value_name = "SERIAL")]
-        device: Option<String>,
+        #[command(flatten)]
+        device: DeviceChoice,
         #[command(flatten)]
         adb: AdbOptions,
     },
@@ -292,6 +350,16 @@ pub struct SettingsArgs {
     pub recording_frame: Option<bool>,
 }
 
+#[derive(Args)]
+pub struct DeviceChoice {
+    /// The device's serial. Default: ANDROID_SERIAL, or the only device that is ready
+    #[arg(long, value_name = "SERIAL")]
+    pub device: Option<String>,
+    /// Refuse if another connection has this serial now. `adbuddy devices` has the number
+    #[arg(long, value_name = "N", requires = "device", value_parser = parse_transport_id)]
+    pub transport_id: Option<String>,
+}
+
 /// For commands that change a device which somebody else may have leased.
 #[derive(Args)]
 pub struct LeaseUse {
@@ -352,6 +420,9 @@ pub enum HeadUnit {
         /// Also look at Android Auto on this phone or emulator
         #[arg(long, value_name = "SERIAL")]
         device: Option<String>,
+        /// Refuse if another connection has this serial now
+        #[arg(long, value_name = "N", requires = "device", value_parser = parse_transport_id)]
+        transport_id: Option<String>,
         #[command(flatten)]
         adb: AdbOptions,
     },
@@ -383,9 +454,8 @@ pub enum HeadUnitPage {
 
 #[derive(Args)]
 pub struct ChangeOptions {
-    /// The device's serial. Default: ANDROID_SERIAL, or the only device that is ready
-    #[arg(long, value_name = "SERIAL")]
-    pub device: Option<String>,
+    #[command(flatten)]
+    pub device: DeviceChoice,
     #[command(flatten)]
     pub lease: LeaseUse,
     #[command(flatten)]
@@ -757,6 +827,13 @@ fn parse_text(text: &str) -> Result<String, String> {
     Ok(text.into())
 }
 
+fn parse_transport_id(text: &str) -> Result<String, String> {
+    match text.parse::<u64>() {
+        Ok(id) => Ok(id.to_string()),
+        Err(_) => Err("give the number that `adbuddy devices` has as transportId".into()),
+    }
+}
+
 fn parse_package(text: &str) -> Result<String, String> {
     if !adbuddy_core::apps::is_package(text) {
         return Err("expected a package such as com.example.app".into());
@@ -838,6 +915,30 @@ mod tests {
     #[test]
     fn arguments_are_consistent() {
         Cli::command().debug_assert();
+    }
+
+    /// Whatever is added here is also for `acts_only_on_the_connection_that_was_chosen`.
+    #[test]
+    fn every_command_with_a_device_can_name_its_connection() {
+        fn look(command: &clap::Command, path: &str, found: &mut [Vec<String>; 2]) {
+            let has = |id: &str| command.get_arguments().any(|arg| arg.get_id() == id);
+            if has("device") {
+                found[usize::from(has("transport_id"))].push(path.trim().to_owned());
+            }
+            for command in command.get_subcommands() {
+                look(command, &format!("{path} {}", command.get_name()), found);
+            }
+        }
+        let mut found = [vec![], vec![]];
+        look(&Cli::command(), "", &mut found);
+        let [without, with] = found;
+        assert_eq!(without, ["emulator stop", "lease check"]);
+        let expected = "screenshot|mirror|record|install|app current|app start|app stop|\
+                        app restart|app clear|app uninstall|open-link|device show|\
+                        device set dark-theme|device set navigation|device set layout-bounds|\
+                        device set gpu-bars|device open-settings|head-unit status|\
+                        head-unit open|head-unit start";
+        assert_eq!(with.join("|"), expected);
     }
 
     #[test]

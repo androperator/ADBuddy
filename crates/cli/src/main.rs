@@ -1,6 +1,7 @@
 mod apps;
 mod args;
 mod avds;
+mod device;
 mod emulator;
 #[cfg(target_os = "macos")]
 mod guard;
@@ -79,6 +80,7 @@ fn main() -> ExitCode {
         Command::Guard(Guard::Path | Guard::Status) => answer(Err(lease::unsupported())),
         Command::Install(args) => answer(apps::install(&args)),
         Command::App(command) => answer(apps::run(&command)),
+        Command::Device(command) => answer(device::run(&command)),
         Command::OpenLink(args) => answer(apps::open_link(&args)),
         Command::Emulator(command) => answer(emulator::run(&command)),
         Command::HeadUnit(command) => answer(head_unit::run(&command)),

@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
+use crate::catalog;
 use crate::devices::Device;
 use crate::host::{Host, is_blank};
 use crate::process::{self, Cancel, Ending, Limits, Output};
@@ -19,6 +20,8 @@ const ADB: &str = "platform-tools/adb";
 
 /// Room for text replies. Screenshots set their own limit.
 const TEXT_LIMIT: usize = 4 * 1024 * 1024;
+/// Room for all that a device's `dumpsys` writes about one thing.
+const ASK_LIMIT: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum AdbSource {
@@ -142,6 +145,19 @@ impl Adb {
             Error::new(Code::AdbFailed, format!("Could not run adb: {error}"))
                 .with("adb", self.path.to_string_lossy())
         })
+    }
+
+    /// Runs `command` in the device's shell for a text reply, without changing the device.
+    /// Whatever is not fixed in it must be [`quoted`].
+    pub(crate) fn ask(&self, device: &Device, command: &str, session: Session) -> Result<String> {
+        let [how, whom] = target(device.transport_id.as_deref(), &device.serial);
+        let output = self.run(&[how, whom, "shell", command], ASK_LIMIT, session)?;
+        if output.succeeded() {
+            return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        }
+        // Some of Android's commands say on one what went wrong, and some on the other.
+        let said = catalog::text(&output);
+        Err(gone(&output, device).unwrap_or_else(|| failure_with(output.ending, said.as_bytes())))
     }
 
     /// Runs adb for a text reply. Any ending but success is an error.

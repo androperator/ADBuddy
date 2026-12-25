@@ -18,7 +18,7 @@ pub fn name(ended: Ended) -> &'static str {
 pub fn run(args: &MirrorArgs) -> Result<Value> {
     let droidsim = "DroidSim has a window of its own already.";
     let scrcpy = Scrcpy::locate(&Host::from_process())?;
-    let prepared = target::prepare(&args.sdk, args.device.as_deref(), droidsim)?;
+    let prepared = target::prepare(&args.sdk, &args.device, droidsim)?;
     if !args.view_only {
         prepared.allow_change(&args.lease)?;
     }

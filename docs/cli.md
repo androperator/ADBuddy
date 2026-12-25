@@ -15,6 +15,7 @@ It is under development. Its commands can still change between development build
 | `adbuddy install` | Installs an APK |
 | `adbuddy app` | Starts, stops, clears and removes apps |
 | `adbuddy open-link` | Opens a link on a device |
+| `adbuddy device show` | Shows a device's Android version, language and screens. Other `device` commands change its theme, navigation or drawing aids, and open Android's Settings |
 | `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. Other `emulator` commands stop, create and delete AVDs and download system images |
 | `adbuddy head-unit start` | Shows Android Auto in a window, as a car does. Only on macOS |
 | `adbuddy lease …` | Keeps a phone or emulator for you while you use it. Needs a Mac with Apple silicon |
@@ -24,7 +25,7 @@ It is under development. Its commands can still change between development build
 | `adbuddy version` | Shows which `adbuddy` this is |
 | `adbuddy capabilities` | Shows what this `adbuddy` can do |
 
-Only `app`, `emulator`, `head-unit`, `install`, `lease`, `mirror`, `open-link` and
+Only `app`, `device`, `emulator`, `head-unit`, `install`, `lease`, `mirror`, `open-link` and
 `record --show-taps` change anything on a device or an AVD, and what you do with the `adb` of
 `guard`. Run a command with `--help` for its options.
 
@@ -206,6 +207,11 @@ adbuddy screenshot --folder shots --frame --label
 Without `--device`, `ANDROID_SERIAL` is used, else the only device that is ready. If
 several are ready, or several share the serial you named, the result is
 `DEVICE_AMBIGUOUS`.
+
+Emulators use the same serials again. If somebody chose a device a while ago, add
+`--transport-id` with its `transportId` from [`adbuddy devices`](#devices). If another device, or
+a new connection of the same one, has the serial by then, the result is `DEVICE_REPLACED` and
+nothing is done. All commands with `--device` take it, except `emulator stop` and `lease check`.
 
 - `data` has `device` (`{serial, kind}`), `output`, `display`, `width`, `height`, `bytes`,
   `diagnosticBytes`, `original`, `halfSize` and `frame`. The size is that of the image in
@@ -413,6 +419,46 @@ end them.
 If a command is interrupted, takes too long or loses the device when it may have begun to change
 something, the error has `details.outcome` `unknown`: the device may have done it anyway. That is
 also so if the device's answer tells neither that it was done nor why not.
+
+## `device`
+
+```bash
+adbuddy device show
+adbuddy device set dark-theme toggle
+adbuddy device set navigation gestures
+adbuddy device set layout-bounds on
+adbuddy device set gpu-bars off
+adbuddy device open-settings
+```
+
+The device is chosen as [`install`](#devices-and-leases) does. All but `device show` need its lease
+if it is leased, and do not work with DroidSim.
+
+`device show` answers with `device` and:
+
+| Field | Meaning |
+| --- | --- |
+| `androidVersion`, `apiLevel` | Such as `"16"` and `36` |
+| `language` | Such as `en-AU`, or null if the device does not say |
+| `screen` | `width`, `height` and `density` as they are now, `physicalWidth` and `physicalHeight`, and `isOverridden`: whether somebody changed the size or density. Null if the device does not say |
+| `internalDisplays` | For a device with several built-in screens, such as a foldable: the `id`, `width`, `height` and `density` of each, the largest first. Otherwise empty |
+
+For DroidSim, `screen` is that of its window.
+
+| Setting | Values | What it is |
+| --- | --- | --- |
+| `dark-theme` | `on`, `off`, `toggle` | Android's dark theme |
+| `navigation` | `gestures`, `buttons` | How people go back and home |
+| `layout-bounds` | `on`, `off` | Outlines around everything on the screen |
+| `gpu-bars` | `on`, `off` | Bars that show how long each frame took to draw |
+
+`device set` answers with `device`, `setting` and its new `value`. After `toggle`, that is `on` or
+`off`. Drawing aids are gone when the device restarts.
+
+If a setting fails with `DEVICE_SETTING_FAILED`, `details.step` says where: `read`, `unsupported`,
+`set`, `verify` or `refresh`. `details.changed` is true, false, or null if nobody knows. After
+`refresh` the setting is on the device, but apps that were running may not show it yet. An
+interrupted change has both details too.
 
 ## `emulator`
 
@@ -759,6 +805,7 @@ device.
 | `CANCELED` | It was interrupted |
 | `NO_DEVICE` | No device is ready |
 | `DEVICE_NOT_FOUND` | The device you named is not connected |
+| `DEVICE_REPLACED` | The serial you named has another connection than `--transport-id`. `details.transportIds` has the present ones |
 | `DEVICE_AMBIGUOUS` | Several devices are ready, or share the serial you named |
 | `DEVICE_NOT_READY` | The device is connected but cannot be used, or disconnected |
 | `UNSUPPORTED_DEVICE` | The device cannot do this |
@@ -768,6 +815,7 @@ device.
 | `INSTALL_FAILED` | The device refused the app. `details.reason` says why, or is `null` |
 | `NO_FOREGROUND_APP` | It cannot be told which app is in front |
 | `APP_ACTION_FAILED` | `details.step` did not work: `start`, `stop`, `clear` or `uninstall`. `details.done` lists those that did |
+| `DEVICE_SETTING_FAILED` | A setting could not be changed or confirmed. `details.changed` says what is left of it |
 | `OPEN_FAILED` | Android opened nothing. `details.adbOutput` has the reason |
 | `CAPTURE_FAILED` | The device could not capture its screen |
 | `INVALID_IMAGE` | What arrived is not one complete PNG |
