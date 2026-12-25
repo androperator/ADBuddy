@@ -626,6 +626,10 @@ fn next_step(error: &Error) -> Option<String> {
                 "Nothing is confirmed; the message says which check failed. {CANNOT_TELL}"
             ));
         }
+        Code::LeaseLockTimeout if !has("holders") => {
+            "Other lease commands are at work. Retry once in a minute. If it fails again, report it \
+             to the user. Do not delete or edit lease files."
+        }
         Code::LeaseLockTimeout => {
             "Another lease command is running. Retry once in a minute. If it fails again, report \
              details.holders to the user. Do not kill those processes or delete the lock file."
@@ -1213,6 +1217,7 @@ mod tests {
             ),
             ("", AdbQueryFailed, json!({})),
             ("", LeaseLockTimeout, json!({ "holders": "SENTINEL" })),
+            ("changing", LeaseLockTimeout, json!({ "retryable": true })),
             ("", LeaseStoreError, json!({ "path": "/l" })),
             ("", LeaseUnsupportedPlatform, json!({})),
             ("", LeasesNotReady, json!({})),
@@ -1302,6 +1307,15 @@ mod tests {
             let hint = for_error(&error(code, &booting)).unwrap();
             let end = "adbuddy lease release --lease 0123abcd --stop";
             assert!(hint.contains(end), "{code:?}: {hint}");
+        }
+    }
+
+    #[test]
+    fn a_hint_names_who_has_the_lock_only_if_that_is_known() {
+        let hint = |details: Value| for_error(&error(Code::LeaseLockTimeout, &details)).unwrap();
+        assert!(hint(json!({ "holders": "x" })).contains("details.holders"));
+        for details in [json!({ "retryable": true }), json!({ "holders": null })] {
+            assert!(!hint(details).contains("holders"));
         }
     }
 

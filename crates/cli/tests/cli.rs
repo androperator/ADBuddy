@@ -271,6 +271,8 @@ fn reports_wrong_usage_as_json() {
         &["lease"],
         &["lease", "extend"],
         &["lease", "status", "--stop"],
+        &["lease", "holder"],
+        &["lease", "holder", "--device", " "],
         &["lease", "check"],
         &["lease", "check", "--lease", "XYZ"],
         &["lease", "check", "--lease", ID, "--device", " "],
@@ -416,10 +418,15 @@ fn offers_leases_only_on_apple_silicon() {
     let fixture = Fixture::new("");
     // Not even if someone knows how the tests get them.
     fixture.write("devices/made-for-tests", "");
-    let mut command = fixture.command(&["lease", "status"]);
-    command.env("ADBUDDY_TEST_LEASE_ROOT", fixture.path("devices"));
-    let reply = Reply::from(command.output().unwrap());
-    assert!(reply.error("LEASE_UNSUPPORTED_PLATFORM")["hint"].is_string());
+    for args in [
+        &["lease", "status"][..],
+        &["lease", "holder", "--device", "PHONE1"],
+    ] {
+        let mut command = fixture.command(args);
+        command.env("ADBUDDY_TEST_LEASE_ROOT", fixture.path("devices"));
+        let reply = Reply::from(command.output().unwrap());
+        assert!(reply.error("LEASE_UNSUPPORTED_PLATFORM")["hint"].is_string());
+    }
     let left = std::fs::read_dir(fixture.path("devices")).unwrap();
     assert_eq!(left.count(), 1);
     let capabilities = fixture.run(&["capabilities"]);

@@ -1,0 +1,4 @@
+{"data":{"device":"emulator-5554","hold":null,"holder":{"expiresAt":"2999-01-01T00:00:00.000Z","expiresInSeconds":3600,"heldAs":"Pixel","kind":"lease","lease":"0123abcd","note":null,"owner":{"host":null,"label":null,"worktree":null},"purpose":"tests","recordState":"ready","staleReason":null}},"ok":true,"protocolVersion":1}
+{"data":{"device":"10.0.0.5:5555","hold":null,"holder":{"expiresAt":"2999-01-01T00:00:00.000Z","expiresInSeconds":3600,"lease":"0123abce","owner":{"host":null,"label":"me","worktree":null},"purpose":"tests","staleReason":null}},"ok":true,"protocolVersion":1}
+{"data":{"device":"10.0.0.6:5555","hold":{"endedLease":"0123abcf","note":"mine","since":"2020-01-01T00:00:00.000Z"},"holder":null},"ok":true,"protocolVersion":1}
+{"data":{"device":"PHONE3","hold":null,"holder":null},"ok":true,"protocolVersion":1}

@@ -3,9 +3,10 @@
 use crate::acquire::in_use;
 use crate::engine::Engine;
 use crate::error::Refusal;
-use crate::fleet::{Fleet, texts};
-use crate::records::name_key;
-use crate::view::emulator_port;
+use crate::fleet::Fleet;
+use crate::records::{Record, name_key};
+use crate::store::{Records, Stored};
+use crate::view::{View, emulator_port};
 use crate::{Code, Result};
 
 impl Engine<'_> {
@@ -36,40 +37,44 @@ impl Engine<'_> {
         };
         // Only a program that looks like an emulator has no AVD.
         let Some(name) = name else { return Ok(()) };
-        if let Some(path) = path {
-            fleet.check_conflict(&path)?;
-            let refusal = fleet
-                .held_of(&path)
-                .pop()
-                .and_then(|held| in_use(&fleet, &name, &held));
-            return refusal.map_or(Ok(()), |refusal| Err(refusal.into()));
-        }
-
-        // An AVD that this Mac does not have, or that was renamed or deleted while it ran.
         let records = fleet.records();
-        let key = name_key(&name);
-        let corrupt = records.corrupt.iter().find(|it| name_key(&it.name) == key);
-        if let Some(corrupt) = corrupt {
-            return Err(Refusal::new(
-                Code::LeaseCorruptRecord,
-                format!("The record of {name} is corrupt: {}", corrupt.reason),
-            )
-            .with("file", texts(std::slice::from_ref(&corrupt.file)).pop())
-            .into());
-        }
-        let found = records.valid.iter().map(|stored| &stored.record);
-        let ids: Vec<String> = found
-            .filter(|record| {
-                name_key(&record.avd) == key
-                    || record.place().is_some_and(|place| place.serial == serial)
-            })
-            .map(|record| record.id.clone())
-            .collect();
+        let found = records.about(&fleet.view, serial, &name, path.as_deref())?;
+        let ids: Vec<String> = found.iter().map(|it| it.record.id.clone()).collect();
         drop(records);
         let held = ids.iter().filter_map(|id| fleet.hold(id));
         match held.filter_map(|held| in_use(&fleet, &name, &held)).next() {
             Some(refusal) => Err(refusal.into()),
             None => Ok(()),
         }
+    }
+}
+
+impl Records<Record> {
+    /// The records about the emulator that runs as `serial` and gave this AVD name. `path` is
+    /// the AVD's folder, if this Mac has it. Refuses if they do not say who has it.
+    pub(crate) fn about(
+        &self,
+        view: &View,
+        serial: &str,
+        name: &str,
+        path: Option<&str>,
+    ) -> std::result::Result<Vec<&Stored<Record>>, Refusal> {
+        if let Some(path) = path {
+            let found = self.only_one(path, &view.aliases(path))?;
+            return Ok(found.into_iter().collect());
+        }
+        // An AVD that this Mac does not have, or that was renamed or deleted while it ran.
+        let key = name_key(name);
+        if let Some(corrupt) = self.corrupt.iter().find(|it| name_key(&it.name) == key) {
+            return Err(Refusal::new(
+                Code::LeaseCorruptRecord,
+                format!("The record of {name} is corrupt: {}", corrupt.reason),
+            )
+            .with("file", corrupt.file.to_string_lossy()));
+        }
+        let found = self.valid.iter();
+        Ok(found
+            .filter(|it| name_key(&it.record.avd) == key || it.record.is_on(serial))
+            .collect())
     }
 }

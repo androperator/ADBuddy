@@ -214,7 +214,8 @@ several are ready, or several share the serial you named, the result is
 Emulators use the same serials again. If somebody chose a device a while ago, add
 `--transport-id` with its `transportId` from [`adbuddy devices`](#devices). If another device, or
 a new connection of the same one, has the serial by then, the result is `DEVICE_REPLACED` and
-nothing is done. All commands with `--device` take it, except `emulator stop` and `lease check`.
+nothing is done. All commands with `--device` take it, except `emulator stop`, `lease check` and
+`lease holder`.
 It needs `--device` too. If two connected devices share a serial, `mirror`, `record` and commands
 that change something may still refuse, as their tools know only the serial.
 
@@ -710,6 +711,7 @@ adbuddy lease release --lease 1a2b3c4d
 | `lease restart --lease ID` | Starts the lease's emulator again |
 | `lease release --lease ID` | Ends the lease. The emulator goes on for the next holder unless you add `--stop` |
 | `lease status` | Shows every AVD and phone, and who has it |
+| `lease holder --device SERIAL` | Shows who has leased one device. Waits for no other command or device |
 | `lease recover --avd NAME` | For a person: clears what ended leases left on an AVD |
 | `lease hold --phone SERIAL` | For the phone's owner: ends its lease and keeps everyone off |
 | `lease unhold --phone SERIAL` | For the phone's owner: ends the hold |
@@ -774,6 +776,19 @@ server) and `root` (the folder of the records):
   is not `lease`, its `lease` is only the record's own ID, and nobody is named.
 - `orphans` are records of AVDs that are not there, with `holder` and `recordFiles`.
   `unidentified` are devices that did not say what they are, with `serial` and `reason`.
+
+`holder` has `device` (the serial you asked for), `holder` and `hold`:
+
+- `holder` and `hold` are as in `status`, or `null`. The command succeeds whoever has the device.
+- `holder` is only ever a lease, also one that is no longer in force. An emulator that is idle,
+  reserved or runs without a lease has `null`, and so has a device that is not connected and is
+  not in any record.
+- `null` is never a guess. If there are records and the device or its record cannot be read, the
+  command fails: `ADB_QUERY_FAILED`, `ADB_NOT_FOUND` (its server does not run, and there is no
+  `adb` to start it), `PHONE_UNIDENTIFIED`, `LEASE_CORRUPT_RECORD`, `LEASE_CONFLICTING_RECORDS`,
+  `LEASE_STORE_ERROR` or, if the records keep changing, `LEASE_LOCK_TIMEOUT`.
+- It uses neither `ADBUDDY_LEASE` nor `EMULATOR_LEASE`. Compare `holder.lease` with your own.
+- The answer is true for now. Someone can lease the device a moment later.
 
 [How leases work](leases.md) has the rules behind this.
 
@@ -970,12 +985,12 @@ device.
 | `EMULATOR_STOP_FAILED` | The emulator could not be told to stop, or was still there after the wait |
 | `EMULATOR_UNKNOWN_AVD` | The emulator does not run one of this account's AVDs |
 | `LEASE_BOOT_UNCONFIRMED` | Android did not answer, or restarted while it was looked at |
-| `LEASE_CONFLICTING_RECORDS` | One AVD has several records |
+| `LEASE_CONFLICTING_RECORDS` | One AVD has several records, or one serial several leases |
 | `LEASE_CORRUPT_RECORD` | A record cannot be read. `details.file` names it |
 | `LEASE_ENDPOINT_MISMATCH` | The lease was made with another `adb` server |
 | `LEASE_EXPIRED` | The lease has expired. `renew` can bring it back |
 | `LEASE_HELD` | Someone else has the device. `details.holder` says who |
-| `LEASE_LOCK_TIMEOUT` | Another program kept the lease files locked |
+| `LEASE_LOCK_TIMEOUT` | Another program kept the lease files locked, or kept changing them |
 | `LEASE_MAINTENANCE` | New leases are paused |
 | `LEASE_MARKER_FAILED` | The emulator could not be marked as leased |
 | `LEASE_MARKER_MISMATCH` | The emulator is marked with someone else's lease |

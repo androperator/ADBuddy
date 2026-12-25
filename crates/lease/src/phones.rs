@@ -18,7 +18,7 @@ use crate::error::Refusal;
 use crate::fleet::name_lease;
 use crate::records::{Owner, PhoneKind, PhoneRecord, is_phone_serial};
 use crate::status::{Hold, PhoneStatus, State};
-use crate::store::{LOCK_WAIT, Section, Stored};
+use crate::store::{LOCK_WAIT, Records, Section, Stored};
 use crate::time::Time;
 use crate::view::emulator_port;
 use crate::world::Answer;
@@ -126,6 +126,17 @@ enum Device {
     Emulator,
 }
 
+/// What a serial of adb's means, other than that of a local emulator.
+pub(crate) enum Named {
+    Nothing,
+    /// The hardware serial.
+    Phone(String),
+    /// A phone without a usable hardware serial, which nobody can lease.
+    Unleasable,
+    /// Added with `adb connect`.
+    Emulator,
+}
+
 /// What a phone's record says to someone who wants a lease.
 enum Offer {
     Free { reclaimed: Option<String> },
@@ -224,6 +235,10 @@ impl Device {
             boot_id: known(boot_id),
         }
     }
+}
+
+pub(crate) fn cannot_identify(serial: &str, what: &str) -> Refusal {
+    Refusal::new(Code::PhoneUnidentified, format!("{serial} {what}")).with("serial", serial)
 }
 
 fn unidentified(transports: &[Transport]) -> Vec<Unidentified> {
@@ -337,18 +352,7 @@ pub(crate) fn status(
         let found = found.ok();
         let record = stored.map(|stored| &stored.record);
         let holder = record.and_then(|record| engine.phone_holder(record));
-        let hold = match record.map(|record| &record.kind) {
-            Some(PhoneKind::Hold {
-                note,
-                created_at,
-                ended_lease,
-            }) => Some(Hold {
-                note: note.clone(),
-                since: *created_at,
-                ended_lease: ended_lease.clone(),
-            }),
-            _ => None,
-        };
+        let hold = record.and_then(hold_of);
         let state = match &holder {
             _ if corrupt.is_some() => State::Corrupt,
             _ if hold.is_some() => State::Hold,
@@ -373,6 +377,38 @@ pub(crate) fn status(
     Ok((rows, unidentified))
 }
 
+pub(crate) fn hold_of(record: &PhoneRecord) -> Option<Hold> {
+    match &record.kind {
+        PhoneKind::Hold {
+            note,
+            created_at,
+            ended_lease,
+        } => Some(Hold {
+            note: note.clone(),
+            since: *created_at,
+            ended_lease: ended_lease.clone(),
+        }),
+        PhoneKind::Lease { .. } => None,
+    }
+}
+
+/// The phone's record. Refuses a corrupt one.
+pub(crate) fn record_of(
+    records: Records<PhoneRecord>,
+    phone: &str,
+) -> std::result::Result<Option<Stored<PhoneRecord>>, Refusal> {
+    if let Some(corrupt) = records.corrupt.iter().find(|it| it.name == phone) {
+        return Err(Refusal::new(
+            Code::LeaseCorruptRecord,
+            format!("This phone's record is corrupt: {}", corrupt.reason),
+        )
+        .with("phone", phone)
+        .with("file", corrupt.file.to_string_lossy()));
+    }
+    let mut valid = records.valid.into_iter();
+    Ok(valid.find(|stored| stored.record.phone == phone))
+}
+
 // Records, with the lock
 
 impl Engine<'_> {
@@ -381,18 +417,7 @@ impl Engine<'_> {
     }
 
     fn phone_record(&self, _: &Section, phone: &str) -> Result<Option<Stored<PhoneRecord>>> {
-        let records = self.store.read_phones()?;
-        if let Some(corrupt) = records.corrupt.iter().find(|it| it.name == phone) {
-            return Err(Refusal::new(
-                Code::LeaseCorruptRecord,
-                format!("This phone's record is corrupt: {}", corrupt.reason),
-            )
-            .with("phone", phone)
-            .with("file", corrupt.file.to_string_lossy())
-            .into());
-        }
-        let mut valid = records.valid.into_iter();
-        Ok(valid.find(|stored| stored.record.phone == phone))
+        Ok(record_of(self.store.read_phones()?, phone)?)
     }
 
     /// The phone that this lease is on, or was until a hold ended it. It only tells phone
@@ -450,7 +475,7 @@ impl Engine<'_> {
     }
 
     /// Who leases the phone. `None` if it is on hold.
-    fn phone_holder(&self, record: &PhoneRecord) -> Option<Holder> {
+    pub(crate) fn phone_holder(&self, record: &PhoneRecord) -> Option<Holder> {
         let PhoneKind::Lease {
             id,
             owner,
@@ -657,37 +682,50 @@ impl Engine<'_> {
     /// Refuses if the phone is leased or on hold. A lease that is no longer in force counts,
     /// because its holder may still renew it.
     pub(crate) fn refuse_if_phone_is_taken(&self, serial: &str) -> Result<()> {
-        let refuse = |what: String| {
-            Refusal::new(Code::PhoneUnidentified, format!("{serial} {what}")).with("serial", serial)
-        };
+        match self.named(serial)? {
+            Named::Nothing => Err(cannot_identify(serial, "is not connected.").into()),
+            Named::Unleasable => Ok(()),
+            Named::Emulator => self.refuse_unless_no_avd_is_leased(serial),
+            Named::Phone(phone) => match self.offer(&self.lock()?, &phone, false)? {
+                Offer::Free { .. } => Ok(()),
+                Offer::Later(refusal) => Err(refusal.into()),
+            },
+        }
+    }
+
+    /// Asks only the device that adb calls `serial` what it is. Fails if it does not say.
+    pub(crate) fn named(&self, serial: &str) -> Result<Named> {
         let transports = self.transports_that(|it| it == serial)?;
-        let phone = match transports.first().map(|it| &it.device) {
-            None => return Err(refuse("is not connected.".into()).into()),
-            Some(Err(reason)) => {
-                return Err(refuse(format!("did not say which phone it is: {reason}")).into());
-            }
-            Some(Ok((_, Device::Emulator))) => {
-                // Which AVD it runs is known only for the name that adb gives it itself.
-                return if self.store.read()?.is_empty() {
-                    Ok(())
-                } else {
-                    Err(refuse(
-                        "is an emulator that was added by its address, so it may be a leased one."
-                            .into(),
-                    )
-                    .into())
-                };
-            }
-            Some(Ok((_, Device::Phone { phone, .. }))) => phone,
+        let unknown = |reason: &str| {
+            cannot_identify(serial, &format!("did not say which phone it is: {reason}"))
         };
-        if !is_phone_serial(phone) {
-            // It cannot have been leased.
+        Ok(match transports.into_iter().next().map(|it| it.device) {
+            None => Named::Nothing,
+            Some(Err(reason)) => return Err(unknown(&reason).into()),
+            Some(Ok((_, Device::Emulator))) => Named::Emulator,
+            Some(Ok((_, Device::Phone { phone, .. }))) if is_phone_serial(&phone) => {
+                Named::Phone(phone)
+            }
+            Some(Ok((
+                _,
+                Device::Phone {
+                    phone,
+                    model: None,
+                    boot_id: None,
+                },
+            ))) if phone.is_empty() => return Err(unknown("it said nothing").into()),
+            Some(Ok(_)) => Named::Unleasable,
+        })
+    }
+
+    /// For an emulator that was added by its address. Which AVD it runs is known only for
+    /// the name that adb gives it itself.
+    pub(crate) fn refuse_unless_no_avd_is_leased(&self, serial: &str) -> Result<()> {
+        if self.settled(|| self.store.read())?.is_empty() {
             return Ok(());
         }
-        match self.offer(&self.lock()?, phone, false)? {
-            Offer::Free { .. } => Ok(()),
-            Offer::Later(refusal) => Err(refusal.into()),
-        }
+        let what = "is an emulator that was added by its address, so it may be a leased one.";
+        Err(cannot_identify(serial, what).into())
     }
 
     /// Also brings back an expired lease that nobody has taken over. Needs no adb.

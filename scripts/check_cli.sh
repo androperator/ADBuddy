@@ -42,6 +42,7 @@ expect '"code":"ANDROID_SDK_TOOL_MISSING"' emulator profiles
 if [[ "$(uname -sm)" == "Darwin arm64" ]]; then
   expect '"leases":{"available":true,"reason":null}' capabilities
   expect '"code":"ADB_NOT_FOUND"' lease status
+  expect '"holder":null' lease holder --device emulator-5554
   expect '"code":"ADB_NOT_FOUND"' emulator stop Pixel
 else
   expect '"leases":{"available":false,"reason":"unsupportedPlatform"}' capabilities

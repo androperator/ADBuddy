@@ -229,6 +229,7 @@ mod mac {
                 json!({ "avd": avd, "records": engine.recover(avd)? })
             }
             Lease::Status { adb } => json!(engine.status(adb.timeout.unwrap_or(LOCK_WAIT))?),
+            Lease::Holder { device, .. } => json!(engine.holder(device)?),
             Lease::Hold { phone, note, .. } => {
                 json!(engine.hold_phone(&phone.phone, note.as_deref())?)
             }
@@ -250,6 +251,7 @@ mod mac {
             | Lease::Restart { sdk, .. }
             | Lease::Release { sdk, .. }
             | Lease::Recover { sdk, .. }
+            | Lease::Holder { sdk, .. }
             | Lease::Hold { sdk, .. }
             | Lease::Unhold { sdk, .. }
             | Lease::Maintenance { sdk, .. } => sdk,

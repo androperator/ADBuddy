@@ -336,7 +336,12 @@ fn uses_only_a_folder_made_for_tests() {
     std::fs::write(usual.join("fleet.lock"), "").unwrap();
     let missing = fixture.folder.path().join("missing");
     for root in [Path::new(""), Path::new("devices"), &usual, &missing] {
-        for args in ["check --lease 00000000", "status", "maintenance on"] {
+        for args in [
+            "check --lease 00000000",
+            "status",
+            "holder --device PHONE1",
+            "maintenance on",
+        ] {
             let mut command = fixture.command(args);
             let reply = reply(command.env("ADBUDDY_TEST_LEASE_ROOT", root));
             assert_eq!(reply["error"]["code"], "LEASES_NOT_READY", "{root:?}");
@@ -454,6 +459,118 @@ fn the_list_of_avds_says_who_has_them() {
     let data = run();
     assert_eq!(data["leaseError"]["code"], "LEASE_STORE_ERROR");
     assert_eq!(data["avds"][0]["name"], "Pixel");
+}
+
+/// As if this very process were the leased emulator, so that it surely runs.
+fn lease_running_pixel(fixture: &Fixture) {
+    let (file, mut record) = lease_pixel(fixture, "2999-01-01T00:00:00.000Z");
+    let own = adbuddy_lease::host::look_up(std::process::id().into());
+    let adbuddy_lease::host::Lookup::Running(own) = own else {
+        panic!("this runs");
+    };
+    let own = own.identity;
+    record["session"]["process"] =
+        json!({ "pid": own.pid, "startSec": own.start_sec, "startUsec": own.start_usec });
+    std::fs::write(file, record.to_string()).unwrap();
+}
+
+/// Records what the older tool also writes. `terms` are those of a lease or a hold.
+fn record_phone(fixture: &Fixture, phone: &str, terms: Value) {
+    let mut record = json!({ "schema": 2, "phone": phone, "model": "Model" });
+    for (name, value) in terms.as_object().unwrap() {
+        record[name] = value.clone();
+    }
+    let folder = fixture.root().join("phones");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("{phone}.json")), record.to_string()).unwrap();
+}
+
+#[test]
+fn the_holder_of_one_device_matches_the_contract() {
+    let fixture = Fixture::new();
+    lease_running_pixel(&fixture);
+    let terms = json!({
+        "kind": "phone", "id": "0123abce", "purpose": "tests",
+        "owner": { "label": "me", "worktree": null, "host": null },
+        "acquiredAt": "2020-01-01T00:00:00.000Z", "expiresAt": "2999-01-01T00:00:00.000Z",
+    });
+    record_phone(&fixture, "PHONE1", terms);
+    let terms = json!({
+        "kind": "hold", "note": "mine", "createdAt": "2020-01-01T00:00:00.000Z",
+        "endedLease": "0123abcf",
+    });
+    record_phone(&fixture, "PHONE2", terms);
+    *fixture.phones.lock().unwrap() = vec![
+        ["10.0.0.5:5555", "PHONE1", "boot"],
+        ["10.0.0.6:5555", "PHONE2", "boot"],
+        ["PHONE3", "PHONE3", "boot"],
+    ];
+    let mut answers = String::new();
+    for device in ["emulator-5554", "10.0.0.5:5555", "10.0.0.6:5555", "PHONE3"] {
+        let mut reply = fixture.run(&format!("holder --device {device}"));
+        assert_eq!(reply["ok"], true, "{reply}");
+        if let Some(left) = reply["data"]["holder"].get_mut("expiresInSeconds") {
+            assert!(left.is_u64(), "{left}");
+            *left = json!(3600);
+        }
+        answers += &format!("{reply}\n");
+    }
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/contract/lease-holder.jsonl");
+    let saved = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(saved == answers, "{} should be:\n{answers}", file.display());
+}
+
+#[test]
+fn the_holder_of_one_device_depends_on_nobody_else() {
+    let fixture = Fixture::new();
+    let holder = |device: &str| fixture.data(&format!("holder --device {device}"));
+    // Without records it does not even ask which devices there are.
+    let mut command = fixture.command("holder --device PHONE1 --adb /none");
+    let nobody = reply(command.env("ANDROID_ADB_SERVER_PORT", "1"));
+    assert_eq!(
+        nobody["data"],
+        json!({ "device": "PHONE1", "holder": null, "hold": null })
+    );
+    // Looking leaves nothing behind.
+    assert_eq!(std::fs::read_dir(fixture.root()).unwrap().count(), 1);
+
+    lease_running_pixel(&fixture);
+    let lock = std::fs::File::create(fixture.root().join("fleet.lock")).unwrap();
+    lock.lock().unwrap();
+    // This one takes connections, but says nothing. An emulator's adb port is the next one. It
+    // has to be free, and ports that programs get by chance are all higher than these.
+    let bind = |port: u16| TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+    let console = (20_000..30_000).step_by(2).find_map(|port| {
+        let console = bind(port).ok()?;
+        bind(port + 1).ok().map(|_| console)
+    });
+    let console = console.expect("two ports are free");
+    let hangs = format!("emulator-{}", console.local_addr().unwrap().port());
+    let hangs: &'static str = hangs.leak();
+    let listed = [hangs, "PHONE1"].map(|serial| [serial, serial, "boot"]);
+    *fixture.phones.lock().unwrap() = listed.to_vec();
+    assert_eq!(
+        holder("emulator-5554")["holder"]["lease"],
+        json!("0123abcd")
+    );
+    // Nothing can listen there.
+    assert_eq!(holder("emulator-1")["holder"], Value::Null);
+    assert_eq!(holder("PHONE1")["holder"], Value::Null);
+    // Nobody even connected to it.
+    console.set_nonblocking(true).unwrap();
+    let asked = console.accept().map(drop).map_err(|error| error.kind());
+    assert_eq!(asked, Err(std::io::ErrorKind::WouldBlock));
+    let error = fixture.fails(&format!("holder --device {hangs}"), "ADB_QUERY_FAILED");
+    assert_eq!(error["details"]["serial"], hangs);
+    assert!(console.accept().is_ok());
+    assert!(error["hint"].is_string());
+
+    // The caller's own lease makes no difference.
+    let mut command = fixture.command("holder --device emulator-5554");
+    command.env("ADBUDDY_LEASE", "0123abcd");
+    let own = reply(command.env("EMULATOR_LEASE", "00000000"));
+    assert_eq!(own["data"]["holder"]["purpose"], "tests");
 }
 
 /// The server has no rules about leases of its own: the commands it runs refuse.
@@ -797,6 +914,14 @@ esac; done\n",
     };
 
     assert_eq!(mirror(&[], None), Value::Null);
+    // A record that was listed but is gone may have moved, so the device has to be asked, for
+    // which there is no server here.
+    let gone = fixture.root().join("leases/Gone.json");
+    std::fs::create_dir_all(gone.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/none", &gone).unwrap();
+    let unknown = mirror_with(&[], &[("ANDROID_ADB_SERVER_PORT", "1")]);
+    assert_eq!(unknown["code"], "ADB_QUERY_FAILED");
+    std::fs::remove_file(&gone).unwrap();
     let lease = fixture.data("acquire --phone PHONE1 --purpose tests")["lease"].clone();
     let lease = lease.as_str().unwrap();
     let before = records();

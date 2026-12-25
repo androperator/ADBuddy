@@ -248,6 +248,10 @@ impl Record {
         }
     }
 
+    pub(crate) fn is_on(&self, serial: &str) -> bool {
+        self.place().is_some_and(|place| place.serial == serial)
+    }
+
     pub(crate) fn session(&self) -> Option<&Session> {
         match &self.kind {
             Kind::Lease { state, .. } => match state {

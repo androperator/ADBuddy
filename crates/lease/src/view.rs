@@ -242,6 +242,25 @@ impl<'a> View<'a> {
         Ok(Some((emulator.avd, emulator.path)))
     }
 
+    /// As [`View::avd_of_this`], but also asks an emulator that adb does not list right now,
+    /// such as just after its server started.
+    pub(crate) fn avd_at(&self, serial: &str) -> Seen<Option<(Option<String>, Option<String>)>> {
+        let listed = self.avd_of_this(serial)?;
+        let Some(port) = emulator_port(serial).filter(|_| listed.is_none()) else {
+            return Ok(listed);
+        };
+        let listeners = self.world.listeners(port);
+        let listeners = listeners.map_err(|error| CannotTell::Device {
+            serial: serial.into(),
+            message: format!("Cannot tell whether {serial} runs: {error}"),
+        })?;
+        if listeners.is_empty() {
+            return Ok(None);
+        }
+        let emulator = self.identify(serial.into(), port)?;
+        Ok(Some((emulator.avd, emulator.path)))
+    }
+
     pub(crate) fn lists_port(&self, port: u16) -> Seen<bool> {
         Ok(self
             .emulators()?
