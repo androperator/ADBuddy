@@ -16,7 +16,9 @@ The corresponding device submenu in the menu bar also offers
 
 Opening Logcat follows these rules:
 
-- One Logcat window exists per device serial.
+- One Logcat window exists per device. Emulators use the same serials again, so for them the AVD
+  counts as well: another emulator gets another window, and the old window says that another device
+  has the serial now.
 - Reopening Logcat for the same device focuses its existing window.
 - Different devices can have Logcat windows open simultaneously.
 - A window title uses `Logcat - <device name>` and retains the serial as
@@ -53,13 +55,14 @@ The default visible column order is:
 HH:MM:SS.SSS | level | tag | message
 ```
 
-- Time is left-aligned and defaults to `HH:MM:SS.SSS`.
+- Time is left-aligned, `HH:MM:SS.SSS`, in the time zone of this Mac.
+- A message with several lines has a row for each.
 - The level is a narrow colored badge containing its single-letter value.
 - Tag and message remain visually distinct without adding card chrome.
 - PID, TID, and Application ID are hidden by default. Column controls can show
   them or hide Tag; column headers can be reordered and resized.
-- Application ID resolves from the current process list and is blank for processes that do not
-  identify as Android applications.
+- Application ID comes from the account (UID) that logged, so it stays after a process has ended.
+  It is blank for what is no application, and for applications that share an account.
 - Long messages remain on one line by default and can scroll horizontally.
   **Wrap** displays the full message over as many word-wrapped lines as needed.
 - Double-clicking a visible column divider sizes that column to its widest
@@ -70,24 +73,28 @@ HH:MM:SS.SSS | level | tag | message
   severity-colored messages.
 
 The log table uses a virtualized `NSTableView` bridge and batched updates.
-Parsing runs off the main actor.
+Batches are decoded off the main actor.
+
+### Missing entries
+
+Where entries are missing, a row says so in gray, such as "1,840 entries are missing here. This
+Mac was too busy." No filter hides these rows. They also appear if the device removed
+entries, was restarted, or had its clock set back while it was away.
 
 ## Application-ID filtering
 
-The application picker defaults to **All Applications**. It lists application
-IDs detected from running processes on the selected device while remaining
-editable for an ID that is not currently running.
+The application picker defaults to **All Applications**. It lists the application
+IDs that have logged since the window was opened, and any other can be typed.
 
 Selecting an application ID includes all processes belonging to that package,
-including colon-suffixed secondary processes. The filter must continue working
-when the application process restarts. The service prefers package UID
-filtering and falls back to locally matching process IDs when UID filtering
-is unavailable. Running processes refresh once per second.
+including colon-suffixed secondary processes, and goes on when the application
+restarts. It works by the application's account, so it also shows other
+applications that share it, and not what an application runs in isolated
+processes. It needs Android 8.
 
-Changing the application filter may restart the underlying scoped stream, but
-the UI should remain responsive and clearly show its reconnecting state. A
-filter with no current matching process is valid and waits for the application
-to start.
+Another application means another `adbuddy logcat` and an empty table, which then
+fills with the last entries of that application. Until it logs something, the
+window says what it waits for, and whether the application is installed.
 
 Application selection is window-specific and returns to **All Applications**
 when a new Logcat window is created.
@@ -99,6 +106,8 @@ Log levels use Android's standard severity order:
 ```text
 Verbose < Debug < Info < Warn < Error < Assert
 ```
+
+Assert is what Android calls fatal, such as a crash in native code.
 
 The level menu selects a minimum rather than independent visibility toggles.
 It shows the selected full level name, with every option named in the menu.
@@ -153,12 +162,9 @@ Changing a color updates all open Logcat windows.
 
 ## Initial history and retention
 
-Each stream requests recent history with `adb logcat -v threadtime -T 5000`
-and continues live through the same process. When UID filtering is active, the
-request also includes `--uid`. Minimum level, search, and crash filters apply
-locally to retained entries, so the visible initial result can be smaller than
-5,000 messages. Changing the application stream scope clears and reloads its
-history.
+A window begins with the last 5,000 entries, or the last 5,000 of the chosen
+application, and goes on with new ones. Minimum level, search, and crash filters apply
+locally to retained entries, so fewer may be visible at first.
 
 Each Logcat window retains at most 50,000 parsed entries in memory. Once the
 limit is reached, discard the oldest entries in bounded batches. The limit is
@@ -188,47 +194,27 @@ follow mode unless it was active when the user paused.
 The window presents connecting, streaming, paused, disconnected,
 waiting-for-application, stopped, and failed states without replacing retained logs unnecessarily.
 
-- If the device disconnects, retain visible entries and show a non-modal
-  disconnected banner.
-- If the same serial reconnects while its window remains open, reconnect the
-  stream automatically.
-- If ADB fails, retain entries, show concise failure context, and retry with
-  backoff while the device remains usable. Device disconnection suspends the
-  stream until discovery reports that serial usable again.
-- Closing the window or quitting ADBuddy cancels only the corresponding Logcat
-  process or processes.
+- If the device disconnects, retain visible entries and show it in the context bar.
+- If the device returns, go on after the last entry, without duplicates.
+- If `adbuddy` ends with an error, retain entries, show why, and start it again after
+  five seconds. The entries are replaced once it is connected, as it begins with the
+  recent ones again.
+- If another device has the serial, retain entries and say so. Start again, with an
+  empty table, once the window's own device is back.
+- Closing the window or quitting ADBuddy ends only the corresponding
+  `adbuddy logcat`, also if ADBuddy crashes.
 
 ## Service and data boundaries
 
-UI code must not construct or execute ADB commands. The Logcat service uses the
-resolved ADB executable and fixed argument arrays, including the selected
-device serial. It must not concatenate a shell command string.
+The app has no Logcat code that talks to a device. `CommandLineTool.followLogcat` runs
+[`adbuddy logcat --follow`](../../../docs/cli.md#logcat), which finds the device again, reads the
+log, knows which application an entry belongs to, and never clears the device's log.
+Each line that it prints is decoded once, into `LogcatEntry` values, and handed to
+`LogcatStore` before the next line is read. So nothing piles up in the app, and
+`adbuddy` counts what a busy app misses.
 
-`StreamingProcessRunner` manages the unbounded process separately from
-completion-based `ProcessRunner`. Together with `LogcatService`, it:
-
-- reads stdout incrementally;
-- captures stderr and termination context;
-- supports cancellation and terminates only its owned ADB process;
-- does not buffer the entire process output before returning;
-- delivers parsed entries in batches suitable for the main actor.
-
-`LogcatService` parses ADB threadtime output into typed entries. Views consume
-these values rather than raw output. `LogcatEntry` contains:
-
-```text
-LogcatEntry
-  id
-  timestamp
-  priority
-  processID
-  threadID
-  tag
-  message
-```
-
-Parsing retains valid messages when individual lines are malformed and handles
-continuation lines without crashing or silently terminating the stream.
+`LogcatStore` numbers the entries, filters them and keeps them. Views consume these
+values rather than raw output. No text of an entry is written to ADBuddy's own log.
 
 ## Persistence
 
@@ -255,15 +241,16 @@ The viewer does not implement:
 
 Automated tests should cover:
 
-- parsing all six priorities and the chosen ADB output format;
+- reading the saved answers of `adbuddy`, all six priorities and every kind of gap;
 - `HH:MM:SS.SSS` formatting;
 - minimum-level ordering and filtering;
-- application filtering across multiple package processes and a process
-  restart;
+- choosing an application, and late entries of the one before;
 - the 5,000-entry initial-history limit and 50,000-entry retention limit;
 - follow-mode transitions when the user scrolls and jumps to latest;
 - pause and resume behavior;
-- stream cancellation, reconnect backoff, and failure mapping;
+- the end of the command with its window, starting again after a failure, and another
+  device with the same serial;
+- that a busy app holds up the command;
 - table preference persistence, column sizing, wrapping, and selection
   preservation through reloads.
 
@@ -279,8 +266,8 @@ Manual verification should confirm:
 7. the window follows new messages until the user scrolls up;
 8. **Jump to Latest** restores follow mode;
 9. custom colors persist and update open windows;
-10. disconnecting and reconnecting a device preserves the window and resumes
-    streaming;
+10. disconnecting and reconnecting a device preserves the window and goes on
+    without duplicates;
 11. visibility, order, widths, and wrapping update across windows and persist
     after relaunch, while session filters reset;
 12. crash filtering preserves selection when returning to surrounding logs.

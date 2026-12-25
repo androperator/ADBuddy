@@ -5,9 +5,10 @@ import XCTest
 
 final class LogcatEntryTextFormatterTests: XCTestCase {
     func testFormatsSelectedEntriesAsReadableText() {
+        let midnight = Calendar.current.startOfDay(for: .now)
         let entry = LogcatEntry(
             id: 1,
-            timestamp: Date(timeIntervalSince1970: 0),
+            timestamp: midnight,
             priority: .warn,
             processID: 101,
             threadID: 201,
@@ -19,5 +20,6 @@ final class LogcatEntryTextFormatterTests: XCTestCase {
             LogcatEntryTextFormatter.string(from: entry),
             "00:00:00.000 W Network (PID 101, TID 201): Retrying connection"
         )
+        XCTAssertEqual(LogcatEntryTextFormatter.string(from: .init(gap: "Something is missing.")), "--- Something is missing.")
     }
 }

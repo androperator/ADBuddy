@@ -41,7 +41,7 @@ options are chosen when starting a recording and remembered for next time.
 ## Logcat
 
 Select **Open Logcat** beside a connected device in the main window or its
-menu-bar submenu. Each device serial gets its own window with up to 5,000 recent
+menu-bar submenu. Each device gets its own window with up to 5,000 recent
 messages followed by its live stream. The toolbar provides an editable
 application-ID filter, a minimum severity, local search with `⌘F`, a one-click
 crash and exception filter, pause/resume, clear, follow, and column controls.
@@ -50,7 +50,9 @@ widths, and message wrapping are saved across windows and app launches.
 Select rows and press `⌘C` to copy readable text.
 
 Logcat keeps at most 50,000 entries per window. Disconnecting a device retains
-its visible logs; reconnecting the same serial resumes that window automatically.
+its visible logs, and the window goes on after the last entry once it is back. A gray row says
+where entries are missing, for example because the device no longer has them. Times are in the
+time zone of your Mac. Logcat needs Android 7, or Android 8 to choose an application.
 
 ## Foreground app actions
 

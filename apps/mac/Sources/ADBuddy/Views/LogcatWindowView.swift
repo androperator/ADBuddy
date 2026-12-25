@@ -10,20 +10,16 @@ struct LogcatWindowView: View {
 
     init(windowID: LogcatWindowID) {
         self.windowID = windowID
-        _logcatStore = State(initialValue: LogcatStore(deviceSerial: windowID.serial))
+        _logcatStore = State(initialValue: LogcatStore())
     }
 
     private var deviceName: String {
-        deviceStore.devices.first(where: { $0.serial == windowID.serial })?.displayName ?? windowID.serial
+        guard deviceAvailability != .replaced else { return windowID.serial }
+        return deviceStore.devices.first(where: { $0.serial == windowID.serial })?.displayName ?? windowID.serial
     }
 
     private var deviceAvailability: LogcatDeviceAvailability {
-        guard let device = deviceStore.devices.first(where: { $0.serial == windowID.serial }),
-              device.isUsable,
-              let adbPath = deviceStore.resolvedSDK?.adbPath else {
-            return .unavailable
-        }
-        return .usable(adbPath: adbPath)
+        LogcatDeviceAvailability(windowID, among: deviceStore.devices, sdk: deviceStore.resolvedSDK)
     }
 
     private func toggleColumnVisibility(_ column: LogcatTableColumn) {
@@ -50,8 +46,6 @@ struct LogcatWindowView: View {
                 entryCount: logcatStore.displayedEntryCount,
                 entryRevision: logcatStore.displayedEntryRevision,
                 entryAt: logcatStore.displayedEntry(at:),
-                applicationIDRevision: logcatStore.applicationIDRevision,
-                applicationIDForProcessID: logcatStore.applicationID(for:),
                 followsLatest: logcatStore.isFollowing,
                 showsOnlyCrashesAndExceptions: logcatStore.showsOnlyCrashesAndExceptions,
                 showsProcessID: preferences.logcatTablePreferences.showsProcessID,
@@ -90,7 +84,7 @@ struct LogcatWindowView: View {
         .focusedSceneValue(\.logcatSearchAction) {
             isSearchPresented = true
         }
-        .task(id: deviceAvailability) {
+        .onChange(of: deviceAvailability, initial: true) {
             logcatStore.updateDeviceAvailability(deviceAvailability)
         }
         .onDisappear {
@@ -101,7 +95,7 @@ struct LogcatWindowView: View {
                 HStack(spacing: 8) {
                     ApplicationIDPicker(
                         applicationID: logcatStore.applicationID,
-                        suggestions: logcatStore.runningApplicationIDs,
+                        suggestions: logcatStore.loggedApplicationIDs,
                         onCommit: logcatStore.selectApplicationID
                     )
                     .frame(width: 220)
@@ -249,7 +243,7 @@ private struct LogcatStreamStatus: View {
             "dot.radiowaves.left.and.right"
         case .paused:
             "pause.circle"
-        case .disconnected:
+        case .disconnected, .replaced:
             "iphone.slash"
         case .waitingForApplication:
             "hourglass"
@@ -268,7 +262,7 @@ private struct LogcatStreamStatus: View {
             .green
         case .paused:
             .secondary
-        case .disconnected:
+        case .disconnected, .replaced:
             .orange
         case .waitingForApplication:
             .secondary
@@ -289,8 +283,12 @@ private struct LogcatStreamStatus: View {
             "Logcat paused"
         case .disconnected:
             "Device disconnected. Waiting to reconnect."
-        case .waitingForApplication(let applicationID):
-            "Waiting for \(applicationID) to start"
+        case .replaced:
+            "Another device has this serial now."
+        case .waitingForApplication(let applicationID, isInstalled: true):
+            "Waiting for entries from \(applicationID)"
+        case .waitingForApplication(let applicationID, isInstalled: false):
+            "\(applicationID) is not installed. Waiting for it."
         case .failed(let message):
             message
         case .stopped:

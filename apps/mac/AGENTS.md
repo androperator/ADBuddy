@@ -47,8 +47,7 @@ Read `docs/logcat.md` before planning or changing Logcat behavior.
 
 - UI code must never construct or execute shell commands.
 - Send an executable URL/path and a `[String]` argument array through
-  the appropriate process-running service (`ProcessRunner` or
-  `StreamingProcessRunner`). Never concatenate a shell command string.
+  `ProcessRunner`, or let `CommandLineTool` run the bundled `adbuddy`. Never concatenate a shell command string.
 - Capture stdout, stderr, exit status, duration, and useful failure context.
   Support cancellation for long-running operations.
 - Resolve the Android SDK independently of the GUI application's `PATH`.
@@ -90,7 +89,7 @@ Sources/ADBuddy/
   Views/             SwiftUI presentation and narrow AppKit bridges
   Models/            GUI and Logcat value types
   Stores/            application and window state
-  Services/          GUI integrations and Logcat streaming
+  Services/          GUI integrations
   Support/           parsers, formatters, layout, and platform helpers
 Tests/ADBuddyTests/  parser, resolver, preference, store, and service tests
 ```

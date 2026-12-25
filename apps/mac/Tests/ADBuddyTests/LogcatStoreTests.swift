@@ -6,15 +6,15 @@ import XCTest
 @MainActor
 final class LogcatStoreTests: XCTestCase {
     func testFiltersEveryMinimumPriorityWithoutDiscardingEntries() async throws {
-        let service = ControllableLogcatService()
+        let service = LogcatStandIn()
         let store = makeStore(service: service)
         let entries = LogcatPriority.allCases.enumerated().map { index, priority in
             entry(id: UInt64(index + 1), priority: priority)
         }
 
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForStreamCount(service, expectedCount: 1)
-        service.yield(.entries(entries))
+        store.updateDeviceAvailability(.usable(Self.device(), Self.sdk))
+        try await waitForCommands(service, expectedCount: 1)
+        service.tell(.entries(entries))
         try await waitForEntryCount(store, expectedCount: entries.count)
 
         XCTAssertEqual(store.minimumPriority, .debug)
@@ -29,7 +29,7 @@ final class LogcatStoreTests: XCTestCase {
         }
 
         store.minimumPriority = .info
-        service.yield(.entries([entry(id: 7, priority: .debug)]))
+        service.tell(.entries([entry(id: 7, priority: .debug)]))
         try await waitForEntryCount(store, expectedCount: 7)
 
         XCTAssertEqual(store.entries.count, 7)
@@ -37,15 +37,15 @@ final class LogcatStoreTests: XCTestCase {
     }
 
     func testFilteringRebuildsVisibleRowsWithoutReenablingFollowMode() async throws {
-        let service = ControllableLogcatService()
+        let service = LogcatStandIn()
         let store = makeStore(service: service)
         let entries = LogcatPriority.allCases.enumerated().map { index, priority in
             entry(id: UInt64(index + 1), priority: priority)
         }
 
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForStreamCount(service, expectedCount: 1)
-        service.yield(.entries(entries))
+        store.updateDeviceAvailability(.usable(Self.device(), Self.sdk))
+        try await waitForCommands(service, expectedCount: 1)
+        service.tell(.entries(entries))
         try await waitForEntryCount(store, expectedCount: entries.count)
         store.userScrolledAwayFromLatest()
         let revisionBeforeFiltering = store.displayedEntryRevision
@@ -59,7 +59,7 @@ final class LogcatStoreTests: XCTestCase {
     }
 
     func testSearchFiltersTagsAndMessagesWithoutRestartingTheStream() async throws {
-        let service = ControllableLogcatService()
+        let service = LogcatStandIn()
         let store = makeStore(service: service)
         let entries = [
             LogcatEntry(
@@ -91,9 +91,9 @@ final class LogcatStoreTests: XCTestCase {
             ),
         ]
 
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForStreamCount(service, expectedCount: 1)
-        service.yield(.entries(entries))
+        store.updateDeviceAvailability(.usable(Self.device(), Self.sdk))
+        try await waitForCommands(service, expectedCount: 1)
+        service.tell(.entries(entries))
         try await waitForEntryCount(store, expectedCount: entries.count)
 
         store.searchText = "network"
@@ -105,12 +105,12 @@ final class LogcatStoreTests: XCTestCase {
         store.searchText = "   "
         XCTAssertEqual(store.visibleEntries.map(\.id), [1, 2, 3])
         XCTAssertEqual(store.entries, entries)
-        XCTAssertEqual(service.streamCount, 1)
+        XCTAssertEqual(service.requests.count, 1)
         store.stop()
     }
 
     func testCrashAndExceptionFilterKeepsStackTracesAndExcludesRoutineErrorsWithoutRestartingTheStream() async throws {
-        let service = ControllableLogcatService()
+        let service = LogcatStandIn()
         let store = makeStore(service: service)
         let entries = [
             LogcatEntry(
@@ -196,9 +196,9 @@ final class LogcatStoreTests: XCTestCase {
             ),
         ]
 
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForStreamCount(service, expectedCount: 1)
-        service.yield(.entries(entries))
+        store.updateDeviceAvailability(.usable(Self.device(), Self.sdk))
+        try await waitForCommands(service, expectedCount: 1)
+        service.tell(.entries(entries))
         try await waitForEntryCount(store, expectedCount: entries.count)
 
         XCTAssertFalse(store.showsOnlyCrashesAndExceptions)
@@ -206,118 +206,24 @@ final class LogcatStoreTests: XCTestCase {
 
         XCTAssertEqual(store.visibleEntries.map(\.id), [2, 3, 4, 5, 6])
         XCTAssertEqual(store.entries, entries)
-        XCTAssertEqual(service.streamCount, 1)
+        XCTAssertEqual(service.requests.count, 1)
         store.stop()
     }
 
-    func testWaitsForADBResolutionBeforeStartingTheStream() async throws {
-        let service = ControllableLogcatService()
-        let store = makeStore(service: service)
 
-        store.start(adbPath: nil)
 
-        XCTAssertEqual(store.streamState, .connecting)
-        XCTAssertEqual(service.streamCount, 0)
 
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForStreamCount(service, expectedCount: 1)
-    }
 
-    func testStartsOnlyOneStreamAndRetainsEntriesAfterFailure() async throws {
-        let service = ControllableLogcatService()
-        let store = makeStore(service: service)
 
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForStreamCount(service, expectedCount: 1)
-
-        service.yield(.entries([entry(id: 1)]))
-        service.yield(.failed(.terminated(exitStatus: 1, standardError: "device offline")))
-        try await waitForState(store, matching: .failed("Logcat exited with status 1: device offline"))
-
-        XCTAssertEqual(store.entries, [entry(id: 1)])
-        XCTAssertEqual(service.streamCount, 1)
-        store.stop()
-    }
-
-    func testDisconnectRetainsEntriesAndReconnectsTheSameWindow() async throws {
-        let service = ControllableLogcatService()
-        let store = makeStore(service: service)
-
-        store.updateDeviceAvailability(.usable(adbPath: "/SDK/platform-tools/adb"))
-        try await waitForStreamCount(service, expectedCount: 1)
-        service.yield(.entries([entry(id: 1)]))
-        try await waitForEntryCount(store, expectedCount: 1)
-
-        store.updateDeviceAvailability(.unavailable)
-        XCTAssertEqual(store.streamState, .disconnected)
-        XCTAssertEqual(store.entries, [entry(id: 1)])
-        try await waitForCancellation(of: service)
-
-        store.updateDeviceAvailability(.usable(adbPath: "/SDK/platform-tools/adb"))
-        try await waitForStreamCount(service, expectedCount: 2)
-        XCTAssertEqual(store.entries, [entry(id: 1)])
-        store.stop()
-    }
-
-    func testUnexpectedFailuresReconnectAfterTheConfiguredDelay() async throws {
-        let service = ControllableLogcatService()
-        let reconnectScheduled = expectation(description: "Logcat schedules its first retry")
-        let store = makeStore(
-            service: service,
-            reconnectDelay: { failedAttempts in
-                XCTAssertEqual(failedAttempts, 1)
-                XCTAssertEqual(service.streamCount, 1)
-                reconnectScheduled.fulfill()
-                return .milliseconds(20)
-            }
-        )
-        defer { store.stop() }
-
-        store.updateDeviceAvailability(.usable(adbPath: "/SDK/platform-tools/adb"))
-        try await waitForStreamCount(service, expectedCount: 1)
-        service.yield(.failed(.terminated(exitStatus: 1, standardError: "device offline")))
-        // Observe retry scheduling directly instead of polling the brief failed state.
-        await fulfillment(of: [reconnectScheduled], timeout: 2)
-
-        try await waitForStreamCount(service, expectedCount: 2)
-    }
-
-    func testStopPreventsAPendingReconnectAfterFailure() async throws {
-        let service = ControllableLogcatService()
-        let store = makeStore(
-            service: service,
-            reconnectDelay: { _ in .milliseconds(40) }
-        )
-
-        store.updateDeviceAvailability(.usable(adbPath: "/SDK/platform-tools/adb"))
-        try await waitForStreamCount(service, expectedCount: 1)
-        service.yield(.failed(.terminated(exitStatus: 1, standardError: "device offline")))
-        try await waitForState(store, matching: .failed("Logcat exited with status 1: device offline"))
-
-        store.stop()
-        try await Task.sleep(for: .milliseconds(80))
-
-        XCTAssertEqual(service.streamCount, 1)
-        XCTAssertEqual(store.streamState, .stopped)
-    }
-
-    func testReconnectPolicyUsesBoundedExponentialDelays() {
-        XCTAssertEqual(LogcatReconnectPolicy.delay(for: 1), .seconds(1))
-        XCTAssertEqual(LogcatReconnectPolicy.delay(for: 2), .seconds(2))
-        XCTAssertEqual(LogcatReconnectPolicy.delay(for: 3), .seconds(4))
-        XCTAssertEqual(LogcatReconnectPolicy.delay(for: 4), .seconds(8))
-        XCTAssertEqual(LogcatReconnectPolicy.delay(for: 20), .seconds(8))
-    }
 
     func testCapsRetainedEntriesAtFiftyThousand() async throws {
-        let service = ControllableLogcatService()
+        let service = LogcatStandIn()
         let store = makeStore(service: service)
         let entries = (1...50_600).map { entry(id: UInt64($0)) }
 
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForStreamCount(service, expectedCount: 1)
-        service.yield(.entries(entries))
+        store.updateDeviceAvailability(.usable(Self.device(), Self.sdk))
+        try await waitForCommands(service, expectedCount: 1)
+        service.tell(.entries(entries))
         try await waitForEntryCount(store, expectedCount: LogcatStore.retentionLimit)
 
         XCTAssertEqual(store.entries.first?.id, 601)
@@ -325,18 +231,18 @@ final class LogcatStoreTests: XCTestCase {
     }
 
     func testProcessesSustainedBatchesWithoutExceedingRetention() async throws {
-        let service = ControllableLogcatService()
+        let service = LogcatStandIn()
         let store = makeStore(service: service)
         let batchSize = 250
         let batchCount = 240
 
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForStreamCount(service, expectedCount: 1)
+        store.updateDeviceAvailability(.usable(Self.device(), Self.sdk))
+        try await waitForCommands(service, expectedCount: 1)
 
         for batch in 0..<batchCount {
             let firstID = batch * batchSize + 1
             let entries = (firstID..<firstID + batchSize).map { entry(id: UInt64($0)) }
-            service.yield(.entries(entries))
+            service.tell(.entries(entries))
         }
 
         try await waitForLastEntryID(store, expectedID: UInt64(batchSize * batchCount))
@@ -345,135 +251,18 @@ final class LogcatStoreTests: XCTestCase {
         store.stop()
     }
 
-    func testStopCancelsOnlyTheWindowStreamAndReportsStopped() async throws {
-        let service = ControllableLogcatService()
-        let store = makeStore(service: service)
 
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForStreamCount(service, expectedCount: 1)
-        store.stop()
 
-        XCTAssertEqual(store.streamState, .stopped)
-        try await waitForCancellation(of: service)
-    }
 
-    func testApplicationSelectionUsesUIDScopeForPrimaryAndSecondaryProcesses() async throws {
-        let service = ControllableLogcatService()
-        let applicationService = ControllableLogcatApplicationService(
-            processes: [
-                AndroidRunningProcess(userID: 10374, processID: 101, name: "com.example.app"),
-                AndroidRunningProcess(userID: 10374, processID: 102, name: "com.example.app:worker"),
-            ],
-            packageUserID: 10374
-        )
-        let store = makeStore(service: service, applicationService: applicationService)
 
-        store.selectApplicationID("com.example.app")
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForScope(of: service, matching: .userID(10374))
-
-        service.yield(.entries([
-            entry(id: 1, processID: 101),
-            entry(id: 2, processID: 102),
-        ]))
-        try await waitForEntryCount(store, expectedCount: 2)
-
-        XCTAssertEqual(store.runningApplicationIDs, ["com.example.app"])
-        XCTAssertEqual(store.visibleEntries.map(\.processID), [101, 102])
-        store.stop()
-    }
-
-    func testResolvesApplicationIDsFromCurrentRunningProcesses() async throws {
-        let service = ControllableLogcatService()
-        let applicationService = ControllableLogcatApplicationService(
-            processes: [
-                AndroidRunningProcess(userID: 10374, processID: 101, name: "com.example.app"),
-                AndroidRunningProcess(userID: 10374, processID: 102, name: "com.example.app:worker"),
-                AndroidRunningProcess(userID: 1000, processID: 103, name: "system_server"),
-            ],
-            packageUserID: nil
-        )
-        let store = makeStore(service: service, applicationService: applicationService)
-
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForApplicationID(store, processID: 101, matching: "com.example.app")
-
-        XCTAssertEqual(store.applicationID(for: 102), "com.example.app")
-        XCTAssertNil(store.applicationID(for: 103))
-
-        let revisionBeforeRefresh = store.applicationIDRevision
-        applicationService.setProcesses([
-            AndroidRunningProcess(userID: 10374, processID: 303, name: "com.example.app:worker"),
-        ])
-        try await waitForApplicationID(store, processID: 303, matching: "com.example.app")
-
-        XCTAssertNil(store.applicationID(for: 101))
-        XCTAssertGreaterThan(store.applicationIDRevision, revisionBeforeRefresh)
-        store.stop()
-    }
-
-    func testPIDFilteringIncludesSecondaryProcessesAndRecoversAfterRestart() async throws {
-        let service = ControllableLogcatService()
-        let applicationService = ControllableLogcatApplicationService(
-            processes: [
-                AndroidRunningProcess(userID: 10374, processID: 101, name: "com.example.app"),
-                AndroidRunningProcess(userID: 10374, processID: 102, name: "com.example.app:worker"),
-            ],
-            packageUserID: nil
-        )
-        let store = makeStore(service: service, applicationService: applicationService)
-
-        store.selectApplicationID("com.example.app")
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForScope(of: service, matching: .allApplications)
-
-        service.yield(.entries([
-            entry(id: 1, processID: 101),
-            entry(id: 2, processID: 102),
-            entry(id: 3, processID: 999),
-        ]))
-        try await waitForEntryCount(store, expectedCount: 3)
-        XCTAssertEqual(store.visibleEntries.map(\.processID), [101, 102])
-
-        applicationService.setProcesses([
-            AndroidRunningProcess(userID: 10374, processID: 303, name: "com.example.app"),
-        ])
-        try await waitForVisibleProcessIDs(store, expectedProcessIDs: [])
-        service.yield(.entries([entry(id: 4, processID: 303)]))
-        try await waitForVisibleProcessIDs(store, expectedProcessIDs: [303])
-
-        XCTAssertEqual(service.streamCount, 1)
-        store.stop()
-    }
-
-    func testApplicationSelectionWaitsUntilANotRunningPackageStarts() async throws {
-        let service = ControllableLogcatService()
-        let applicationService = ControllableLogcatApplicationService(
-            processes: [],
-            packageUserID: nil
-        )
-        let store = makeStore(service: service, applicationService: applicationService)
-
-        store.selectApplicationID("com.example.app")
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForState(store, matching: .waitingForApplication("com.example.app"))
-        XCTAssertEqual(service.streamCount, 0)
-
-        applicationService.setProcesses([
-            AndroidRunningProcess(userID: 10374, processID: 303, name: "com.example.app"),
-        ])
-        try await waitForScope(of: service, matching: .allApplications)
-        XCTAssertEqual(store.streamState, .streaming)
-        store.stop()
-    }
 
     func testPauseFreezesDisplayedEntriesWhileIngestionContinuesAndRestoresFollowState() async throws {
-        let service = ControllableLogcatService()
+        let service = LogcatStandIn()
         let store = makeStore(service: service)
 
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForStreamCount(service, expectedCount: 1)
-        service.yield(.entries([entry(id: 1)]))
+        store.updateDeviceAvailability(.usable(Self.device(), Self.sdk))
+        try await waitForCommands(service, expectedCount: 1)
+        service.tell(.entries([entry(id: 1)]))
         try await waitForEntryCount(store, expectedCount: 1)
 
         store.userScrolledAwayFromLatest()
@@ -482,7 +271,7 @@ final class LogcatStoreTests: XCTestCase {
         XCTAssertEqual(store.displayedStreamState, .paused)
         XCTAssertEqual(store.displayedEntries.map(\.id), [1])
 
-        service.yield(.entries([entry(id: 2)]))
+        service.tell(.entries([entry(id: 2)]))
         try await waitForEntryCount(store, expectedCount: 2)
         XCTAssertEqual(store.displayedEntries.map(\.id), [1])
 
@@ -497,12 +286,12 @@ final class LogcatStoreTests: XCTestCase {
     }
 
     func testClearRemovesOnlyTheWindowEntries() async throws {
-        let service = ControllableLogcatService()
+        let service = LogcatStandIn()
         let store = makeStore(service: service)
 
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForStreamCount(service, expectedCount: 1)
-        service.yield(.entries([entry(id: 1), entry(id: 2)]))
+        store.updateDeviceAvailability(.usable(Self.device(), Self.sdk))
+        try await waitForCommands(service, expectedCount: 1)
+        service.tell(.entries([entry(id: 1), entry(id: 2)]))
         try await waitForEntryCount(store, expectedCount: 2)
         store.togglePause()
 
@@ -510,24 +299,24 @@ final class LogcatStoreTests: XCTestCase {
 
         XCTAssertEqual(store.entries, [])
         XCTAssertEqual(store.displayedEntries, [])
-        XCTAssertEqual(service.streamCount, 1)
+        XCTAssertEqual(service.requests.count, 1)
         store.stop()
     }
 
     func testPausedIngestionRemainsBounded() async throws {
-        let service = ControllableLogcatService()
+        let service = LogcatStandIn()
         let store = makeStore(service: service)
         let initialEntries = (1...LogcatStore.retentionLimit).map { entry(id: UInt64($0)) }
         let laterEntries = (LogcatStore.retentionLimit + 1...LogcatStore.retentionLimit + 600).map {
             entry(id: UInt64($0))
         }
 
-        store.start(adbPath: "/SDK/platform-tools/adb")
-        try await waitForStreamCount(service, expectedCount: 1)
-        service.yield(.entries(initialEntries))
+        store.updateDeviceAvailability(.usable(Self.device(), Self.sdk))
+        try await waitForCommands(service, expectedCount: 1)
+        service.tell(.entries(initialEntries))
         try await waitForEntryCount(store, expectedCount: LogcatStore.retentionLimit)
         store.togglePause()
-        service.yield(.entries(laterEntries))
+        service.tell(.entries(laterEntries))
         try await waitForLastEntryID(store, expectedID: 50_600)
 
         XCTAssertEqual(store.entries.first?.id, 601)
@@ -537,219 +326,310 @@ final class LogcatStoreTests: XCTestCase {
         store.stop()
     }
 
+    // MARK: The command
+
+    func testFollowsOneDeviceWithOneCommand() async throws {
+        let service = LogcatStandIn()
+        let store = makeStore(service: service)
+        store.updateDeviceAvailability(.unavailable)
+        XCTAssertEqual(store.streamState, .disconnected)
+
+        store.updateDeviceAvailability(Self.usable())
+        XCTAssertEqual(store.streamState, .connecting)
+        try await waitForCommands(service, expectedCount: 1)
+        service.tell(.connected(isInstalled: nil))
+        XCTAssertEqual(store.streamState, .streaming)
+        service.tell(.entries([entry(id: 1)]))
+
+        // It does all of this by itself.
+        service.tell(.disconnected)
+        store.updateDeviceAvailability(.unavailable)
+        XCTAssertEqual(store.streamState, .disconnected)
+        store.updateDeviceAvailability(Self.usable("2"))
+        XCTAssertEqual(store.streamState, .disconnected)
+        service.tell(.connected(isInstalled: nil))
+        service.tell(.entries([entry(id: 2)]))
+
+        XCTAssertEqual(store.streamState, .streaming)
+        XCTAssertEqual(store.entries.map(\.message), ["Message 1", "Message 2"])
+        XCTAssertEqual(service.requests, [.init(transportID: "1", package: nil)])
+        XCTAssertEqual(service.canceled, 0)
+
+        store.stop()
+        try await wait("the end of the command") { service.canceled == 1 }
+        service.tell(.entries([entry(id: 3)]))
+        store.updateDeviceAvailability(Self.usable("3"))
+        XCTAssertEqual(store.entries.count, 2)
+        XCTAssertEqual(store.streamState, .stopped)
+        XCTAssertEqual(service.requests.count, 1)
+    }
+
+    func testStartsAgainAfterAFailureAndThenReplacesTheEntries() async throws {
+        let service = LogcatStandIn()
+        let store = makeStore(service: service, retryDelay: .milliseconds(300))
+        defer { store.stop() }
+        store.updateDeviceAvailability(Self.usable())
+        try await waitForCommands(service, expectedCount: 1)
+        service.tell(.connected(isInstalled: nil))
+        service.tell(.entries([entry(id: 1)]))
+
+        service.fail("LOGCAT_FAILED")
+        try await wait("the failure") { store.streamState == .failed("It failed.") }
+        // A change of what is known about the device does not make it faster.
+        store.updateDeviceAvailability(.usable(Self.device(avd: "Pixel_9"), Self.sdk))
+        XCTAssertEqual(service.requests.count, 1)
+        XCTAssertEqual(store.entries.count, 1)
+
+        try await waitForCommands(service, expectedCount: 2)
+        XCTAssertEqual(store.entries.count, 1)
+        service.tell(.connected(isInstalled: nil))
+        service.tell(.entries([entry(id: 1), entry(id: 2)]))
+        XCTAssertEqual(store.entries.map(\.message), ["Message 1", "Message 2"])
+    }
+
+    func testADeviceThatLeavesAfterAFailureIsFollowedOnceItIsBack() async throws {
+        let service = LogcatStandIn()
+        let store = makeStore(service: service, retryDelay: .milliseconds(100))
+        defer { store.stop() }
+        store.updateDeviceAvailability(Self.usable())
+        try await waitForCommands(service, expectedCount: 1)
+        service.fail("LOGCAT_FAILED")
+        try await wait("the failure") { store.streamState == .failed("It failed.") }
+
+        store.updateDeviceAvailability(.unavailable)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(service.requests.count, 1)
+        XCTAssertEqual(store.streamState, .disconnected)
+
+        store.updateDeviceAvailability(Self.usable())
+        try await waitForCommands(service, expectedCount: 2)
+    }
+
+    func testClosingTheWindowEndsTheWaitAfterAFailure() async throws {
+        let service = LogcatStandIn()
+        let store = makeStore(service: service, retryDelay: .milliseconds(50))
+        store.updateDeviceAvailability(Self.usable())
+        try await waitForCommands(service, expectedCount: 1)
+        service.fail("LOGCAT_FAILED")
+        try await wait("the failure") { store.streamState == .failed("It failed.") }
+        store.stop()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(service.requests.count, 1)
+        XCTAssertEqual(store.streamState, .stopped)
+    }
+
+    func testAReplacedDeviceIsLeftAloneUntilThereIsANewConnection() async throws {
+        let service = LogcatStandIn()
+        let store = makeStore(service: service, retryDelay: .milliseconds(20))
+        defer { store.stop() }
+        store.updateDeviceAvailability(Self.usable())
+        try await waitForCommands(service, expectedCount: 1)
+        service.tell(.connected(isInstalled: nil))
+        service.tell(.entries([entry(id: 1)]))
+        service.fail("DEVICE_REPLACED")
+        try await wait("the failure") { store.streamState == .replaced }
+        store.updateDeviceAvailability(Self.usable())
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(service.requests.count, 1)
+        XCTAssertEqual(store.entries.count, 1)
+
+        store.updateDeviceAvailability(Self.usable("2"))
+        try await waitForCommands(service, expectedCount: 2)
+        // The app knew the next connection before the command had failed.
+        store.updateDeviceAvailability(Self.usable("3"))
+        service.fail("DEVICE_REPLACED")
+        try await waitForCommands(service, expectedCount: 3)
+        XCTAssertEqual(service.requests.map(\.transportID), ["1", "2", "3"])
+    }
+
+    func testAnotherEmulatorWithTheSerialEndsTheCommand() async throws {
+        let window = LogcatWindowID(serial: "emulator-5554", avd: "Pixel_9")
+        func availability(_ devices: [AndroidDevice]) -> LogcatDeviceAvailability {
+            LogcatDeviceAvailability(window, among: devices, sdk: Self.sdk)
+        }
+        XCTAssertEqual(availability([]), .unavailable)
+        XCTAssertEqual(LogcatDeviceAvailability(window, among: [Self.device()], sdk: nil), .unavailable)
+        XCTAssertEqual(availability([Self.device()]), .usable(Self.device(), Self.sdk))
+        let own = availability([Self.device(avd: "Pixel_9")])
+        XCTAssertEqual(own, .usable(Self.device(avd: "Pixel_9"), Self.sdk))
+        let other = availability([Self.device(avd: "Tablet")])
+        XCTAssertEqual(other, .replaced)
+
+        let service = LogcatStandIn()
+        let store = makeStore(service: service)
+        defer { store.stop() }
+        store.updateDeviceAvailability(own)
+        try await waitForCommands(service, expectedCount: 1)
+        service.tell(.connected(isInstalled: nil))
+        service.tell(.entries([entry(id: 1)]))
+        store.updateDeviceAvailability(other)
+        try await wait("the end of the command") { service.canceled == 1 }
+        XCTAssertEqual(store.streamState, .replaced)
+        XCTAssertEqual(store.entries.count, 1)
+
+        store.updateDeviceAvailability(own)
+        try await waitForCommands(service, expectedCount: 2)
+        service.tell(.connected(isInstalled: nil))
+        XCTAssertEqual(store.entries, [])
+    }
+
+    func testChoosingAnAppStartsAnotherCommandWithoutOldEntries() async throws {
+        let service = LogcatStandIn()
+        let store = makeStore(service: service)
+        defer { store.stop() }
+        store.updateDeviceAvailability(Self.usable())
+        try await waitForCommands(service, expectedCount: 1)
+        service.tell(.connected(isInstalled: nil))
+        service.tell(.entries([entry(id: 1, applicationID: "com.b"), entry(id: 2, applicationID: "com.a"), entry(id: 3)]))
+        XCTAssertEqual(store.loggedApplicationIDs, ["com.a", "com.b"])
+
+        store.selectApplicationID(" com.a ")
+        XCTAssertEqual(store.entries, [])
+        try await waitForCommands(service, expectedCount: 2)
+        // The old command had this ready.
+        service.listeners[0](.entries([entry(id: 4)]))
+        XCTAssertEqual(store.entries, [])
+        service.tell(.connected(isInstalled: true))
+        XCTAssertEqual(store.streamState, .waitingForApplication("com.a", isInstalled: true))
+        service.tell(.entries([LogcatEntry(gap: "Missing")]))
+        XCTAssertEqual(store.streamState, .waitingForApplication("com.a", isInstalled: true))
+        service.tell(.entries([entry(id: 5, applicationID: "com.a")]))
+        XCTAssertEqual(store.streamState, .streaming)
+        XCTAssertEqual(store.loggedApplicationIDs, ["com.a", "com.b"])
+
+        store.selectApplicationID("com.a")
+        store.selectApplicationID("com.none")
+        try await waitForCommands(service, expectedCount: 3)
+        service.tell(.connected(isInstalled: false))
+        XCTAssertEqual(store.streamState, .waitingForApplication("com.none", isInstalled: false))
+
+        // While the device is away, the old command would go on with the old app.
+        service.tell(.disconnected)
+        store.updateDeviceAvailability(.unavailable)
+        store.selectApplicationID("")
+        XCTAssertEqual(store.streamState, .disconnected)
+        store.updateDeviceAvailability(Self.usable("2"))
+        try await waitForCommands(service, expectedCount: 4)
+        XCTAssertEqual(service.requests.map(\.package), [nil, "com.a", "com.none", nil])
+        try await wait("the end of the others") { service.canceled == 3 }
+    }
+
+    func testEveryFilterLeavesTheGaps() async throws {
+        let service = LogcatStandIn()
+        let store = makeStore(service: service)
+        defer { store.stop() }
+        store.updateDeviceAvailability(Self.usable())
+        try await waitForCommands(service, expectedCount: 1)
+        service.tell(.entries([entry(id: 1), LogcatEntry(gap: "3 entries are missing here."), entry(id: 3)]))
+        store.minimumPriority = .assert
+        store.searchText = "nothing"
+        store.showsOnlyCrashesAndExceptions = true
+        XCTAssertEqual(store.displayedEntries.map(\.message), ["3 entries are missing here."])
+        XCTAssertEqual(store.displayedEntries.map(\.id), [2])
+    }
+
+    func testRemovesOldEntriesFromAFilteredList() async throws {
+        let service = LogcatStandIn()
+        let store = makeStore(service: service)
+        defer { store.stop() }
+        store.updateDeviceAvailability(Self.usable())
+        try await waitForCommands(service, expectedCount: 1)
+        store.minimumPriority = .error
+        service.tell(.entries((1...LogcatStore.retentionLimit).map { entry(id: UInt64($0), priority: $0 % 400 == 0 ? .error : .debug) }))
+        let revision = store.displayedEntryRevision
+        service.tell(.entries([entry(id: 0)]))
+        XCTAssertEqual(store.entries.count, LogcatStore.retentionLimit - 499)
+        XCTAssertEqual(store.displayedEntries.first?.id, 800)
+        XCTAssertEqual(store.displayedEntries, store.entries.filter { $0.priority == .error })
+        XCTAssertGreaterThan(store.displayedEntryRevision, revision)
+    }
+
     private func entry(
         id: UInt64,
         priority: LogcatPriority = .debug,
-        processID: Int = 101
+        applicationID: String? = nil
     ) -> LogcatEntry {
         LogcatEntry(
             id: id,
             timestamp: Date(timeIntervalSince1970: TimeInterval(id)),
             priority: priority,
-            processID: processID,
+            processID: 101,
             threadID: 201,
+            applicationID: applicationID,
             tag: "Tag",
             message: "Message \(id)"
         )
     }
 
-    private func makeStore(
-        service: ControllableLogcatService,
-        applicationService: any LogcatApplicationQuerying = EmptyLogcatApplicationService(),
-        reconnectDelay: @escaping @Sendable (Int) -> Duration = { _ in .seconds(1) }
-    ) -> LogcatStore {
-        LogcatStore(
-            deviceSerial: "device-serial",
-            makeService: { _ in service },
-            makeApplicationService: { _ in applicationService },
-            applicationRefreshInterval: .milliseconds(10),
-            reconnectDelay: reconnectDelay
+    private static let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/sdk/platform-tools/adb", source: .androidHome)
+
+    private static func device(_ transportID: String = "1", avd: String? = nil) -> AndroidDevice {
+        AndroidDevice(
+            serial: "emulator-5554", displayName: "Pixel", connectionState: .connected, kind: .emulator, model: nil,
+            product: nil, deviceCodeName: nil, transportID: transportID, avd: avd.map { RunningAVD(name: $0, path: $0) }
         )
     }
 
-    private func waitForStreamCount(_ service: ControllableLogcatService, expectedCount: Int) async throws {
-        for _ in 0..<40 {
-            if service.streamCount == expectedCount {
-                return
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("Expected \(expectedCount) Logcat stream starts")
+    private static func usable(_ transportID: String = "1") -> LogcatDeviceAvailability {
+        .usable(device(transportID), sdk)
     }
 
-    private func waitForState(_ store: LogcatStore, matching expectedState: LogcatStreamState) async throws {
-        for _ in 0..<40 {
-            if store.streamState == expectedState {
-                return
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("Expected Logcat state \(expectedState)")
+    private func makeStore(service: LogcatStandIn, retryDelay: Duration = .seconds(60)) -> LogcatStore {
+        LogcatStore(source: service, retryDelay: retryDelay)
+    }
+
+    private func waitForCommands(_ service: LogcatStandIn, expectedCount: Int) async throws {
+        try await wait("\(expectedCount) commands") { service.requests.count == expectedCount }
     }
 
     private func waitForEntryCount(_ store: LogcatStore, expectedCount: Int) async throws {
-        for _ in 0..<80 {
-            if store.entries.count == expectedCount {
-                return
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("Expected \(expectedCount) retained Logcat entries")
-    }
-
-    private func waitForCancellation(of service: ControllableLogcatService) async throws {
-        for _ in 0..<40 {
-            if service.wasCancelled {
-                return
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("Expected the Logcat stream to be cancelled")
-    }
-
-    private func waitForScope(
-        of service: ControllableLogcatService,
-        matching expectedScope: LogcatStreamScope
-    ) async throws {
-        for _ in 0..<80 {
-            if service.scopes.last == expectedScope {
-                return
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("Expected Logcat stream scope \(expectedScope)")
-    }
-
-    private func waitForVisibleProcessIDs(
-        _ store: LogcatStore,
-        expectedProcessIDs: [Int]
-    ) async throws {
-        for _ in 0..<80 {
-            if store.visibleEntries.map(\.processID) == expectedProcessIDs {
-                return
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("Expected visible process IDs \(expectedProcessIDs)")
-    }
-
-    private func waitForApplicationID(
-        _ store: LogcatStore,
-        processID: Int,
-        matching expectedApplicationID: String?
-    ) async throws {
-        for _ in 0..<80 {
-            if store.applicationID(for: processID) == expectedApplicationID {
-                return
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("Expected application ID \(expectedApplicationID ?? "nil") for process \(processID)")
+        try await wait("\(expectedCount) entries") { store.entries.count == expectedCount }
     }
 
     private func waitForLastEntryID(_ store: LogcatStore, expectedID: UInt64) async throws {
-        for _ in 0..<80 {
-            if store.entries.last?.id == expectedID {
-                return
-            }
+        try await wait("entry \(expectedID)") { store.entries.last?.id == expectedID }
+    }
+
+    private func wait(_ what: String, until isTrue: () -> Bool) async throws {
+        for _ in 0..<500 {
+            if isTrue() { return }
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTFail("Expected last retained Logcat entry \(expectedID)")
+        XCTFail("Expected \(what)")
     }
 }
 
-private final class ControllableLogcatService: LogcatStreaming, @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: AsyncStream<LogcatServiceEvent>.Continuation?
-    private var recordedStreamCount = 0
-    private var recordedScopes: [LogcatStreamScope] = []
-    private var cancelled = false
-
-    var streamCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return recordedStreamCount
+/// Takes the place of the command. The last one that was started is the one that speaks.
+@MainActor
+private final class LogcatStandIn: LogcatFollowing {
+    struct Request: Equatable {
+        let transportID: String?
+        let package: String?
     }
 
-    var wasCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
+    private(set) var requests: [Request] = []
+    private(set) var canceled = 0
+    private(set) var listeners: [@MainActor @Sendable (LogcatEvent) -> Void] = []
+    private var ends: [AsyncStream<CommandLineToolError>.Continuation] = []
+
+    func followLogcat(
+        of device: AndroidDevice, sdk: AndroidSDK, package: String?,
+        onEvent: @escaping @MainActor @Sendable (LogcatEvent) -> Void
+    ) async -> CommandLineToolError {
+        let (failures, end) = AsyncStream.makeStream(of: CommandLineToolError.self)
+        requests.append(.init(transportID: device.transportID, package: package))
+        listeners.append(onEvent)
+        ends.append(end)
+        for await failure in failures { return failure }
+        canceled += 1
+        return .logcatStopped
     }
 
-    var scopes: [LogcatStreamScope] {
-        lock.lock()
-        defer { lock.unlock() }
-        return recordedScopes
+    func tell(_ event: LogcatEvent) {
+        listeners.last?(event)
     }
 
-    func stream(
-        for deviceSerial: String,
-        scope: LogcatStreamScope
-    ) -> AsyncStream<LogcatServiceEvent> {
-        lock.lock()
-        recordedStreamCount += 1
-        recordedScopes.append(scope)
-        lock.unlock()
-
-        return AsyncStream { continuation in
-            lock.lock()
-            self.continuation = continuation
-            lock.unlock()
-
-            continuation.onTermination = { @Sendable _ in
-                self.lock.lock()
-                self.cancelled = true
-                self.lock.unlock()
-            }
-        }
-    }
-
-    func yield(_ event: LogcatServiceEvent) {
-        lock.lock()
-        let continuation = continuation
-        lock.unlock()
-        continuation?.yield(event)
-    }
-}
-
-private struct EmptyLogcatApplicationService: LogcatApplicationQuerying {
-    func runningProcesses(for deviceSerial: String) async -> LogcatApplicationServiceResult<[AndroidRunningProcess]> {
-        .success([])
-    }
-
-    func packageUserID(
-        for packageID: String,
-        deviceSerial: String
-    ) async -> LogcatApplicationServiceResult<Int?> {
-        .success(nil)
-    }
-}
-
-private final class ControllableLogcatApplicationService: LogcatApplicationQuerying, @unchecked Sendable {
-    private let lock = NSLock()
-    private var currentProcesses: [AndroidRunningProcess]
-    private let currentPackageUserID: Int?
-
-    init(processes: [AndroidRunningProcess], packageUserID: Int?) {
-        currentProcesses = processes
-        currentPackageUserID = packageUserID
-    }
-
-    func setProcesses(_ processes: [AndroidRunningProcess]) {
-        lock.lock()
-        currentProcesses = processes
-        lock.unlock()
-    }
-
-    func runningProcesses(for deviceSerial: String) async -> LogcatApplicationServiceResult<[AndroidRunningProcess]> {
-        .success(lock.withLock { currentProcesses })
-    }
-
-    func packageUserID(
-        for packageID: String,
-        deviceSerial: String
-    ) async -> LogcatApplicationServiceResult<Int?> {
-        .success(currentPackageUserID)
+    func fail(_ code: String) {
+        ends.last?.yield(.init(code: code, message: "It failed."))
     }
 }

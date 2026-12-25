@@ -818,6 +818,139 @@ final class CommandLineToolTests: XCTestCase {
         ))
     }
 
+    // MARK: Logcat
+
+    @MainActor
+    private func follow(package: String? = nil) async -> ([LogcatEvent], CommandLineToolError) {
+        var events: [LogcatEvent] = []
+        let failure = await tool.followLogcat(of: Self.device("PHONE1"), sdk: sdk, package: package) { events.append($0) }
+        return (events, failure)
+    }
+
+    @MainActor
+    func testFollowsALog() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/logcat-follow.jsonl""#)
+        let (events, failure) = await follow(package: "com.example")
+
+        func entry(_ message: String, _ micros: Double) -> LogcatEvent {
+            .entries([LogcatEntry(
+                timestamp: Date(timeIntervalSince1970: 1_798_092_187 + micros / 1_000_000), priority: .info,
+                processID: 4711, threadID: 4730, applicationID: "com.example", tag: "Tag", message: message
+            )])
+        }
+        XCTAssertEqual(events, [
+            .connected(isInstalled: true), entry("0", 0), .disconnected, .connected(isInstalled: true),
+            .entries([LogcatEntry(gap: "Entries may be missing here. The device no longer has them.")]), entry("2", 2_000),
+        ])
+        XCTAssertEqual(failure, .logcatStopped)
+        XCTAssertEqual(
+            try text("arguments"),
+            "logcat\n--follow\n--lines=5000\n--sdk=/my sdk\n--device=PHONE1\n--transport-id=7\n--package=com.example\n"
+        )
+    }
+
+    @MainActor
+    func testSaysWhyALogEnded() async throws {
+        try write(#"cat "$contract/logcat-failed.json"; exit 1"#)
+        var (events, failure) = await follow()
+        XCTAssertEqual(events, [])
+        XCTAssertEqual(failure.code, "LOGCAT_FAILED")
+        XCTAssertTrue(failure.message.contains("read: unexpected EOF!"), failure.message)
+
+        try write("exit 3")
+        (events, failure) = await follow()
+        XCTAssertEqual(failure, .logcatStopped)
+        try FileManager.default.removeItem(at: program)
+        (events, failure) = await follow()
+        XCTAssertEqual(failure, .missing)
+    }
+
+    @MainActor
+    func testSaysWhatIsMissingInALog() async throws {
+        try write(#"""
+        for gap in '"slowReader","count":1' '"slowReader","count":3' '"clockChanged","count":null' '"restarted","count":null' '"new"'; do
+          echo '{"protocolVersion":1,"event":"gap","data":{"reason":'"$gap"'}}'
+        done
+        echo '{"protocolVersion":1,"event":"new","data":{}}'
+        """#)
+        let texts = await follow().0.map { event -> String in
+            guard case let .entries(entries) = event, entries.count == 1, entries[0].isGap else { return "\(event)" }
+            return entries[0].message
+        }
+        XCTAssertEqual(texts, [
+            "1 entry is missing here. This Mac was too busy.", "3 entries are missing here. This Mac was too busy.",
+            "Entries may be missing here. The device's clock was set back.",
+            "Android was restarted. The end of its earlier log is missing.", "Entries may be missing here.",
+        ])
+    }
+
+    func testARowForEveryLineOfAMessage() throws {
+        XCTAssertEqual(LogcatEntriesLine.lines("one"), ["one"])
+        XCTAssertEqual(LogcatEntriesLine.lines(""), [""])
+        XCTAssertEqual(LogcatEntriesLine.lines("\n\n"), [""])
+        XCTAssertEqual(LogcatEntriesLine.lines("a\n\tat b\r\n\nc\n"), ["a", "\tat b", "", "c"])
+        XCTAssertEqual(LogcatEntriesLine.lines("\u{1B}[31mred \u{202E}back 👩‍💻"), [" [31mred  back 👩‍💻"])
+
+        let line = #"{"protocolVersion":1,"event":"entries","data":{"entries":[{"level":"F","message":"a\nb","package":null,"pid":1,"#
+            + #""tag":"DEBUG","tid":2,"time":"2024-02-29T23:59:59.999999Z","uid":0}]}}"#
+        let entries = try JSONDecoder().decode(LogcatEntriesLine.self, from: Data(line.utf8)).entries
+        XCTAssertEqual(entries.map(\.message), ["a", "b"])
+        XCTAssertEqual(entries.map(\.priority), [.assert, .assert])
+        XCTAssertEqual(entries[0].timestamp.timeIntervalSince1970, 1_709_251_199.999999, accuracy: 0.000_001)
+        XCTAssertNil(entries[0].applicationID)
+        for wrong in ["", "2024-02-29T23:59:59Z", "2024-02-29T23:59:59.99999xZ", "2024-02-29T23:59:59.999999é"] {
+            XCTAssertNil(LogcatEntriesLine.date(wrong), wrong)
+        }
+    }
+
+    /// The command counts what a busy app misses, so nothing may pile up on the way.
+    @MainActor
+    func testABusyAppHoldsUpTheCommand() async throws {
+        try write(#"""
+        i=0
+        while [ $i -lt 400 ]; do
+          i=$((i + 1))
+          printf '{"protocolVersion":1,"event":"entries","data":{"entries":[{"level":"I","message":"%01000d","package":null,"pid":1,"tag":"T","tid":1,"time":"2026-12-24T06:03:07.000000Z","uid":1}]}}\n' $i
+          echo $i >"$folder/written"
+        done
+        """#)
+        var count = 0
+        var written = 0
+        let folder = folder!
+        _ = await tool.followLogcat(of: Self.device("PHONE1"), sdk: sdk, package: nil) { _ in
+            count += 1
+            guard count == 1 else { return }
+            Thread.sleep(forTimeInterval: 1.5)
+            written = (try? String(contentsOf: folder.appendingPathComponent("written"), encoding: .utf8))
+                .flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+        }
+        XCTAssertEqual(count, 400)
+        // What fits in the pipe, and what was read with the first line.
+        XCTAssertGreaterThan(written, 0)
+        XCTAssertLessThan(written, 200)
+    }
+
+    @MainActor
+    func testClosingALogEndsTheCommand() async throws {
+        try write(#"""
+        echo '{"protocolVersion":1,"event":"connected","data":{"packageInstalled":null}}'
+        cat >/dev/null; echo done >"$folder/ended"
+        """#)
+        let (tool, sdk) = (tool, sdk)
+        let connected = expectation(description: "It is connected")
+        let task = Task { @MainActor in
+            await tool.followLogcat(of: Self.device("PHONE1"), sdk: sdk, package: nil) { _ in connected.fulfill() }
+        }
+        await fulfillment(of: [connected], timeout: 10)
+        task.cancel()
+        _ = await task.value
+        let ended = folder.appendingPathComponent("ended").path
+        for _ in 0..<500 where !FileManager.default.fileExists(atPath: ended) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ended))
+    }
+
     func testInstallsAPKs() async throws {
         let archive = AndroidPackageArchive(fileURL: URL(fileURLWithPath: "/my apps/a.apk"))
         for (opens, options) in [(true, "--open\n"), (false, "")] {

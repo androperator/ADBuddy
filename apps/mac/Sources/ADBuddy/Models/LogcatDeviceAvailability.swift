@@ -1,13 +1,21 @@
 import Foundation
 
-enum LogcatDeviceAvailability: Equatable, Hashable, Sendable {
+/// What became of the device that a Logcat window belongs to.
+enum LogcatDeviceAvailability: Equatable, Sendable {
     case unavailable
-    case usable(adbPath: String)
-}
+    /// Another emulator has its serial now.
+    case replaced
+    case usable(AndroidDevice, AndroidSDK)
 
-enum LogcatReconnectPolicy {
-    static func delay(for failedAttempts: Int) -> Duration {
-        let seconds = min(8, 1 << min(max(failedAttempts - 1, 0), 3))
-        return .seconds(seconds)
+    init(_ window: LogcatWindowID, among devices: [AndroidDevice], sdk: AndroidSDK?) {
+        guard let device = devices.first(where: { $0.serial == window.serial }), device.isUsable, let sdk else {
+            self = .unavailable
+            return
+        }
+        if let avd = window.avd, let current = device.avd?.path, avd != current {
+            self = .replaced
+        } else {
+            self = .usable(device, sdk)
+        }
     }
 }
