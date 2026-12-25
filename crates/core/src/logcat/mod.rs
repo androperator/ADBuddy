@@ -61,8 +61,9 @@ struct About {
     api: Option<u32>,
     /// Seconds since 1970.
     clock: Option<u32>,
-    /// When it was asked, by this computer.
+    /// When this computer asked, and had the answer.
     asked: Instant,
+    answered: Instant,
     /// Another one after each start of Android.
     boot: Option<String>,
     serial: Option<String>,
@@ -96,6 +97,7 @@ fn about(adb: &Adb, device: &Device, session: Session) -> Result<About> {
                        echo serial=$(getprop ro.serialno)";
     let asked = Instant::now();
     let said = adb.ask(device, ASK, session)?;
+    let answered = Instant::now();
     let value = |name: &str| {
         let mut lines = said.lines().filter_map(|line| line.trim().split_once('='));
         let value = lines.find(|(it, _)| *it == name)?.1.trim();
@@ -105,6 +107,7 @@ fn about(adb: &Adb, device: &Device, session: Session) -> Result<About> {
         api: value("api").and_then(|it| it.parse().ok()),
         clock: value("clock").and_then(|it| it.parse().ok()),
         asked,
+        answered,
         boot: value("boot"),
         serial: value("serial"),
     })
@@ -130,7 +133,7 @@ fn known(
     session: Session,
 ) -> Result<Known> {
     if about.api.is_some_and(|api| api < 26) {
-        return Ok(Known::default());
+        return Ok(Known::never());
     }
     let apps = match Apps::list(adb, device, session) {
         Ok(None) if filter.package.is_some() => {

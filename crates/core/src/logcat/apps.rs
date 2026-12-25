@@ -21,9 +21,11 @@ const RENEWING: Duration = Duration::from_secs(5);
 const ASK_AGAIN: Duration = Duration::from_secs(3);
 
 /// The newest list, if the device can say.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Known {
     pub apps: Option<Apps>,
+    /// If the device is too old to say.
+    is_final: bool,
     /// If the device did not answer the last time.
     ask_again: Option<Instant>,
     /// The accounts for which it was asked again.
@@ -35,12 +37,26 @@ impl Known {
         Self {
             ask_again: apps.is_none().then(|| Instant::now() + ASK_AGAIN),
             apps,
+            is_final: false,
+            asked: HashSet::new(),
+        }
+    }
+
+    /// For a device that cannot say which app has which account.
+    pub fn never() -> Self {
+        Self {
+            apps: None,
+            is_final: true,
+            ask_again: None,
             asked: HashSet::new(),
         }
     }
 
     /// Asks again if one of these comes from an app that was installed after the list was made.
     pub fn learn(&mut self, entries: &[Entry], adb: &Adb, device: &Device, session: Session) {
+        if self.is_final {
+            return;
+        }
         let mut unknown = HashSet::new();
         if let Some(apps) = &self.apps {
             unknown.extend(entries.iter().filter_map(|it| apps.unknown(it.uid)));
