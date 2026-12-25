@@ -19,7 +19,8 @@ Opening Logcat follows these rules:
 - One Logcat window exists per device. Emulators use the same serials again, so for them the AVD
   counts as well: another emulator gets another window, and the old window says that another device
   has the serial now.
-- Reopening Logcat for the same device focuses its existing window.
+- Reopening Logcat for the same device focuses its existing window. An emulator that has not said
+  yet which AVD it runs counts as another one.
 - Different devices can have Logcat windows open simultaneously.
 - A window title uses `Logcat - <device name>` and retains the serial as
   secondary context where useful.

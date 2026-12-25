@@ -12,9 +12,13 @@ enum LogcatDeviceAvailability: Equatable, Sendable {
             self = .unavailable
             return
         }
-        if let avd = window.avd, let current = device.avd?.path, avd != current {
+        switch (window.avd, device.avd?.path) {
+        case let (avd?, current?) where avd != current:
             self = .replaced
-        } else {
+        // It has not said yet which AVD it runs, so it may be another one.
+        case (_?, nil):
+            self = .unavailable
+        default:
             self = .usable(device, sdk)
         }
     }
