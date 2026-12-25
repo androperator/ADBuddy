@@ -84,19 +84,23 @@ pub fn link(text: &str) -> Option<&str> {
 
 /// The app that is in front.
 pub fn foreground(adb: &Adb, device: &Device, session: Session) -> Result<String> {
+    let activities = ask(adb, device, "dumpsys activity activities", session)?;
+    front(&activities).map(str::to_owned).ok_or_else(|| {
+        let message = format!("Could not tell which app is in front on {}.", device.serial);
+        Error::new(Code::NoForegroundApp, message)
+    })
+}
+
+/// Runs a command in the device's shell that changes nothing.
+fn ask(adb: &Adb, device: &Device, command: &str, session: Session) -> Result<String> {
     let [how, whom] = adb::target(device.transport_id.as_deref(), &device.serial);
-    let asked = [how, whom, "shell", "dumpsys activity activities"];
-    let output = adb.run(&asked, OUTPUT_LIMIT, session)?;
+    let output = adb.run(&[how, whom, "shell", command], OUTPUT_LIMIT, session)?;
     if !output.succeeded() {
         let error = adb::gone(&output, device)
             .unwrap_or_else(|| adb::failure_with(output.ending, &output.stderr));
         return Err(error);
     }
-    let activities = String::from_utf8_lossy(&output.stdout);
-    front(&activities).map(str::to_owned).ok_or_else(|| {
-        let message = format!("Could not tell which app is in front on {}.", device.serial);
-        Error::new(Code::NoForegroundApp, message)
-    })
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Android 6 to 16 write one of these before the activity in front.
@@ -135,21 +139,40 @@ pub fn perform(
 
 fn take(adb: &Adb, device: &Device, package: &str, step: Step, session: Session) -> Result<()> {
     let app = quoted(package);
+    let message = format!("{package} on {} {}.", device.serial, step.failure());
+    let error = Error::new(Code::AppActionFailed, message);
     // What it says when it has worked, on versions whose status says nothing.
     let (command, proof) = match step {
         Step::Stop => (format!("am force-stop {app}"), None),
         Step::Clear => (format!("pm clear {app}"), Some("Success")),
         Step::Uninstall => (format!("pm uninstall {app}"), Some("Success")),
         Step::Start => {
-            let icon = "android.intent.category.LAUNCHER";
-            // It refuses to run on a device without physical keys if it may press one.
-            let command = format!("monkey -p {app} -c {icon} --pct-syskeys 0 1");
-            (command, Some("Events injected: 1"))
+            // `monkey` could do both at once, but it also turns on that the screen rotates.
+            const ICON: &str = "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
+            let query =
+                format!("cmd package query-activities --brief --user current {ICON} -p {app}");
+            let said = ask(adb, device, &query, session)?;
+            let Some(activity) = icon(&said, package) else {
+                let said = said.trim();
+                return Err(error.with("adbOutput", said));
+            };
+            // As launchers do it: a task that is there comes back as it was.
+            let activity = quoted(activity);
+            (
+                format!("am start --user current -f 0x10200000 {ICON} -n {activity}"),
+                None,
+            )
         }
     };
-    let message = format!("{package} on {} {}.", device.serial, step.failure());
-    let error = Error::new(Code::AppActionFailed, message);
     shell(adb, device, &command, session)?.judge(proof, error)
+}
+
+/// The first activity that has an icon in launchers, from what the package manager lists.
+fn icon<'a>(said: &'a str, package: &str) -> Option<&'a str> {
+    said.lines().map(str::trim).find(|line| {
+        let activity = line.split_once('/').filter(|(owner, _)| *owner == package);
+        activity.is_some_and(|(_, name)| !name.is_empty() && !name.contains(char::is_whitespace))
+    })
 }
 
 /// Opens a link in `package`, or in the app that Android chooses.
@@ -164,19 +187,21 @@ pub fn open_link(
     if let Some(package) = package {
         intent += &format!(" -p {}", quoted(package));
     }
-    start_activity(adb, device, &intent, session)
+    let message = format!("Nothing was opened on {}.", device.serial);
+    let error = Error::new(Code::OpenFailed, message);
+    start_activity(adb, device, &intent, error, session)
 }
 
-/// Runs `am start`. Whatever is not fixed in `intent` must be [`quoted`].
+/// Runs `am start`. Whatever is not fixed in `intent` must be [`quoted`]. The `error` is for when
+/// nothing was opened, or nobody knows.
 pub(crate) fn start_activity(
     adb: &Adb,
     device: &Device,
     intent: &str,
+    error: Error,
     session: Session,
 ) -> Result<()> {
     let command = format!("am start {intent}");
-    let message = format!("Nothing was opened on {}.", device.serial);
-    let error = Error::new(Code::OpenFailed, message);
     shell(adb, device, &command, session)?.judge(None, error)
 }
 
@@ -188,7 +213,7 @@ pub(crate) struct Answer {
 
 /// How lines start that say that nothing was done. What `am start` opens comes first, with the
 /// whole link, so only the start of a line counts.
-const REFUSALS: [&str; 17] = [
+const REFUSALS: [&str; 14] = [
     "Error:",
     "Error type",
     "Exception",
@@ -197,9 +222,6 @@ const REFUSALS: [&str; 17] = [
     "Failed to set property",
     "Failure [",
     "Failure - ",
-    "** No activities found",
-    "** Error: SecurityException",
-    "** SYS_KEYS has no physical keys",
     "No shell command implementation",
     "cmd: Can't find service",
     "/system/bin/sh: ",
@@ -218,9 +240,7 @@ impl Answer {
             // All that `pm clear` says.
             || said.lines().any(|line| line.trim() == "Failed")
             || matches!(self.status, 126 | 127);
-        // `monkey` goes on and ends with 0 when an app does not start. Only its problems start so.
-        let is_done = |it| self.has_line(&[it]) && !self.has_line(&["** "]);
-        let is_proven = proof.map_or(!is_refused, is_done);
+        let is_proven = proof.map_or(!is_refused, |it| self.has_line(&[it]));
         if self.status == 0 && is_proven {
             Ok(())
         } else if is_refused {
@@ -340,26 +360,8 @@ mod tests {
             (0, "Error: Activity not started", None, "refused"),
             (127, "", success, "refused"),
             (0, "/system/bin/sh: cmd: not found", success, "refused"),
-            (
-                252,
-                "** No activities found to run, monkey aborted.",
-                success,
-                "refused",
-            ),
-            (
-                0,
-                "** Error: SecurityException while injecting event.\nEvents injected: 1",
-                Some("Events injected: 1"),
-                "refused",
-            ),
             (1, "Failure - not installed for 0", success, "refused"),
             // The program or a part of Android ended in the middle.
-            (
-                0,
-                "** Error: RemoteException while injecting event.\nEvents injected: 1",
-                Some("Events injected: 1"),
-                "unknown",
-            ),
             (137, "", None, "unknown"),
             (
                 1,
@@ -372,6 +374,24 @@ mod tests {
             (0, "Not Success", success, "unknown"),
         ] {
             assert_eq!(judge(status, said, proof), expected, "{status} {said}");
+        }
+    }
+
+    #[test]
+    fn finds_the_activity_with_the_icon() {
+        // From Android 16. Android 8 says the same.
+        let listed = "2 activities found:\r\n  Activity #0:\r\n    priority=0 preferredOrder=0 \
+            match=0x108000 specificIndex=-1 isDefault=true\r\n    com.a/.Main$1\r\n  \
+            Activity #1:\r\n    priority=0\r\n    com.a/com.x.Other\r\n";
+        assert_eq!(icon(listed, "com.a"), Some("com.a/.Main$1"));
+        for said in [
+            "",
+            "No activities found",
+            "com.b/.Main",
+            "com.a/",
+            "com.a/b c",
+        ] {
+            assert_eq!(icon(said, "com.a"), None, "{said}");
         }
     }
 

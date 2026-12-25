@@ -137,13 +137,9 @@ fn reason(said: &str) -> Option<&str> {
 pub fn open(adb: &Adb, device: &Device, target: &Target, session: Session) -> Result<()> {
     let component = format!("{}/{}", target.package, target.activity);
     let intent = format!("-W -n {}", quoted(&component));
-    apps::start_activity(adb, device, &intent, session).map_err(|error| match error.code {
-        Code::OpenFailed => Error {
-            message: format!("Android could not open {}.", target.package),
-            ..error
-        },
-        _ => error,
-    })
+    let message = format!("Android could not open {}.", target.package);
+    let error = Error::new(Code::OpenFailed, message);
+    apps::start_activity(adb, device, &intent, error, session)
 }
 
 #[cfg(test)]

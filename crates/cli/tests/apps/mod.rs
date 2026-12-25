@@ -8,7 +8,7 @@ const DEVICE: &str = r#"
 note() { for word; do printf '%s\n' "$word"; done >>"$folder/$name"; }
 am() { name=am; note "$@"; echo "Starting: Intent { act=x dat=$5 }"; }
 pm() { name=pm; note "$@"; echo Success; }
-monkey() { name=monkey; note "$@"; echo "Events injected: 1"; }
+cmd() { for app; do :; done; printf '1 activities found:\n  Activity #0:\n    %s/.A$B\n' "$app"; }
 dumpsys() { echo '  mResumedActivity: ActivityRecord{1a2b u0 com.front/.Main t12}'; }
 "#;
 
@@ -62,7 +62,11 @@ impl Fixture {
     fn changes(&self) -> Vec<String> {
         let calls = self.lines("calls").into_iter();
         calls
-            .filter(|call| !call.starts_with("devices") && !call.contains("dumpsys"))
+            .filter(|call| {
+                !call.starts_with("devices")
+                    && !call.contains("dumpsys")
+                    && !call.contains(" query-")
+            })
             .map(|call| match call.strip_suffix("; echo adbuddy:ended:$?") {
                 Some(command) => command.into(),
                 None if call.contains(" install ") => call,
@@ -339,32 +343,45 @@ fn a_device_that_goes_away_leaves_the_outcome_open() {
     assert_eq!(reply.error("TIMEOUT")["details"]["outcome"], "unknown");
 }
 
-/// The connection breaks while the device's shell runs something. adb does not say so.
-/// It ends with 0 and counts the event, even if Android did not let it open the app.
+/// Only a program can tell that. The words are from Android 16.
 #[test]
 fn an_app_that_android_did_not_start_was_not_started() {
-    for (problem, outcome) in [
-        ("SecurityException", Value::Null),
-        ("RemoteException", json!("unknown")),
+    for (said, outcome) in [
+        ("Error type 3", Value::Null),
+        (
+            "java.lang.SecurityException: Permission Denial",
+            Value::Null,
+        ),
+        (
+            "cmd: Failure calling service activity: Broken pipe (32)",
+            json!("unknown"),
+        ),
     ] {
-        let monkey = format!(
-            "monkey() {{ echo '** Error: {problem} while injecting event.' >&2; echo 'Events injected: 1'; }}"
-        );
-        let reply = phone_with("", &monkey).does(&["app", "start", "com.a"]);
+        let am = format!("am() {{ echo 'Starting: Intent {{ }}'; echo '{said}'; return 1; }}");
+        let reply = phone_with("", &am).does(&["app", "start", "com.a"]);
         let details = &reply.error("APP_ACTION_FAILED")["details"];
         assert_eq!(details["step"], "start");
-        assert_eq!(details["outcome"], outcome);
+        assert_eq!(details["outcome"], outcome, "{said}");
     }
 }
 
+/// Finding out what to start changes nothing.
+#[test]
+fn a_connection_that_breaks_before_the_start_leaves_no_doubt() {
+    let gone = "[ \"$1 $2\" = \"shell am\" ] || { echo \"error: device offline\" >&2; exit 1; }";
+    let reply = phone_with(gone, "").does(&["app", "start", "com.a"]);
+    let details = &reply.error("DEVICE_NOT_READY")["details"];
+    assert_eq!(details["step"], "start");
+    assert_eq!(details["outcome"], Value::Null);
+}
+
+/// The connection breaks while the device's shell runs something. adb does not say so.
 #[test]
 fn a_connection_that_breaks_leaves_the_outcome_open() {
     let clear: &[&str] = &["app", "clear", "com.a"];
     let uninstall = &["app", "uninstall", "com.a"][..];
     let start = &["app", "start", "com.a"][..];
     let link = &["open-link", "app:x"][..];
-    // What newer versions print before they do anything.
-    let monkey = "monkey() { echo '  bash arg: -p'; echo 'args: [-p]' >&2; exit";
     let begins = "am() { echo 'Starting: Intent { dat=Error: }'; exit";
     let mut cases = vec![(clear, "kill -9 $$", String::new())];
     // adb ends with 0 for Android 6 and older.
@@ -373,8 +390,8 @@ fn a_connection_that_breaks_leaves_the_outcome_open() {
             (clear, "pm() { exit"),
             (uninstall, "pm() { exit"),
             (uninstall, "pm() { echo Success; exit"),
-            (start, "monkey() { exit"),
-            (start, monkey),
+            (start, "am() { exit"),
+            (start, begins),
             (&["app", "stop", "com.a"], "am() { exit"),
             (link, "am() { exit"),
             (link, begins),
@@ -456,14 +473,15 @@ esac";
 
 #[test]
 fn acts_on_the_app_that_is_named_or_in_front() {
-    const LAUNCHER: &str = "-c android.intent.category.LAUNCHER --pct-syskeys 0 1";
+    const LAUNCHER: &str = "am start --user current -f 0x10200000 -a android.intent.action.MAIN \
+        -c android.intent.category.LAUNCHER";
     let shell = |command: &str| format!("-t 7 shell {command}");
     for (app, named) in [
         ("com.example", "com.example"),
         ("com.front", "--foreground"),
     ] {
         let stop = shell(&format!("am force-stop '{app}'"));
-        let start = shell(&format!("monkey -p '{app}' {LAUNCHER}"));
+        let start = shell(&format!("{LAUNCHER} -n '{app}/.A$B'"));
         let clear = shell(&format!("pm clear '{app}'"));
         for (args, calls) in [
             (vec!["start", named], vec![&start]),
@@ -506,10 +524,7 @@ fn says_which_app_is_in_front() {
 #[test]
 fn says_which_step_failed() {
     // The app has no icon.
-    let fixture = phone_with(
-        "",
-        "monkey() { echo '** No activities found to run, monkey aborted.'; }",
-    );
+    let fixture = phone_with("", "cmd() { echo 'No activities found'; }");
     let clear = ["app", "clear", "com.example", "--restart"];
     matches(&fixture, "app-failed.json", &mut fixture.using(&clear));
 
@@ -542,7 +557,7 @@ fn says_which_step_failed() {
 
 #[test]
 fn says_what_was_done_before_a_cancel() {
-    let fixture = phone_with("", &format!("monkey() {{ {WAIT}; }}"));
+    let fixture = phone_with("", &format!("am() {{ {WAIT}; }}"));
     let clear = ["app", "clear", "com.a", "--restart"];
     let reply = stopped_at(&fixture, &clear, "waiting");
     let details = &reply.error("CANCELED")["details"];

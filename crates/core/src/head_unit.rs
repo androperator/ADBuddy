@@ -438,15 +438,8 @@ pub fn open(adb: &Adb, device: &Device, page: Page, session: Session) -> Result<
             "The phone could not open Android Auto in Google Play.",
         ),
     };
-    apps::start_activity(adb, device, &intent, session).map_err(|error| match error.code {
-        Code::OpenFailed => Error {
-            code: Code::HeadUnitFailed,
-            message: message.into(),
-            ..error
-        }
-        .with("step", "open"),
-        _ => error,
-    })
+    let error = Error::new(Code::HeadUnitFailed, message).with("step", "open");
+    apps::start_activity(adb, device, &intent, error, session)
 }
 
 #[cfg(test)]

@@ -382,14 +382,15 @@ adbuddy app uninstall com.example.app
 | Command | What it does |
 | --- | --- |
 | `current` | Says which app is in front |
-| `start` | Starts the app as its icon does |
+| `start` | Starts the app as its icon does. Needs Android 7 or later |
 | `stop` | Stops the app at once. The device does not say whether the app is installed |
 | `restart` | Both |
 | `clear` | **Deletes all of the app's data on the device.** `--restart` starts it again |
 | `uninstall` | **Removes the app and its data** |
 
 Name the app's package, or use `--foreground` for the app in front. `uninstall` always needs the
-name, because another app can come to the front meanwhile. `data` has `device` and the `package`.
+name, because another app can come to the front meanwhile. If an app is there for several users of
+the device, such as in a work profile, `clear` clears that of the main user. `data` has `device` and the `package`.
 
 If a step fails, `details.step` names it, and `details.done` lists the steps before it that worked.
 
