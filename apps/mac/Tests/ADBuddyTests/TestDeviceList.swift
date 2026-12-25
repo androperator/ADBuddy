@@ -17,13 +17,6 @@ final class TestDeviceList: DeviceListing, @unchecked Sendable {
     var requests: [AndroidSDK] { lock.withLock { requestedSDKs } }
     var cancellations: Int { lock.withLock { canceled } }
 
-    func devices(sdk: AndroidSDK) async -> DeviceListResult {
-        lock.withLock {
-            requestedSDKs.append(sdk)
-            return latest ?? .success([])
-        }
-    }
-
     func deviceUpdates(sdk: AndroidSDK) -> AsyncStream<DeviceListResult> {
         AsyncStream { continuation in
             continuation.onTermination = { [weak self] reason in
@@ -54,19 +47,20 @@ final class TestDeviceList: DeviceListing, @unchecked Sendable {
 }
 
 extension AndroidDevice {
-    static func phone(serial: String = "serial", name: String = "Pixel 9") -> AndroidDevice {
+    static func phone(serial: String = "serial", name: String = "Pixel 9", transportID: String = "1") -> AndroidDevice {
         AndroidDevice(
             serial: serial, displayName: name, connectionState: .connected, kind: .physical,
-            model: name.replacingOccurrences(of: " ", with: "_"), product: nil, deviceCodeName: nil, transportID: "1"
+            model: name.replacingOccurrences(of: " ", with: "_"), product: nil, deviceCodeName: nil, transportID: transportID
         )
     }
 
     static func emulator(
-        serial: String = "emulator-5554", avd: String?, state: DeviceConnectionState = .connected
+        serial: String = "emulator-5554", avd: String?, state: DeviceConnectionState = .connected,
+        transportID: String = "2"
     ) -> AndroidDevice {
         AndroidDevice(
             serial: serial, displayName: avd ?? serial, connectionState: state, kind: .emulator,
-            model: "sdk_gphone64_arm64", product: nil, deviceCodeName: "emu64a", transportID: "2",
+            model: "sdk_gphone64_arm64", product: nil, deviceCodeName: "emu64a", transportID: transportID,
             avd: avd.map { RunningAVD(name: $0, path: "/avds/\($0).avd") }
         )
     }

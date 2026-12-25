@@ -6,30 +6,16 @@ public typealias ScreenRecordingResult = Result<ScreenRecordingCaptureOutput, Co
 
 /// Where the app learns which devices are connected.
 public protocol DeviceListing: Sendable {
-    func devices(sdk: AndroidSDK) async -> DeviceListResult
     /// The complete list now and after every change. A failure means that there is no list for now.
     /// The stream ends when it cannot go on; ask for a new one to try again.
     func deviceUpdates(sdk: AndroidSDK) -> AsyncStream<DeviceListResult>
-}
-
-extension DeviceListing {
-    /// Why this device can no longer be meant, or nil if it is still there.
-    ///
-    /// For whenever a person had time to answer: another emulator can get the same serial meanwhile.
-    public func problem(with device: AndroidDevice, sdk: AndroidSDK) async -> CommandLineToolError? {
-        switch await devices(sdk: sdk) {
-        case let .failure(error): error
-        case let .success(list) where list.contains(where: device.isSameConnection): nil
-        case .success: .init(message: "\(device.displayName) was disconnected or replaced. Try again.")
-        }
-    }
 }
 
 /// Where the app gets screenshots.
 public protocol ScreenshotTaking: Sendable {
     /// Saves every image that the options ask for, or none, under new names in the folder.
     func screenshot(
-        ofDevice serial: String,
+        ofDevice device: AndroidDevice,
         sdk: AndroidSDK,
         in folder: URL,
         framing: ScreenshotFramingOptions,
@@ -53,7 +39,7 @@ public protocol DeviceMirroring: Sendable {
     /// Returns once the window is closed. Cancel the task to close it. `onStarted` gets the
     /// process that has the window.
     func mirror(
-        device serial: String,
+        device: AndroidDevice,
         sdk: AndroidSDK,
         access: DeviceAccess,
         onStarted: @escaping @MainActor @Sendable (Int32) -> Void
@@ -61,7 +47,7 @@ public protocol DeviceMirroring: Sendable {
 }
 
 public struct ScreenRecordingRequest: Sendable {
-    public let serial: String
+    public let device: AndroidDevice
     public let sdk: AndroidSDK
     public let folder: URL
     public let options: ScreenRecordingOptions
@@ -70,14 +56,14 @@ public struct ScreenRecordingRequest: Sendable {
     public var access: DeviceAccess
 
     public init(
-        serial: String,
+        device: AndroidDevice,
         sdk: AndroidSDK,
         folder: URL,
         options: ScreenRecordingOptions,
         framing: ScreenRecordingFramingOptions,
         access: DeviceAccess = .control
     ) {
-        self.serial = serial
+        self.device = device
         self.sdk = sdk
         self.folder = folder
         self.options = options
@@ -196,16 +182,8 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
             .appendingPathComponent("Helpers/adbuddy").path
     }
 
-    public func devices(sdk: AndroidSDK) async -> DeviceListResult {
-        guard FileManager.default.isExecutableFile(atPath: executablePath) else {
-            return .failure(.missing)
-        }
-        let result = await runner.run(executablePath: executablePath, arguments: Self.arguments(sdk))
-        return CommandLineReply(line: result.standardOutput)?.devices ?? .failure(.stopped)
-    }
-
     public func screenshot(
-        ofDevice serial: String,
+        ofDevice device: AndroidDevice,
         sdk: AndroidSDK,
         in folder: URL,
         framing: ScreenshotFramingOptions,
@@ -215,7 +193,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
             return .failure(.missing)
         }
         // With `=`, a value that starts with a dash is still a value.
-        var arguments = ["screenshot", "--sdk=\(sdk.rootPath)", "--device=\(serial)", "--folder=\(folder.path)"]
+        var arguments = ["screenshot"] + Self.target(device, sdk) + ["--folder=\(folder.path)"]
         if framing.addsFrame { arguments.append("--frame") }
         if framing.alsoSavesOriginal { arguments.append("--original") }
         if framing.overlaysDeviceDetails { arguments.append("--label") }
@@ -260,8 +238,8 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
             .flatMap { $0.startedEmulator ?? .failure(.emulatorCommandStopped) }
     }
 
-    public func stopEmulator(serial: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError> {
-        await changeEmulator(["emulator", "stop", "--sdk=\(sdk.rootPath)", "--device=\(serial)"])
+    public func stopEmulator(_ name: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError> {
+        await changeEmulator(["emulator", "stop", "--sdk=\(sdk.rootPath)", "--", name])
     }
 
     public func deleteEmulator(_ name: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError> {
@@ -308,10 +286,10 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
     }
 
     public func headUnitStatus(
-        device serial: String?, sdk: AndroidSDK
+        device: AndroidDevice?, sdk: AndroidSDK
     ) async -> Result<HeadUnitStatus, CommandLineToolError> {
-        let device = serial.map { ["--device=\($0)"] } ?? []
-        return await reply(to: ["head-unit", "status", "--sdk=\(sdk.rootPath)"] + device, orElse: .noHeadUnitStatus)
+        let target = device.map { Self.target($0, sdk) } ?? ["--sdk=\(sdk.rootPath)"]
+        return await reply(to: ["head-unit", "status"] + target, orElse: .noHeadUnitStatus)
             .flatMap { $0.headUnitStatus ?? .failure(.noHeadUnitStatus) }
     }
 
@@ -325,40 +303,38 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
     }
 
     public func open(
-        _ page: AndroidAutoPage, onDevice serial: String, sdk: AndroidSDK, despiteLease: Bool
+        _ page: AndroidAutoPage, on device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool
     ) async -> Result<Void, CommandLineToolError> {
         await reply(
-            to: ["head-unit", "open", page.rawValue, "--sdk=\(sdk.rootPath)", "--device=\(serial)"]
-                + (despiteLease ? ["--ignore-lease"] : []),
+            to: ["head-unit", "open", page.rawValue] + Self.target(device, sdk, despiteLease: despiteLease),
             orElse: .androidAutoNotOpened
         ).flatMap(\.success)
     }
 
     public func runHeadUnit(
-        device serial: String, sdk: AndroidSDK, despiteLease: Bool, onStarted: @escaping @MainActor @Sendable () -> Void
+        device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool, onStarted: @escaping @MainActor @Sendable () -> Void
     ) async -> Result<String?, CommandLineToolError> {
         guard !Task.isCancelled else { return .success(nil) }
-        let arguments = ["head-unit", "start", "--sdk=\(sdk.rootPath)", "--device=\(serial)"]
-            + (despiteLease ? ["--ignore-lease"] : [])
+        let arguments = ["head-unit", "start"] + Self.target(device, sdk, despiteLease: despiteLease)
         return await lastReply(to: arguments, orElse: .headUnitStopped) { reply in
             if reply.windowProcess != nil { onStarted() }
         }.flatMap { $0.headUnitWarning }
     }
 
-    public func details(of serial: String, sdk: AndroidSDK) async -> Result<AndroidDeviceDetails, CommandLineToolError> {
-        await reply(to: ["device", "show"] + Self.target(serial, sdk), orElse: .noDeviceDetails)
+    public func details(of device: AndroidDevice, sdk: AndroidSDK) async -> Result<AndroidDeviceDetails, CommandLineToolError> {
+        await reply(to: ["device", "show"] + Self.target(device, sdk), orElse: .noDeviceDetails)
             .flatMap { $0.deviceDetails ?? .failure(.noDeviceDetails) }
     }
 
     public func foregroundApp(
-        on serial: String, sdk: AndroidSDK
+        on device: AndroidDevice, sdk: AndroidSDK
     ) async -> Result<AndroidForegroundApplication, CommandLineToolError> {
-        await reply(to: ["app", "current"] + Self.target(serial, sdk), orElse: .noForegroundApp)
+        await reply(to: ["app", "current"] + Self.target(device, sdk), orElse: .noForegroundApp)
             .flatMap { $0.app ?? .failure(.noForegroundApp) }
     }
 
     public func perform(
-        _ action: AndroidAppAction, on app: AndroidForegroundApplication, device serial: String, sdk: AndroidSDK,
+        _ action: AndroidAppAction, on app: AndroidForegroundApplication, device: AndroidDevice, sdk: AndroidSDK,
         despiteLease: Bool
     ) async -> Result<AndroidForegroundApplication, CommandLineToolError> {
         let command: [String] = switch action {
@@ -370,23 +346,23 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         case .uninstall: ["uninstall"]
         }
         return await reply(
-            to: ["app"] + command + Self.target(serial, sdk, despiteLease: despiteLease) + ["--", app.packageID],
+            to: ["app"] + command + Self.target(device, sdk, despiteLease: despiteLease) + ["--", app.packageID],
             orElse: .deviceCommandStopped
         ).flatMap { $0.app ?? .failure(.deviceCommandStopped) }
     }
 
     public func open(
-        _ link: AndroidDeepLink, on serial: String, sdk: AndroidSDK, despiteLease: Bool
+        _ link: AndroidDeepLink, on device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool
     ) async -> Result<Void, CommandLineToolError> {
         let package = link.targetPackageID.map { ["--package=\($0)"] } ?? []
         return await reply(
-            to: ["open-link"] + Self.target(serial, sdk, despiteLease: despiteLease) + package + ["--", link.uri],
+            to: ["open-link"] + Self.target(device, sdk, despiteLease: despiteLease) + package + ["--", link.uri],
             orElse: .deviceCommandStopped
         ).flatMap(\.success)
     }
 
     public func change(
-        _ setting: AndroidDeviceSettingAction, on serial: String, sdk: AndroidSDK, despiteLease: Bool
+        _ setting: AndroidDeviceSettingAction, on device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool
     ) async -> Result<Void, CommandLineToolError> {
         let command: [String] = switch setting {
         case .openSystemSettings: ["open-settings"]
@@ -401,22 +377,25 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         case .hideGPURenderingBars: ["set", "gpu-bars", "off"]
         }
         return await reply(
-            to: ["device"] + command + Self.target(serial, sdk, despiteLease: despiteLease), orElse: .deviceCommandStopped
+            to: ["device"] + command + Self.target(device, sdk, despiteLease: despiteLease), orElse: .deviceCommandStopped
         ).flatMap(\.success)
     }
 
     public func install(
-        _ archive: AndroidPackageArchive, on serial: String, sdk: AndroidSDK, opensApp: Bool, despiteLease: Bool
+        _ archive: AndroidPackageArchive, on device: AndroidDevice, sdk: AndroidSDK, opensApp: Bool, despiteLease: Bool
     ) async -> Result<InstalledPackage, CommandLineToolError> {
         await reply(
-            to: ["install"] + Self.target(serial, sdk, despiteLease: despiteLease) + (opensApp ? ["--open"] : [])
+            to: ["install"] + Self.target(device, sdk, despiteLease: despiteLease) + (opensApp ? ["--open"] : [])
                 + ["--", archive.fileURL.path],
             orElse: .deviceCommandStopped
         ).flatMap { $0.installedPackage ?? .failure(.deviceCommandStopped) }
     }
 
-    private static func target(_ serial: String, _ sdk: AndroidSDK, despiteLease: Bool = false) -> [String] {
-        ["--sdk=\(sdk.rootPath)", "--device=\(serial)"] + (despiteLease ? ["--ignore-lease"] : [])
+    /// The only place that names a device. The command refuses if another one has its serial by now.
+    private static func target(_ device: AndroidDevice, _ sdk: AndroidSDK, despiteLease: Bool = false) -> [String] {
+        let connection = device.transportID.map { ["--transport-id=\($0)"] } ?? []
+        return ["--sdk=\(sdk.rootPath)", "--device=\(device.serial)"] + connection
+            + (despiteLease ? ["--ignore-lease"] : [])
     }
 
     private func changeEmulator(_ arguments: [String], java: String = "") async -> Result<Void, CommandLineToolError> {
@@ -449,13 +428,13 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
     }
 
     public func mirror(
-        device serial: String,
+        device: AndroidDevice,
         sdk: AndroidSDK,
         access: DeviceAccess,
         onStarted: @escaping @MainActor @Sendable (Int32) -> Void
     ) async -> MirrorResult {
         guard !Task.isCancelled else { return .success(()) }
-        var arguments = ["mirror", "--sdk=\(sdk.rootPath)", "--device=\(serial)"]
+        var arguments = ["mirror"] + Self.target(device, sdk)
         switch access {
         case .control: break
         case .viewOnly: arguments.append("--view-only")
@@ -470,8 +449,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         _ request: ScreenRecordingRequest,
         onStage: @escaping @MainActor @Sendable (ScreenRecordingStage) -> Void
     ) async -> ScreenRecordingResult {
-        var arguments = [
-            "record", "--sdk=\(request.sdk.rootPath)", "--device=\(request.serial)",
+        var arguments = ["record"] + Self.target(request.device, request.sdk) + [
             "--folder=\(request.folder.path)",
             "--bit-rate=\(request.options.bitRateMegabitsPerSecond)",
             "--scale=\(request.options.resolution.rawValue)",
@@ -652,6 +630,7 @@ struct CommandLineReply: Sendable {
                 : done.contains("stop") ? "It was stopped before that." : nil
             // The command's own hints are for those who type commands.
             let advice = switch (error.code, details?.step) {
+            case ("DEVICE_REPLACED", _): "Choose the device again."
             case ("NO_FOREGROUND_APP", _): "Bring the app forward on the device and try again."
             case ("DEVICE_SETTING_FAILED", "read"), ("DEVICE_SETTING_FAILED", "verify"):
                 "Try changing it in Android Settings."

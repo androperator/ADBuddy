@@ -3,28 +3,28 @@ import Foundation
 /// What the app asks a connected device to tell or to do. `despiteLease` is only for after the
 /// person at this Mac was asked, as somebody else may be using the device.
 public protocol DeviceControlling: Sendable {
-    func details(of serial: String, sdk: AndroidSDK) async -> Result<AndroidDeviceDetails, CommandLineToolError>
+    func details(of device: AndroidDevice, sdk: AndroidSDK) async -> Result<AndroidDeviceDetails, CommandLineToolError>
 
     func foregroundApp(
-        on serial: String, sdk: AndroidSDK
+        on device: AndroidDevice, sdk: AndroidSDK
     ) async -> Result<AndroidForegroundApplication, CommandLineToolError>
 
     func perform(
-        _ action: AndroidAppAction, on app: AndroidForegroundApplication, device serial: String, sdk: AndroidSDK,
+        _ action: AndroidAppAction, on app: AndroidForegroundApplication, device: AndroidDevice, sdk: AndroidSDK,
         despiteLease: Bool
     ) async -> Result<AndroidForegroundApplication, CommandLineToolError>
 
     func open(
-        _ link: AndroidDeepLink, on serial: String, sdk: AndroidSDK, despiteLease: Bool
+        _ link: AndroidDeepLink, on device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool
     ) async -> Result<Void, CommandLineToolError>
 
     func change(
-        _ setting: AndroidDeviceSettingAction, on serial: String, sdk: AndroidSDK, despiteLease: Bool
+        _ setting: AndroidDeviceSettingAction, on device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool
     ) async -> Result<Void, CommandLineToolError>
 
     /// It keeps the data of an app that is there already.
     func install(
-        _ archive: AndroidPackageArchive, on serial: String, sdk: AndroidSDK, opensApp: Bool, despiteLease: Bool
+        _ archive: AndroidPackageArchive, on device: AndroidDevice, sdk: AndroidSDK, opensApp: Bool, despiteLease: Bool
     ) async -> Result<InstalledPackage, CommandLineToolError>
 }
 

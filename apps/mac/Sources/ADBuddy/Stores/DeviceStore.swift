@@ -39,14 +39,14 @@ final class DeviceStore {
     private var recordingIsSaved = Milestone()
     /// Why the last recording failed, or what went wrong with it besides frames.
     private var recordingProblem: String?
-    private var screenRecordingFeedbackTimer: Task<Void, Never>?
+    private var feedbackTimers: [String: Task<Void, Never>] = [:]
     private var appActionDeviceSerials = Set<String>()
     private var deepLinkLaunchDeviceSerials = Set<String>()
     private var deviceSettingDeviceSerials = Set<String>()
-    private var loadingDeviceDetailSerials = Set<String>()
+    private var loadingDeviceDetailIDs = Set<AndroidDevice.ID>()
 
     private(set) var devices: [AndroidDevice] = []
-    private(set) var deviceDetailsBySerial: [String: AndroidDeviceDetails] = [:]
+    private(set) var deviceDetailsByID: [AndroidDevice.ID: AndroidDeviceDetails] = [:]
     private(set) var status: DeviceDiscoveryStatus = .loading
     private(set) var resolvedSDK: AndroidSDK?
     private(set) var screenshotFeedback: ScreenshotFeedback?
@@ -56,7 +56,7 @@ final class DeviceStore {
     private(set) var appActionFeedback: AppActionFeedback?
     private(set) var foregroundAppUninstallRequest: ForegroundAppUninstallRequest?
     var isPresentingDeepLinkLauncher = false
-    private(set) var deepLinkLauncherPreferredDeviceSerial: String?
+    private(set) var deepLinkLauncherPreferredDeviceID: AndroidDevice.ID?
     private(set) var deepLinkLaunchFeedback: DeepLinkLaunchFeedback?
     private(set) var deviceSettingFeedback: DeviceSettingFeedback?
 
@@ -153,34 +153,30 @@ final class DeviceStore {
     }
 
     func deviceDetails(for device: AndroidDevice) -> AndroidDeviceDetails? {
-        deviceDetailsBySerial[device.serial]
+        deviceDetailsByID[device.id]
     }
 
     func loadDeviceDetails(for device: AndroidDevice, refresh: Bool = false) {
         guard device.isUsable,
               let resolvedSDK,
-              (refresh || deviceDetailsBySerial[device.serial] == nil),
-              loadingDeviceDetailSerials.insert(device.serial).inserted else {
+              (refresh || deviceDetailsByID[device.id] == nil),
+              loadingDeviceDetailIDs.insert(device.id).inserted else {
             return
         }
 
         Task { [weak self, control] in
-            let result = await control.details(of: device.serial, sdk: resolvedSDK)
+            let result = await control.details(of: device, sdk: resolvedSDK)
             guard let self, !Task.isCancelled else {
                 return
             }
 
-            self.loadingDeviceDetailSerials.remove(device.serial)
-            guard let now = self.devices.first(where: { $0.serial == device.serial }) else {
-                return
-            }
-            guard now.isSameConnection(as: device) else {
-                self.loadDeviceDetails(for: now)
+            self.loadingDeviceDetailIDs.remove(device.id)
+            guard self.devices.contains(where: { $0.id == device.id }) else {
                 return
             }
             switch result {
             case .success(let details):
-                self.deviceDetailsBySerial[device.serial] = details
+                self.deviceDetailsByID[device.id] = details
             case .failure(let error):
                 AppLogger.devices.error("No device details: \(error.code ?? error.message, privacy: .public)")
             }
@@ -218,7 +214,7 @@ final class DeviceStore {
 
         Task { [weak self] in
             let result = await screenshots.screenshot(
-                ofDevice: device.serial,
+                ofDevice: device,
                 sdk: resolvedSDK,
                 in: destination,
                 framing: framing,
@@ -308,7 +304,7 @@ final class DeviceStore {
         AppLogger.recording.info("Preparing screen recording")
 
         var request = ScreenRecordingRequest(
-            serial: device.serial,
+            device: device,
             sdk: resolvedSDK,
             folder: preferences.screenshotDirectory,
             options: options,
@@ -334,9 +330,8 @@ final class DeviceStore {
                     screenRecordingTask = nil
                     return
                 }
-                if let problem = await deviceList.problem(with: device, sdk: resolvedSDK) {
-                    result = .failure(problem)
-                } else if !Task.isCancelled {
+                // The app can be asked to quit while the question is open.
+                if !Task.isCancelled {
                     result = await record(request, of: device, isSaved: isSaved)
                 }
             }
@@ -451,7 +446,7 @@ final class DeviceStore {
             return
         }
         Task {
-            let result = await control.foregroundApp(on: device.serial, sdk: sdk)
+            let result = await control.foregroundApp(on: device, sdk: sdk)
             if case .success(let app) = result {
                 await use(app, sdk)
             }
@@ -465,8 +460,8 @@ final class DeviceStore {
     private func perform(
         _ action: AndroidAppAction, on app: AndroidForegroundApplication, device: AndroidDevice, sdk: AndroidSDK
     ) async {
-        let result = await leaseQuestion.asking(about: device, sdk: sdk) { [control] despiteLease in
-            await control.perform(action, on: app, device: device.serial, sdk: sdk, despiteLease: despiteLease)
+        let result = await leaseQuestion.asking(about: device) { [control] despiteLease in
+            await control.perform(action, on: app, device: device, sdk: sdk, despiteLease: despiteLease)
         }
         switch result {
         case .success(let app):
@@ -498,11 +493,7 @@ final class DeviceStore {
             return
         }
         Task {
-            if let problem = await deviceList.problem(with: request.device, sdk: sdk) {
-                failAppAction(problem)
-            } else {
-                await perform(.uninstall, on: request.application, device: request.device, sdk: sdk)
-            }
+            await perform(.uninstall, on: request.application, device: request.device, sdk: sdk)
             appActionDeviceSerials.remove(request.device.serial)
         }
     }
@@ -535,8 +526,8 @@ final class DeviceStore {
         AppLogger.deviceSettings.info("Android device setting requested")
 
         Task {
-            let result = await leaseQuestion.asking(about: device, sdk: resolvedSDK) { [control] despiteLease in
-                await control.change(action, on: device.serial, sdk: resolvedSDK, despiteLease: despiteLease)
+            let result = await leaseQuestion.asking(about: device) { [control] despiteLease in
+                await control.change(action, on: device, sdk: resolvedSDK, despiteLease: despiteLease)
             }
             deviceSettingDeviceSerials.remove(device.serial)
             switch result {
@@ -572,9 +563,9 @@ final class DeviceStore {
         }
 
         if let device, device.supportsSystemActions {
-            deepLinkLauncherPreferredDeviceSerial = device.serial
+            deepLinkLauncherPreferredDeviceID = device.id
         } else {
-            deepLinkLauncherPreferredDeviceSerial = usableDevices.first?.serial
+            deepLinkLauncherPreferredDeviceID = usableDevices.first?.id
         }
         isPresentingDeepLinkLauncher = true
     }
@@ -603,8 +594,8 @@ final class DeviceStore {
         AppLogger.deepLinks.info("Android deep link launch requested")
 
         Task {
-            let result = await leaseQuestion.asking(about: device, sdk: resolvedSDK) { [control] despiteLease in
-                await control.open(deepLink, on: device.serial, sdk: resolvedSDK, despiteLease: despiteLease)
+            let result = await leaseQuestion.asking(about: device) { [control] despiteLease in
+                await control.open(deepLink, on: device, sdk: resolvedSDK, despiteLease: despiteLease)
             }
             deepLinkLaunchDeviceSerials.remove(device.serial)
             guard let result else {
@@ -653,12 +644,15 @@ final class DeviceStore {
         if self.devices != devices {
             self.devices = devices
         }
-        let activeDeviceSerials = Set(devices.map(\.serial))
-        let currentDetails = deviceDetailsBySerial.filter { activeDeviceSerials.contains($0.key) }
-        if deviceDetailsBySerial != currentDetails {
-            deviceDetailsBySerial = currentDetails
+        let connected = Set(devices.map(\.id))
+        let currentDetails = deviceDetailsByID.filter { connected.contains($0.key) }
+        if deviceDetailsByID != currentDetails {
+            deviceDetailsByID = currentDetails
         }
-        loadingDeviceDetailSerials.formIntersection(activeDeviceSerials)
+        loadingDeviceDetailIDs.formIntersection(connected)
+        if let device = screenRecordingOptionsDevice, !connected.contains(device.id) {
+            screenRecordingOptionsDevice = nil
+        }
         if self.status != status {
             self.status = status
         }
@@ -669,12 +663,8 @@ final class DeviceStore {
 
     private func showScreenshotFeedback(_ feedback: ScreenshotFeedback) {
         screenshotFeedback = feedback
-        let timeout: Duration = feedback.isSuccess ? .seconds(4) : .seconds(8)
-
-        Task { [weak self, feedback] in
-            try? await Task.sleep(for: timeout)
-            self?.clearScreenshotFeedback(ifMatching: feedback)
-        }
+        let timeout: Duration = feedback.isSuccess ? .seconds(4) : .seconds(30)
+        after(timeout, replacing: "Screenshot") { $0.clearScreenshotFeedback(ifMatching: feedback) }
     }
 
     private func finishScreenRecording(with result: ScreenRecordingResult) {
@@ -723,12 +713,17 @@ final class DeviceStore {
     private func showScreenRecordingFeedback(_ feedback: ScreenRecordingFeedback) {
         screenRecordingFeedback = feedback
         let timeout: Duration = feedback.needsAttention ? .seconds(30) : .seconds(6)
+        after(timeout, replacing: "ScreenRecording") { $0.clearScreenRecordingFeedback(ifMatching: feedback) }
+    }
 
-        // An earlier one with the same words would take this one away too soon.
-        screenRecordingFeedbackTimer?.cancel()
-        screenRecordingFeedbackTimer = Task { [weak self, feedback] in
-            guard (try? await Task.sleep(for: timeout)) != nil else { return }
-            self?.clearScreenRecordingFeedback(ifMatching: feedback)
+    /// An earlier message with the same words would otherwise take the new one away too soon.
+    private func after(
+        _ timeout: Duration, replacing message: String, _ clear: @escaping @MainActor (DeviceStore) -> Void
+    ) {
+        feedbackTimers[message]?.cancel()
+        feedbackTimers[message] = Task { [weak self] in
+            guard (try? await Task.sleep(for: timeout)) != nil, let self else { return }
+            clear(self)
         }
     }
 
@@ -757,32 +752,20 @@ final class DeviceStore {
 
     private func showAppActionFeedback(_ feedback: AppActionFeedback) {
         appActionFeedback = feedback
-        let timeout: Duration = feedback.isSuccess ? .seconds(4) : .seconds(8)
-
-        Task { [weak self, feedback] in
-            try? await Task.sleep(for: timeout)
-            self?.clearAppActionFeedback(ifMatching: feedback)
-        }
+        let timeout: Duration = feedback.isSuccess ? .seconds(4) : .seconds(30)
+        after(timeout, replacing: "AppAction") { $0.clearAppActionFeedback(ifMatching: feedback) }
     }
 
     private func showDeepLinkLaunchFeedback(_ feedback: DeepLinkLaunchFeedback) {
         deepLinkLaunchFeedback = feedback
-        let timeout: Duration = feedback.isSuccess ? .seconds(4) : .seconds(8)
-
-        Task { [weak self, feedback] in
-            try? await Task.sleep(for: timeout)
-            self?.clearDeepLinkLaunchFeedback(ifMatching: feedback)
-        }
+        let timeout: Duration = feedback.isSuccess ? .seconds(4) : .seconds(30)
+        after(timeout, replacing: "DeepLinkLaunch") { $0.clearDeepLinkLaunchFeedback(ifMatching: feedback) }
     }
 
     private func showDeviceSettingFeedback(_ feedback: DeviceSettingFeedback) {
         deviceSettingFeedback = feedback
-        let timeout: Duration = feedback.isSuccess ? .seconds(4) : .seconds(8)
-
-        Task { [weak self, feedback] in
-            try? await Task.sleep(for: timeout)
-            self?.clearDeviceSettingFeedback(ifMatching: feedback)
-        }
+        let timeout: Duration = feedback.isSuccess ? .seconds(4) : .seconds(30)
+        after(timeout, replacing: "DeviceSetting") { $0.clearDeviceSettingFeedback(ifMatching: feedback) }
     }
 
     private func copyScreenshotToClipboardIfNeeded(at fileURL: URL) -> Bool {

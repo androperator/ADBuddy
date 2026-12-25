@@ -6,12 +6,12 @@ import Observation
 final class APKInstallationStore {
     private let backend: any DeviceControlling
     private let leaseQuestion: LeaseQuestion
-    private var activeDeviceSerials = Set<String>()
+    private var activeDeviceIDs = Set<AndroidDevice.ID>()
 
     private(set) var archive: AndroidPackageArchive?
-    private(set) var preferredDeviceSerial: String?
+    private(set) var preferredDeviceID: AndroidDevice.ID?
     var isPresentingInstaller = false
-    private(set) var deviceStates: [String: APKInstallationDeviceState] = [:]
+    private(set) var deviceStates: [AndroidDevice.ID: APKInstallationDeviceState] = [:]
     private(set) var installationDevices: [AndroidDevice] = []
     private(set) var feedback: APKInstallationFeedback?
 
@@ -24,7 +24,7 @@ final class APKInstallationStore {
     }
 
     var isInstalling: Bool {
-        !activeDeviceSerials.isEmpty
+        !activeDeviceIDs.isEmpty
     }
 
     func presentInstaller(for fileURL: URL, preferredDevice: AndroidDevice? = nil) {
@@ -51,7 +51,7 @@ final class APKInstallationStore {
         }
 
         archive = AndroidPackageArchive(fileURL: fileURL)
-        preferredDeviceSerial = preferredDevice?.serial
+        preferredDeviceID = preferredDevice?.id
         deviceStates = [:]
         installationDevices = []
         feedback = nil
@@ -64,7 +64,7 @@ final class APKInstallationStore {
             return
         }
         archive = nil
-        preferredDeviceSerial = nil
+        preferredDeviceID = nil
         deviceStates = [:]
         installationDevices = []
         isPresentingInstaller = false
@@ -101,18 +101,18 @@ final class APKInstallationStore {
         }
 
         deviceStates = Dictionary(
-            uniqueKeysWithValues: devices.map { ($0.serial, .installing) }
+            uniqueKeysWithValues: devices.map { ($0.id, .installing) }
         )
         installationDevices = devices
-        activeDeviceSerials = Set(devices.map(\.serial))
+        activeDeviceIDs = Set(devices.map(\.id))
         feedback = nil
 
         for device in devices {
             Task {
                 // Each leased device has its own holder, so each is asked about.
-                let result = await leaseQuestion.asking(about: device, sdk: sdk) { [backend] despiteLease in
+                let result = await leaseQuestion.asking(about: device) { [backend] despiteLease in
                     await backend.install(
-                        archive, on: device.serial, sdk: sdk, opensApp: openAfterInstall, despiteLease: despiteLease
+                        archive, on: device, sdk: sdk, opensApp: openAfterInstall, despiteLease: despiteLease
                     )
                 }
                 finishInstallation(result, for: device)
@@ -131,15 +131,15 @@ final class APKInstallationStore {
         _ result: Result<InstalledPackage, CommandLineToolError>?,
         for device: AndroidDevice
     ) {
-        activeDeviceSerials.remove(device.serial)
+        activeDeviceIDs.remove(device.id)
         switch result {
         case .success(let outcome):
-            deviceStates[device.serial] = .succeeded(outcome)
+            deviceStates[device.id] = .succeeded(outcome)
         case .failure(let error):
             AppLogger.apkInstallation.error("APK installation failed: \(error.code ?? error.message, privacy: .public)")
-            deviceStates[device.serial] = .failed(error.message)
+            deviceStates[device.id] = .failed(error.message)
         case nil:
-            deviceStates[device.serial] = .failed("Not installed, because the device may be in use.")
+            deviceStates[device.id] = .failed("Not installed, because the device may be in use.")
         }
 
         guard !isInstalling, let archive else {

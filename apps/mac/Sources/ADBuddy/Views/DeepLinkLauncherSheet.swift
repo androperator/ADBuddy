@@ -2,7 +2,7 @@ import SwiftUI
 
 struct DeepLinkLauncherSheet: View {
     let devices: [AndroidDevice]
-    let preferredDeviceSerial: String?
+    let preferredDeviceID: AndroidDevice.ID?
     let isLaunching: Bool
     let dismiss: () -> Void
     let launch: (AndroidDeepLink, AndroidDevice) -> Void
@@ -10,29 +10,22 @@ struct DeepLinkLauncherSheet: View {
     @FocusState private var isURIFocused: Bool
     @State private var uri = ""
     @State private var targetPackageID = ""
-    @State private var selectedDeviceSerial: String
+    @State private var selectedDeviceID: AndroidDevice.ID?
     @State private var validationMessage: String?
 
     init(
         devices: [AndroidDevice],
-        preferredDeviceSerial: String?,
+        preferredDeviceID: AndroidDevice.ID?,
         isLaunching: Bool,
         dismiss: @escaping () -> Void,
         launch: @escaping (AndroidDeepLink, AndroidDevice) -> Void
     ) {
         self.devices = devices
-        self.preferredDeviceSerial = preferredDeviceSerial
+        self.preferredDeviceID = preferredDeviceID
         self.isLaunching = isLaunching
         self.dismiss = dismiss
         self.launch = launch
-        let initialDeviceSerial: String
-        if let preferredDeviceSerial,
-           devices.contains(where: { $0.serial == preferredDeviceSerial }) {
-            initialDeviceSerial = preferredDeviceSerial
-        } else {
-            initialDeviceSerial = devices.first?.serial ?? ""
-        }
-        _selectedDeviceSerial = State(initialValue: initialDeviceSerial)
+        _selectedDeviceID = State(initialValue: DeviceSelection.initial(preferred: preferredDeviceID, in: devices))
     }
 
     var body: some View {
@@ -55,10 +48,13 @@ struct DeepLinkLauncherSheet: View {
                 GridRow {
                     Text("Device")
                         .frame(width: 104, alignment: .trailing)
-                    Picker("Device", selection: $selectedDeviceSerial) {
+                    Picker("Device", selection: $selectedDeviceID) {
+                        if selectedDevice == nil {
+                            Text("Choose a device").tag(AndroidDevice.ID?.none)
+                        }
                         ForEach(devices) { device in
                             Text(device.menuTitle)
-                                .tag(device.serial)
+                                .tag(Optional(device.id))
                         }
                     }
                     .labelsHidden()
@@ -111,20 +107,13 @@ struct DeepLinkLauncherSheet: View {
             isURIFocused = true
         }
         .onChange(of: devices) { _, devices in
-            guard !devices.contains(where: { $0.serial == selectedDeviceSerial }) else {
-                return
-            }
-            if let preferredDeviceSerial,
-               devices.contains(where: { $0.serial == preferredDeviceSerial }) {
-                selectedDeviceSerial = preferredDeviceSerial
-            } else {
-                selectedDeviceSerial = devices.first?.serial ?? ""
-            }
+            let selected = Set([selectedDeviceID].compactMap(\.self))
+            selectedDeviceID = DeviceSelection.updated(selected, preferred: preferredDeviceID, in: devices).first
         }
     }
 
     private var selectedDevice: AndroidDevice? {
-        devices.first { $0.serial == selectedDeviceSerial }
+        devices.first { $0.id == selectedDeviceID }
     }
 
     private func submit() {

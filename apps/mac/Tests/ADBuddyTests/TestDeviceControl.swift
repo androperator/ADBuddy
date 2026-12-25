@@ -6,6 +6,8 @@ import Foundation
 @MainActor
 final class TestDeviceControl: DeviceControlling {
     private(set) var requests: [String] = []
+    /// Which connection each request was for.
+    private(set) var connections: [AndroidDevice.ID] = []
     var details: Result<AndroidDeviceDetails, CommandLineToolError> = .failure(.init(message: "No details."))
     var foreground: Result<AndroidForegroundApplication, CommandLineToolError> = .success(.init(packageID: "com.front"))
     /// By serial. Whoever continues despite the lease gets past `leaseHeld`.
@@ -17,52 +19,55 @@ final class TestDeviceControl: DeviceControlling {
     static let leaseHeld = CommandLineToolError(code: "LEASE_HELD", message: "It is leased.")
 
     private func answer<Value>(
-        _ request: String, _ serial: String, _ despiteLease: Bool, _ value: Value
+        _ request: String, _ device: AndroidDevice, _ despiteLease: Bool, _ value: Value
     ) async -> Result<Value, CommandLineToolError> {
-        requests.append("\(request) on \(serial)" + (despiteLease ? " despite lease" : ""))
+        requests.append("\(request) on \(device.serial)" + (despiteLease ? " despite lease" : ""))
+        connections.append(device.id)
         while isHeld { try? await Task.sleep(for: .milliseconds(1)) }
-        guard let failure = failures[serial], !(despiteLease && failure.isAboutLease) else { return .success(value) }
+        guard let failure = failures[device.serial], !(despiteLease && failure.isAboutLease) else { return .success(value) }
         return .failure(failure)
     }
 
-    func details(of serial: String, sdk: AndroidSDK) async -> Result<AndroidDeviceDetails, CommandLineToolError> {
-        requests.append("details on \(serial)")
+    func details(of device: AndroidDevice, sdk: AndroidSDK) async -> Result<AndroidDeviceDetails, CommandLineToolError> {
+        requests.append("details on \(device.serial)")
+        connections.append(device.id)
         while isHeld { try? await Task.sleep(for: .milliseconds(1)) }
         return details
     }
 
     func foregroundApp(
-        on serial: String, sdk: AndroidSDK
+        on device: AndroidDevice, sdk: AndroidSDK
     ) async -> Result<AndroidForegroundApplication, CommandLineToolError> {
-        requests.append("foreground on \(serial)")
+        requests.append("foreground on \(device.serial)")
+        connections.append(device.id)
         return foreground
     }
 
     func perform(
-        _ action: AndroidAppAction, on app: AndroidForegroundApplication, device serial: String, sdk: AndroidSDK,
+        _ action: AndroidAppAction, on app: AndroidForegroundApplication, device: AndroidDevice, sdk: AndroidSDK,
         despiteLease: Bool
     ) async -> Result<AndroidForegroundApplication, CommandLineToolError> {
-        await answer("\(action) \(app.packageID)", serial, despiteLease, app)
+        await answer("\(action) \(app.packageID)", device, despiteLease, app)
     }
 
     func open(
-        _ link: AndroidDeepLink, on serial: String, sdk: AndroidSDK, despiteLease: Bool
+        _ link: AndroidDeepLink, on device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool
     ) async -> Result<Void, CommandLineToolError> {
-        await answer("open \(link.uri) \(link.targetPackageID ?? "")", serial, despiteLease, ())
+        await answer("open \(link.uri) \(link.targetPackageID ?? "")", device, despiteLease, ())
     }
 
     func change(
-        _ setting: AndroidDeviceSettingAction, on serial: String, sdk: AndroidSDK, despiteLease: Bool
+        _ setting: AndroidDeviceSettingAction, on device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool
     ) async -> Result<Void, CommandLineToolError> {
-        await answer("\(setting)", serial, despiteLease, ())
+        await answer("\(setting)", device, despiteLease, ())
     }
 
     func install(
-        _ archive: AndroidPackageArchive, on serial: String, sdk: AndroidSDK, opensApp: Bool, despiteLease: Bool
+        _ archive: AndroidPackageArchive, on device: AndroidDevice, sdk: AndroidSDK, opensApp: Bool, despiteLease: Bool
     ) async -> Result<InstalledPackage, CommandLineToolError> {
         await answer(
-            "install \(archive.displayName)\(opensApp ? " and open" : "")", serial, despiteLease,
-            installed[serial] ?? .installed
+            "install \(archive.displayName)\(opensApp ? " and open" : "")", device, despiteLease,
+            installed[device.serial] ?? .installed
         )
     }
 }
@@ -72,19 +77,16 @@ final class TestDeviceControl: DeviceControlling {
 final class TestLeaseAnswers {
     private(set) var questions: [String] = []
     private var answers: [String: Bool]
-    /// What is connected once the question is answered.
-    private let list: any DeviceListing
     /// What happens while the question is open.
     var meanwhile: () -> Void = {}
 
     /// By the device's name.
-    init(_ answers: [String: Bool], devices: [AndroidDevice] = [.phone()]) {
+    init(_ answers: [String: Bool]) {
         self.answers = answers
-        list = TestDeviceList(devices)
     }
 
     var question: LeaseQuestion {
-        LeaseQuestion(deviceList: list) { name, reason in
+        LeaseQuestion { name, reason in
             self.questions.append("\(name): \(reason)")
             self.meanwhile()
             return self.answers[name] ?? false

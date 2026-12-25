@@ -38,16 +38,16 @@ public enum AndroidAutoPage: String, Sendable {
 
 public protocol AndroidAutoRunning: Sendable {
     /// Changes nothing. Without a device it only looks at the SDK.
-    func headUnitStatus(device serial: String?, sdk: AndroidSDK) async -> Result<HeadUnitStatus, CommandLineToolError>
+    func headUnitStatus(device: AndroidDevice?, sdk: AndroidSDK) async -> Result<HeadUnitStatus, CommandLineToolError>
     /// Only once the person at this Mac has accepted the licenses of the Android SDK for it.
     func installHeadUnitAcceptingLicenses(with tools: EmulatorToolchain) async -> Result<Void, CommandLineToolError>
     /// Refused if somebody else has the device, unless the person at this Mac was asked.
     func open(
-        _ page: AndroidAutoPage, onDevice serial: String, sdk: AndroidSDK, despiteLease: Bool
+        _ page: AndroidAutoPage, on device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool
     ) async -> Result<Void, CommandLineToolError>
     /// Returns once the head unit is closed, with a warning if something was left behind. Cancel
     /// the task to close it. Refused as `open` is.
     func runHeadUnit(
-        device serial: String, sdk: AndroidSDK, despiteLease: Bool, onStarted: @escaping @MainActor @Sendable () -> Void
+        device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool, onStarted: @escaping @MainActor @Sendable () -> Void
     ) async -> Result<String?, CommandLineToolError>
 }
