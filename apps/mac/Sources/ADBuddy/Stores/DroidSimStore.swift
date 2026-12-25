@@ -67,6 +67,9 @@ final class DroidSimStore {
                 guard !isClosed(instance) else { return }
                 AppLogger.droidSim.error("DroidSim app is not listed: \(error.message, privacy: .public)")
                 showFeedback(.notListed(error))
+            case .leftover(let error):
+                AppLogger.droidSim.error("DroidSim app is still listed: \(error.message, privacy: .public)")
+                showFeedback(.notStopped(error))
             }
         }
         let wasClosed = isClosed(instance)

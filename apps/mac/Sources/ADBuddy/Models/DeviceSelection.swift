@@ -16,10 +16,10 @@ enum DeviceSelection {
     }
 
     /// The device that the person chose, if it is there. A phone keeps its serial when it is plugged
-    /// in again. An emulator's serial goes to the next one.
+    /// in again. An emulator's serial goes to the next one, and so can a network address.
     static func current(_ chosen: AndroidDevice?, in devices: [AndroidDevice]) -> AndroidDevice? {
         guard let chosen else { return nil }
         return devices.first { $0.id == chosen.id }
-            ?? devices.first { $0.serial == chosen.serial && $0.kind == .physical && chosen.kind == .physical }
+            ?? devices.first { $0.serial == chosen.serial && $0.kind == .physical && chosen.kind == .physical && !$0.serial.contains(":") }
     }
 }

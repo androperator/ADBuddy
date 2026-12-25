@@ -24,4 +24,6 @@ public enum DroidSimEvent: Equatable, Sendable {
     case opened(instance: String)
     /// The window works, but it is not among the connected devices.
     case unlisted(CommandLineToolError)
+    /// The window has closed, but it may still be among the connected devices.
+    case leftover(CommandLineToolError)
 }

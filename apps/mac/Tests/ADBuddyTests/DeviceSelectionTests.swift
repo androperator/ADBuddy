@@ -29,6 +29,15 @@ final class DeviceSelectionTests: XCTestCase {
         XCTAssertEqual(DeviceSelection.current(phone, in: [one, again, phone]), phone)
         XCTAssertEqual(DeviceSelection.current(phone, in: [one, again]), again)
         XCTAssertNil(DeviceSelection.current(one, in: [successor, phone]))
+        let address = AndroidDevice(
+            serial: "localhost:5555", displayName: "One", connectionState: .connected, kind: .physical, model: nil,
+            product: nil, deviceCodeName: nil, transportID: "3"
+        )
+        let next = AndroidDevice(
+            serial: "localhost:5555", displayName: "Two", connectionState: .connected, kind: .physical, model: nil,
+            product: nil, deviceCodeName: nil, transportID: "4"
+        )
+        XCTAssertNil(DeviceSelection.current(address, in: [next]))
         XCTAssertNil(DeviceSelection.current(nil, in: [phone]))
     }
 }

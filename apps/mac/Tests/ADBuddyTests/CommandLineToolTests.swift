@@ -661,6 +661,7 @@ final class CommandLineToolTests: XCTestCase {
         try write(#"""
         head -n 1 "$contract/droidsim.jsonl"
         echo '{"protocolVersion":1,"event":"warning","error":{"code":"DROIDSIM_FAILED","message":"Port taken.","details":{"step":"adbd"}}}'
+        echo '{"protocolVersion":1,"event":"warning","error":{"code":"DROIDSIM_FAILED","message":"Still there.","details":{"step":"leftover"}}}'
         echo '{"protocolVersion":1,"ok":false,"error":{"code":"DROIDSIM_FAILED","message":"The app crashed.","details":{"step":"app","reason":"crashed"}}}'
         exit 1
         """#)
@@ -668,6 +669,7 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertEqual(crashed.events, [
             .opened(instance: "adbuddy-com.example-tablet"),
             .unlisted(.init(code: "DROIDSIM_FAILED", message: "Port taken.")),
+            .leftover(.init(code: "DROIDSIM_FAILED", message: "Still there.")),
         ])
         XCTAssertThrowsError(try crashed.result.get()) {
             XCTAssertEqual($0 as? CommandLineToolError, .init(code: "DROIDSIM_FAILED", message: "The app crashed."))

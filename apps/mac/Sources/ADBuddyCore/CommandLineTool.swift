@@ -621,6 +621,8 @@ struct CommandLineReply: Sendable {
     private let line: Data
     private let event: String?
     private let failure: CommandLineToolError?
+    /// Where it failed.
+    private let step: String?
 
     /// Nil if it is not a reply at all.
     init?(line: Data) {
@@ -629,6 +631,7 @@ struct CommandLineReply: Sendable {
         guard let version = try? decoder.decode(Version.self, from: line) else { return nil }
         guard version.protocolVersion == 1 else {
             failure = .otherVersion
+            step = nil
             event = nil
             isLast = true
             return
@@ -636,6 +639,7 @@ struct CommandLineReply: Sendable {
         guard let head = try? decoder.decode(Head.self, from: line) else { return nil }
         isLast = head.ok != nil
         event = head.event
+        step = head.error?.details?.step
         failure = head.error.map { error in
             // It belongs to the app just as the command does.
             if ["MEDIA_HELPER_MISSING", "RECORDER_MISSING"].contains(error.code) {
@@ -776,7 +780,7 @@ struct CommandLineReply: Sendable {
     var droidSimEvent: DroidSimEvent? {
         switch event {
         case "started": decoded(DroidSimWindow.self).map { .opened(instance: $0.instance) }
-        case "warning": failure.map { .unlisted($0) }
+        case "warning": failure.map { step == "adbd" ? .unlisted($0) : .leftover($0) }
         default: nil
         }
     }
