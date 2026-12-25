@@ -97,13 +97,21 @@ jobs:
           path: programs
       - name: Pack
         run: packaging/package_cli.py --binaries programs --output packed --base-url http://127.0.0.1:8931
+      - name: Pack for npm
+        run: packaging/package_cli.py --binaries programs --output packed-npm --registry
       - name: Practice publishing to npm
-        run: for file in ./packed/*.tgz; do npm publish --dry-run --tag dev "$file"; done
+        run: packaging/publish_npm.py packed-npm --dry-run
       - name: Keep the packages for the install check
         uses: actions/upload-artifact@v7
         with:
           name: packed
           path: packed
+          if-no-files-found: error
+      - name: Keep the packages for npm
+        uses: actions/upload-artifact@v7
+        with:
+          name: packed-npm
+          path: packed-npm
           if-no-files-found: error
 
   install:
@@ -128,7 +136,16 @@ jobs:
         with:
           name: packed
           path: packed
+      - name: Get the packages for npm
+        uses: actions/download-artifact@v8
+        with:
+          name: packed-npm
+          path: packed-npm
       - name: Install every way with npm 11
         run: packaging/check_install.py packed --npm 11
       - name: Install every way with npm 12
         run: packaging/check_install.py packed --npm 12
+      - name: Install from a registry with npm 11
+        run: packaging/check_install.py packed-npm --npm 11
+      - name: Install from a registry with npm 12
+        run: packaging/check_install.py packed-npm --npm 12

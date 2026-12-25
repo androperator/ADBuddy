@@ -1,0 +1,152 @@
+name: Command-line tool release
+
+# Pushing a tag publishes that version. cli-v0.1.0-dev.1 becomes a GitHub prerelease, and
+# cli-v0.1.0 goes to npm and becomes a GitHub release. npm accepts packages only from a workflow
+# with this file's name: see packaging/setup_npm.py.
+on:
+  push:
+    tags: ["cli-v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      kind: ${{ steps.tag.outputs.kind }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require this version's tag
+        id: tag
+        run: packaging/check_tag.py "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+      - name: Require a commit on main
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "The tag is not on main." >&2
+            exit 1
+          fi
+
+  test:
+    needs: check
+    uses: ./.github/workflows/cli.yml
+
+  # Its own job, so that a second try publishes the same files.
+  pack:
+    name: Pack the release
+    needs: [check, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Get the tested programs
+        uses: actions/download-artifact@v8
+        with:
+          pattern: "*-{apple,unknown}-*"
+          path: programs
+      - name: Pack
+        env:
+          FOR: ${{ needs.check.outputs.kind == 'stable' && '--registry' || '' }}
+        run: packaging/package_cli.py --binaries programs --output packed $FOR
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: packed
+          if-no-files-found: error
+
+  npm:
+    name: Publish to npm
+    needs: [check, pack]
+    if: needs.check.outputs.kind == 'stable'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write  # Shows npm which workflow this is. No npm token is stored anywhere.
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: packed
+      - name: Publish
+        run: packaging/publish_npm.py packed
+
+  github:
+    name: Publish on GitHub
+    needs: [check, pack, npm]
+    # Without cancelled() here, a skipped npm job would skip this one too.
+    if: >-
+      !cancelled() && needs.pack.result == 'success' &&
+      (needs.npm.result == 'success' || needs.check.outputs.kind == 'development')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: packed
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: packaging/publish_github.sh "$GITHUB_REF_NAME" packed
+
+  # Its own job, so it can be run again without publishing again.
+  verify:
+    name: Install the release (${{ matrix.runner }})
+    needs: [check, github]
+    if: ${{ !cancelled() && needs.github.result == 'success' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel, ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install from the public files
+        env:
+          KIND: ${{ needs.check.outputs.kind }}
+        run: |
+          if [[ "$KIND" == stable ]]; then
+            packaging/check_install.py npm
+          else
+            packaging/check_install.py "https://github.com/androperator/ADBuddy/releases/download/$GITHUB_REF_NAME"
+          fi
+      - name: Check that the Mac app is still the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          echo "Latest release: $latest"
+          [[ "$latest" == v* ]]

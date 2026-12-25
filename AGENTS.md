@@ -85,9 +85,24 @@ Python 3.10 or later and Node 22.15 or later, but not 23.0 to 23.10.
 
 Only when the user asks. Raise the version in `Cargo.toml` (`0.1.0-dev.2`), run
 `cargo check` to update `Cargo.lock`, and merge that. Then push the tag `cli-v` plus the
-version on that `main` commit. The prerelease workflow tests, packs, publishes and installs
-it. If a job fails, rerun the failed jobs. Never replace the files of a published version,
-or move or delete its tag; publish the next one. Nothing publishes to npm yet.
+version on that `main` commit. The release workflow tests, packs, publishes and installs
+it. If a job fails, rerun only the failed jobs: they use the same files again. Never replace
+the files of a published version, or move or delete its tag; publish the next one.
+
+## Publishing a release to npm
+
+Only when the user asks. A version like `0.1.0`, without `-dev`, goes to npm and becomes a
+GitHub release that is not "latest". Nothing has been released this way yet.
+
+1. Raise the version as above and merge that.
+2. Before the first release only, an owner of the packages runs `npm login` and then
+   `packaging/setup_npm.py`. It publishes empty packages to claim their names and lets
+   `cli-release.yml` publish them. Look at it with `--dry-run` first. npm forgets a workflow
+   that has not published within 2 days, so do this just before the next step.
+3. Push the tag. After the first release, change the install instructions in
+   [docs/cli.md](docs/cli.md#installing) and the npm package's README.
+
+Renaming `cli-release.yml` stops npm from accepting its packages.
 
 ## How a change is built
 
