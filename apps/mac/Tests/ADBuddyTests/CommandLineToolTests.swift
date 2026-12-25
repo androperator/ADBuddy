@@ -670,7 +670,7 @@ final class CommandLineToolTests: XCTestCase {
 
         Its data was cleared before that.
 
-        ** No activities found to run, monkey aborted.
+        No activities found
         """)))
         try write("exit 3")
         let died = await tool.perform(.start, on: app, device: Self.device("S"), sdk: sdk, despiteLease: false)
