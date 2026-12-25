@@ -1,5 +1,5 @@
 /// Android apps in windows of their own, without an emulator. The windows stay when this app quits.
-public protocol DroidSimRunning: Sendable {
+protocol DroidSimRunning: Sendable {
     /// Whether this Mac has everything that DroidSim needs.
     func isDroidSimAvailable() async -> Bool
 
@@ -19,7 +19,7 @@ public protocol DroidSimRunning: Sendable {
     func stopDroidSim(instance: String) async -> Result<Void, CommandLineToolError>
 }
 
-public enum DroidSimEvent: Equatable, Sendable {
+enum DroidSimEvent: Equatable, Sendable {
     /// DroidSim runs. The app can still fail to start.
     case opened(instance: String)
     /// The window works, but it is not among the connected devices.

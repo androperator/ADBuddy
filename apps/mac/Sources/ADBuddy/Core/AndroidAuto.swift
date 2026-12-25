@@ -1,42 +1,42 @@
 import Foundation
 
 /// The Android Auto app of a device.
-public struct AndroidAutoApp: Decodable, Equatable, Sendable {
+struct AndroidAutoApp: Decodable, Equatable, Sendable {
     /// Nil if it is not installed.
-    public let version: String?
+    let version: String?
     /// What a device comes with before Google Play has updated it. It cannot be used.
-    public let isStub: Bool
+    let isStub: Bool
     /// Nil if the device does not say.
-    public let serverRunning: Bool?
+    let serverRunning: Bool?
 
-    public init(version: String?, isStub: Bool = false, serverRunning: Bool? = nil) {
+    init(version: String?, isStub: Bool = false, serverRunning: Bool? = nil) {
         self.version = version
         self.isStub = isStub
         self.serverRunning = serverRunning
     }
 
-    public var isFull: Bool { version != nil && !isStub }
+    var isFull: Bool { version != nil && !isStub }
 }
 
-public struct HeadUnitStatus: Decodable, Equatable, Sendable {
+struct HeadUnitStatus: Decodable, Equatable, Sendable {
     /// The Desktop Head Unit is in the SDK.
-    public let installed: Bool
+    let installed: Bool
     /// Nil if no device was asked about.
-    public let androidAuto: AndroidAutoApp?
+    let androidAuto: AndroidAutoApp?
 
-    public init(installed: Bool, androidAuto: AndroidAutoApp? = nil) {
+    init(installed: Bool, androidAuto: AndroidAutoApp? = nil) {
         self.installed = installed
         self.androidAuto = androidAuto
     }
 }
 
-public enum AndroidAutoPage: String, Sendable {
+enum AndroidAutoPage: String, Sendable {
     case settings
     /// Its page in Google Play.
     case store
 }
 
-public protocol AndroidAutoRunning: Sendable {
+protocol AndroidAutoRunning: Sendable {
     /// Changes nothing. Without a device it only looks at the SDK.
     func headUnitStatus(device: AndroidDevice?, sdk: AndroidSDK) async -> Result<HeadUnitStatus, CommandLineToolError>
     /// Only once the person at this Mac has accepted the licenses of the Android SDK for it.

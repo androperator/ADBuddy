@@ -1,6 +1,5 @@
 import XCTest
 @testable import ADBuddy
-@testable import ADBuddyCore
 
 final class DeviceSelectionTests: XCTestCase {
     private let one = AndroidDevice.emulator(avd: "One", transportID: "7")

@@ -8,10 +8,6 @@ let package = Package(
         .macOS(.v14),
     ],
     products: [
-        .library(
-            name: "ADBuddyCore",
-            targets: ["ADBuddyCore"]
-        ),
         .executable(
             name: "ADBuddy",
             targets: ["ADBuddy"]
@@ -21,19 +17,14 @@ let package = Package(
         .package(path: "../../helpers/mac-media"),
     ],
     targets: [
-        .target(
-            name: "ADBuddyCore",
-            path: "Sources/ADBuddyCore"
-        ),
         .executableTarget(
             name: "ADBuddy",
-            dependencies: ["ADBuddyCore"],
             path: "Sources/ADBuddy"
         ),
         .testTarget(
             name: "ADBuddyTests",
             dependencies: [
-                "ADBuddy", "ADBuddyCore",
+                "ADBuddy",
                 .product(name: "MediaFraming", package: "mac-media"),
             ],
             path: "Tests/ADBuddyTests"

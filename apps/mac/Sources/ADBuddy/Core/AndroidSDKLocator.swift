@@ -1,28 +1,28 @@
 import Foundation
 
-public struct AndroidSDK: Equatable, Sendable {
-    public let rootPath: String
-    public let adbPath: String
-    public let source: AndroidSDKSource
+struct AndroidSDK: Equatable, Sendable {
+    let rootPath: String
+    let adbPath: String
+    let source: AndroidSDKSource
 
-    public init(rootPath: String, adbPath: String, source: AndroidSDKSource) {
+    init(rootPath: String, adbPath: String, source: AndroidSDKSource) {
         self.rootPath = rootPath
         self.adbPath = adbPath
         self.source = source
     }
 }
 
-public enum AndroidSDKSource: Equatable, Sendable {
+enum AndroidSDKSource: Equatable, Sendable {
     case androidHome
     case androidSDKRoot
     case standardLocation
 }
 
-public enum AndroidSDKFailure: Equatable, Sendable {
+enum AndroidSDKFailure: Equatable, Sendable {
     case sdkNotFound
     case adbNotFound
 
-    public var title: String {
+    var title: String {
         switch self {
         case .sdkNotFound:
             "Android SDK Not Found"
@@ -31,7 +31,7 @@ public enum AndroidSDKFailure: Equatable, Sendable {
         }
     }
 
-    public var detail: String {
+    var detail: String {
         switch self {
         case .sdkNotFound:
             "Set ANDROID_HOME or ANDROID_SDK_ROOT, or install the Android SDK in ~/Library/Android/sdk."
@@ -41,18 +41,18 @@ public enum AndroidSDKFailure: Equatable, Sendable {
     }
 }
 
-public enum AndroidSDKResolution: Equatable, Sendable {
+enum AndroidSDKResolution: Equatable, Sendable {
     case found(AndroidSDK)
     case unavailable(AndroidSDKFailure)
 }
 
-public struct AndroidSDKLocator: Sendable {
+struct AndroidSDKLocator: Sendable {
     private let environment: [String: String]
     private let homeDirectoryPath: String
     private let pathExists: @Sendable (String) -> Bool
     private let isExecutable: @Sendable (String) -> Bool
 
-    public init(
+    init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         homeDirectoryPath: String = FileManager.default.homeDirectoryForCurrentUser.path,
         pathExists: @escaping @Sendable (String) -> Bool = { path in
@@ -68,7 +68,7 @@ public struct AndroidSDKLocator: Sendable {
         self.isExecutable = isExecutable
     }
 
-    public func resolve() -> AndroidSDKResolution {
+    func resolve() -> AndroidSDKResolution {
         var foundSDKDirectory = false
 
         for candidate in candidates {

@@ -1,7 +1,6 @@
 import Foundation
 import XCTest
 @testable import ADBuddy
-@testable import ADBuddyCore
 
 final class EmulatorCreationTests: XCTestCase {
     private let profile = EmulatorHardwareProfile(id: "tv_720p", name: "Television", manufacturer: "Google", tag: "android-tv")

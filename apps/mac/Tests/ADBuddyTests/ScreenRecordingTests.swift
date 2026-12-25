@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import ADBuddyCore
+@testable import ADBuddy
 
 final class ScreenRecordingTests: XCTestCase {
     func testCopiedRecordingFeedbackIncludesClipboardDetail() {

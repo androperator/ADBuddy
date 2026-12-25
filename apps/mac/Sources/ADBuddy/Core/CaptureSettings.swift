@@ -2,33 +2,33 @@ import Foundation
 
 /// How captures are made if nobody says otherwise. `adbuddy` keeps them in a file, so that agents
 /// which use its MCP server get what was chosen in the app.
-public struct CaptureSettings: Decodable, Equatable, Sendable {
-    public struct Screenshot: Decodable, Equatable, Sendable {
-        public var frame = false
-        public var keepOriginal = false
-        public var halfSize = false
+struct CaptureSettings: Decodable, Equatable, Sendable {
+    struct Screenshot: Decodable, Equatable, Sendable {
+        var frame = false
+        var keepOriginal = false
+        var halfSize = false
         /// Also for framed recordings.
-        public var label = false
+        var label = false
     }
 
-    public struct Recording: Decodable, Equatable, Sendable {
+    struct Recording: Decodable, Equatable, Sendable {
         /// Megabits per second.
-        public var bitRate = 8
+        var bitRate = 8
         /// Percent of the screen's own size.
-        public var scale = 100
-        public var showTaps = false
-        public var frame = false
+        var scale = 100
+        var showTaps = false
+        var frame = false
     }
 
     /// The usual one if there is none.
-    public var folder: String?
-    public var screenshot = Screenshot()
-    public var recording = Recording()
+    var folder: String?
+    var screenshot = Screenshot()
+    var recording = Recording()
 
-    public init() {}
+    init() {}
 
     /// The options of `adbuddy settings set` that turn the other settings into these.
-    public func changes(from other: Self) -> [String] {
+    func changes(from other: Self) -> [String] {
         func option<Value: Equatable>(_ name: String, _ value: KeyPath<Self, Value>, _ text: (Value) -> String) -> String? {
             self[keyPath: value] == other[keyPath: value] ? nil : "--\(name)=\(text(self[keyPath: value]))"
         }
@@ -47,9 +47,9 @@ public struct CaptureSettings: Decodable, Equatable, Sendable {
     }
 }
 
-public typealias CaptureSettingsResult = Result<CaptureSettings, CommandLineToolError>
+typealias CaptureSettingsResult = Result<CaptureSettings, CommandLineToolError>
 
-public protocol CaptureSettingsKeeping: Sendable {
+protocol CaptureSettingsKeeping: Sendable {
     func captureSettings() async -> CaptureSettingsResult
     /// Changes what the options name, and leaves alone what others changed meanwhile.
     func changeCaptureSettings(_ options: [String]) async -> CaptureSettingsResult

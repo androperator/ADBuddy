@@ -2,7 +2,7 @@ import Foundation
 
 /// What the app asks a connected device to tell or to do. `despiteLease` is only for after the
 /// person at this Mac was asked, as somebody else may be using the device.
-public protocol DeviceControlling: Sendable {
+protocol DeviceControlling: Sendable {
     func details(of device: AndroidDevice, sdk: AndroidSDK) async -> Result<AndroidDeviceDetails, CommandLineToolError>
 
     func foregroundApp(
@@ -29,30 +29,30 @@ public protocol DeviceControlling: Sendable {
 }
 
 /// An app that was installed. Whether it was also opened is another matter.
-public enum InstalledPackage: Equatable, Sendable {
+enum InstalledPackage: Equatable, Sendable {
     case installed
     case opened
     /// Why.
     case notOpened(String)
 }
 
-public struct AndroidPackageArchive: Equatable, Sendable, Identifiable {
-    public let fileURL: URL
+struct AndroidPackageArchive: Equatable, Sendable, Identifiable {
+    let fileURL: URL
 
-    public init(fileURL: URL) {
+    init(fileURL: URL) {
         self.fileURL = fileURL
     }
 
-    public var id: String {
+    var id: String {
         fileURL.path
     }
 
-    public var displayName: String {
+    var displayName: String {
         fileURL.lastPathComponent
     }
 }
 
-public enum AndroidAppAction: CaseIterable, Equatable, Sendable {
+enum AndroidAppAction: CaseIterable, Equatable, Sendable {
     case start
     case forceStop
     case restart
@@ -60,7 +60,7 @@ public enum AndroidAppAction: CaseIterable, Equatable, Sendable {
     case clearDataAndRestart
     case uninstall
 
-    public var displayName: String {
+    var displayName: String {
         switch self {
         case .start:
             "Start App"
@@ -77,7 +77,7 @@ public enum AndroidAppAction: CaseIterable, Equatable, Sendable {
         }
     }
 
-    public var completedDescription: String {
+    var completedDescription: String {
         switch self {
         case .start:
             "Started"
@@ -95,19 +95,19 @@ public enum AndroidAppAction: CaseIterable, Equatable, Sendable {
     }
 }
 
-public struct AndroidForegroundApplication: Equatable, Sendable {
-    public let packageID: String
+struct AndroidForegroundApplication: Equatable, Sendable {
+    let packageID: String
 
-    public init(packageID: String) {
+    init(packageID: String) {
         self.packageID = packageID
     }
 }
 
-public struct AndroidDeepLink: Equatable, Sendable {
-    public let uri: String
-    public let targetPackageID: String?
+struct AndroidDeepLink: Equatable, Sendable {
+    let uri: String
+    let targetPackageID: String?
 
-    public init?(uri: String, targetPackageID: String? = nil) {
+    init?(uri: String, targetPackageID: String? = nil) {
         let trimmedURI = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedURI.isEmpty,
               !trimmedURI.contains(where: \.isWhitespace),
@@ -131,7 +131,7 @@ public struct AndroidDeepLink: Equatable, Sendable {
     }
 }
 
-public enum AndroidDeviceSettingAction: CaseIterable, Equatable, Sendable {
+enum AndroidDeviceSettingAction: CaseIterable, Equatable, Sendable {
     case openSystemSettings
     case toggleDarkTheme
     case enableDarkTheme
@@ -143,7 +143,7 @@ public enum AndroidDeviceSettingAction: CaseIterable, Equatable, Sendable {
     case showGPURenderingBars
     case hideGPURenderingBars
 
-    public var completedDescription: String {
+    var completedDescription: String {
         switch self {
         case .openSystemSettings:
             "Android Settings opened"

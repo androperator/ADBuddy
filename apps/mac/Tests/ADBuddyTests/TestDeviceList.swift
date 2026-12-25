@@ -1,5 +1,5 @@
 import Foundation
-@testable import ADBuddyCore
+@testable import ADBuddy
 
 /// A device list that says what the test tells it to.
 final class TestDeviceList: DeviceListing, @unchecked Sendable {

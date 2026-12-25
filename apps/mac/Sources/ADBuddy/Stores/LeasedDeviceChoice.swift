@@ -1,4 +1,3 @@
-import ADBuddyCore
 import AppKit
 
 /// What to do about a device that somebody else has leased.

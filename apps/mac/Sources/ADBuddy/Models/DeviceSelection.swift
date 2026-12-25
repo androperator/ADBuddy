@@ -1,4 +1,3 @@
-import ADBuddyCore
 
 /// Which devices a sheet has selected while devices come and go.
 ///

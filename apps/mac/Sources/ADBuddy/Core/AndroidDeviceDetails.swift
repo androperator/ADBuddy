@@ -1,13 +1,13 @@
 import Foundation
 
-public struct AndroidDeviceDetails: Equatable, Sendable {
-    public let androidVersion: String
-    public let apiLevel: String
-    public let screen: AndroidDeviceScreen?
-    public let languageIdentifier: String?
-    public let displays: [AndroidDeviceDisplay]
+struct AndroidDeviceDetails: Equatable, Sendable {
+    let androidVersion: String
+    let apiLevel: String
+    let screen: AndroidDeviceScreen?
+    let languageIdentifier: String?
+    let displays: [AndroidDeviceDisplay]
 
-    public init(
+    init(
         androidVersion: String,
         apiLevel: String,
         screen: AndroidDeviceScreen? = nil,
@@ -21,15 +21,15 @@ public struct AndroidDeviceDetails: Equatable, Sendable {
         self.displays = displays
     }
 
-    public var displayText: String {
+    var displayText: String {
         "Android \(androidVersion) / API \(apiLevel)"
     }
 
-    public var screenshotOverlayText: String {
+    var screenshotOverlayText: String {
         displayText
     }
 
-    public var languageDisplayText: String? {
+    var languageDisplayText: String? {
         guard let languageIdentifier else {
             return nil
         }
@@ -39,12 +39,12 @@ public struct AndroidDeviceDetails: Equatable, Sendable {
     }
 }
 
-public struct AndroidDeviceScreen: Equatable, Sendable {
-    public let physicalPixelSize: AndroidDisplaySize
-    public let dpSize: AndroidDisplaySize
-    public let usesDisplayOverride: Bool
+struct AndroidDeviceScreen: Equatable, Sendable {
+    let physicalPixelSize: AndroidDisplaySize
+    let dpSize: AndroidDisplaySize
+    let usesDisplayOverride: Bool
 
-    public init?(
+    init?(
         physicalPixelSize: AndroidDisplaySize,
         logicalPixelSize: AndroidDisplaySize? = nil,
         logicalDensityDPI: Int,
@@ -67,14 +67,14 @@ public struct AndroidDeviceScreen: Equatable, Sendable {
         self.usesDisplayOverride = usesDisplayOverride
     }
 
-    public var displayText: String {
+    var displayText: String {
         let overrideDetail = usesDisplayOverride ? " (display override)" : ""
         return "\(physicalPixelSize.width) × \(physicalPixelSize.height) px · \(dpSize.width) × \(dpSize.height) dp\(overrideDetail)"
     }
 }
 
 /// One of several screens that are built into a device.
-public struct AndroidDeviceDisplay: Equatable, Sendable {
-    public let id: String
-    public let screen: AndroidDeviceScreen
+struct AndroidDeviceDisplay: Equatable, Sendable {
+    let id: String
+    let screen: AndroidDeviceScreen
 }

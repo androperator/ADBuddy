@@ -1,5 +1,5 @@
 import Foundation
-@testable import ADBuddyCore
+@testable import ADBuddy
 
 /// Gives these answers in turn, and keeps what it was asked for.
 actor TestScreenshots: ScreenshotTaking {

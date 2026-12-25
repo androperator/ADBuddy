@@ -1,6 +1,5 @@
 import XCTest
 @testable import ADBuddy
-@testable import ADBuddyCore
 
 final class ProcessRunnerTests: XCTestCase {
     /// Without its home folder or the person's Android settings, a program looks in the wrong places.

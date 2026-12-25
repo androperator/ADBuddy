@@ -1,21 +1,21 @@
 import Foundation
 import SwiftUI
 
-public struct AndroidDevice: Equatable, Identifiable, Sendable {
-    public let serial: String
-    public let displayName: String
-    public let connectionState: DeviceConnectionState
-    public let kind: AndroidDeviceKind
-    public let model: String?
-    public let product: String?
-    public let deviceCodeName: String?
-    public let transportID: String?
+struct AndroidDevice: Equatable, Identifiable, Sendable {
+    let serial: String
+    let displayName: String
+    let connectionState: DeviceConnectionState
+    let kind: AndroidDeviceKind
+    let model: String?
+    let product: String?
+    let deviceCodeName: String?
+    let transportID: String?
     /// Which AVD an emulator runs, once it has said so.
-    public let avd: RunningAVD?
+    let avd: RunningAVD?
     /// The DroidSim instance behind this unit, when its ADB endpoint names one.
-    public let droidSimInstance: String?
+    let droidSimInstance: String?
 
-    public init(
+    init(
         serial: String,
         displayName: String,
         connectionState: DeviceConnectionState,
@@ -41,36 +41,36 @@ public struct AndroidDevice: Equatable, Identifiable, Sendable {
 
     /// A connection to a device. Emulators use the same serials again, but never this pair, unless
     /// the adb server restarts.
-    public struct ID: Hashable, Sendable {
-        public let serial: String
-        public let transportID: String?
+    struct ID: Hashable, Sendable {
+        let serial: String
+        let transportID: String?
     }
 
-    public var id: ID {
+    var id: ID {
         ID(serial: serial, transportID: transportID)
     }
 
-    public var isUsable: Bool {
+    var isUsable: Bool {
         connectionState.isUsable
     }
 
     /// DroidSim runs one app without Android's system services, so most
     /// ADB shell actions are unsupported or hang there.
-    public var supportsSystemActions: Bool {
+    var supportsSystemActions: Bool {
         isUsable && kind != .droidSim
     }
 
-    public var menuTitle: String {
+    var menuTitle: String {
         displayName.count <= 30 ? displayName : String(displayName.prefix(27)) + "..."
     }
 }
 
 /// The AVD behind a running emulator.
-public struct RunningAVD: Equatable, Sendable {
-    public let name: String
-    public let path: String
+struct RunningAVD: Equatable, Sendable {
+    let name: String
+    let path: String
 
-    public init(name: String, path: String) {
+    init(name: String, path: String) {
         self.name = name
         self.path = path
     }
@@ -78,18 +78,18 @@ public struct RunningAVD: Equatable, Sendable {
 
 extension [AndroidDevice] {
     /// The ready emulators, by the name of the AVD each one runs.
-    public var runningVirtualDevices: [String: AndroidDevice] {
+    var runningVirtualDevices: [String: AndroidDevice] {
         let running = filter { $0.kind == .emulator && $0.isUsable }
         return Dictionary(running.compactMap { device in device.avd.map { ($0.name, device) } }) { $1 }
     }
 }
 
-public enum AndroidDeviceKind: Equatable, Sendable {
+enum AndroidDeviceKind: Equatable, Sendable {
     case physical
     case emulator
     case droidSim
 
-    public var symbolName: String {
+    var symbolName: String {
         switch self {
         case .physical:
             "cable.connector"
@@ -101,7 +101,7 @@ public enum AndroidDeviceKind: Equatable, Sendable {
     }
 }
 
-public enum DeviceConnectionState: Equatable, Sendable {
+enum DeviceConnectionState: Equatable, Sendable {
     case connected
     case unauthorized
     case offline
@@ -110,7 +110,7 @@ public enum DeviceConnectionState: Equatable, Sendable {
     case sideload
     case unknown(String)
 
-    public init(adbValue: String) {
+    init(adbValue: String) {
         switch adbValue.lowercased() {
         case "device":
             self = .connected
@@ -129,14 +129,14 @@ public enum DeviceConnectionState: Equatable, Sendable {
         }
     }
 
-    public var isUsable: Bool {
+    var isUsable: Bool {
         if case .connected = self {
             return true
         }
         return false
     }
 
-    public var displayName: String {
+    var displayName: String {
         switch self {
         case .connected:
             "Connected"
@@ -155,7 +155,7 @@ public enum DeviceConnectionState: Equatable, Sendable {
         }
     }
 
-    public var tint: Color {
+    var tint: Color {
         switch self {
         case .connected:
             .green

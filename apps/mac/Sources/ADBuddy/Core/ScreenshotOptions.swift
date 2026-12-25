@@ -1,17 +1,17 @@
 import Foundation
 
-public struct ScreenshotFramingOptions: Equatable, Sendable {
-    public static let disabled = ScreenshotFramingOptions(
+struct ScreenshotFramingOptions: Equatable, Sendable {
+    static let disabled = ScreenshotFramingOptions(
         addsFrame: false,
         alsoSavesOriginal: false,
         overlaysDeviceDetails: false
     )
 
-    public let addsFrame: Bool
-    public let alsoSavesOriginal: Bool
-    public let overlaysDeviceDetails: Bool
+    let addsFrame: Bool
+    let alsoSavesOriginal: Bool
+    let overlaysDeviceDetails: Bool
 
-    public init(
+    init(
         addsFrame: Bool,
         alsoSavesOriginal: Bool,
         overlaysDeviceDetails: Bool = false
@@ -22,22 +22,22 @@ public struct ScreenshotFramingOptions: Equatable, Sendable {
     }
 }
 
-public struct ScreenshotOutputOptions: Equatable, Sendable {
-    public static let standard = ScreenshotOutputOptions(alsoSavesFiftyPercentCopy: false)
+struct ScreenshotOutputOptions: Equatable, Sendable {
+    static let standard = ScreenshotOutputOptions(alsoSavesFiftyPercentCopy: false)
 
-    public let alsoSavesFiftyPercentCopy: Bool
+    let alsoSavesFiftyPercentCopy: Bool
 
-    public init(alsoSavesFiftyPercentCopy: Bool) {
+    init(alsoSavesFiftyPercentCopy: Bool) {
         self.alsoSavesFiftyPercentCopy = alsoSavesFiftyPercentCopy
     }
 }
 
-public struct ScreenshotCaptureOutput: Equatable, Sendable {
-    public let primaryFileURL: URL
-    public let originalFileURL: URL?
-    public let fiftyPercentFileURL: URL?
+struct ScreenshotCaptureOutput: Equatable, Sendable {
+    let primaryFileURL: URL
+    let originalFileURL: URL?
+    let fiftyPercentFileURL: URL?
 
-    public init(
+    init(
         primaryFileURL: URL,
         originalFileURL: URL?,
         fiftyPercentFileURL: URL? = nil
@@ -47,7 +47,7 @@ public struct ScreenshotCaptureOutput: Equatable, Sendable {
         self.fiftyPercentFileURL = fiftyPercentFileURL
     }
 
-    public var savedFileURLs: [URL] {
+    var savedFileURLs: [URL] {
         [originalFileURL, primaryFileURL, fiftyPercentFileURL].compactMap { $0 }
     }
 }
