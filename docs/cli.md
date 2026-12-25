@@ -36,13 +36,13 @@ Only `app`, `device`, `emulator`, `head-unit`, `install`, `lease`, `mirror`, `op
 To build it, install [Rust](https://rustup.rs) and run `cargo build --release` in this
 repository. The program is `target/release/adbuddy`.
 
-Development builds, once there are any, are
+Development builds are
 [prereleases on GitHub](https://github.com/androperator/ADBuddy/releases) tagged
 `cli-v` and their version. They are not on npm or Homebrew. To install one with npm,
 which needs Node 22.15 or later, but not 23.0 to 23.10:
 
 ```sh
-version=0.1.0-dev.1
+version=0.1.0-dev.2
 npm install --global --allow-remote=all \
   "https://github.com/androperator/ADBuddy/releases/download/cli-v$version/adbuddy-$version.tgz"
 ```
