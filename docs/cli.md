@@ -214,6 +214,8 @@ Emulators use the same serials again. If somebody chose a device a while ago, ad
 `--transport-id` with its `transportId` from [`adbuddy devices`](#devices). If another device, or
 a new connection of the same one, has the serial by then, the result is `DEVICE_REPLACED` and
 nothing is done. All commands with `--device` take it, except `emulator stop` and `lease check`.
+It needs `--device` too. If two connected devices share a serial, `mirror`, `record` and commands
+that change something may still refuse, as their tools know only the serial.
 
 - `data` has `device` (`{serial, kind}`), `output`, `display`, `width`, `height`, `bytes`,
   `diagnosticBytes`, `original`, `halfSize` and `frame`. The size is that of the image in

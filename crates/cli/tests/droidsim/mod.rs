@@ -452,6 +452,17 @@ esac
         );
         let expected = format!("adbuddy-{}.v-1-phone", sim.package);
         assert_eq!(lines[0]["data"]["instance"], expected);
+
+        // The Mac app names the SDK that it uses, with or without build tools.
+        let file = format!("{name}.apk");
+        fs::create_dir(sim.fixture.path("bare-sdk")).unwrap();
+        let bare = sim.fixture.path("bare-sdk").display().to_string();
+        let output = sim.command(&["open", &file, "--sdk", &bare]).output();
+        let (_, lines) = said(output.unwrap());
+        assert_eq!(lines[0]["data"]["instance"], expected);
+        let gone = format!("{bare}/gone");
+        sim.does(&["open", &file, "--sdk", &gone])
+            .error("ANDROID_SDK_TOOL_MISSING");
     }
 
     #[test]

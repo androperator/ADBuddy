@@ -166,10 +166,11 @@ impl DroidSim {
         // Named after its package, the app finds its data again when it is reopened.
         let app = match install::read(file, choice, host, session) {
             Ok((package, _)) => package,
-            // An SDK is not needed for more than the name, unless somebody named one.
+            // An SDK is not needed for more than the name. One that is not there is a mistake.
             Err(error)
                 if error.code == Code::ApkInvalid
-                    || error.code == Code::AndroidSdkToolMissing && choice.sdk.is_none() =>
+                    || error.code == Code::AndroidSdkToolMissing
+                        && choice.sdk.as_ref().is_none_or(|sdk| sdk.is_dir()) =>
             {
                 file.file_stem()
                     .map(|it| it.to_string_lossy().into_owned())
