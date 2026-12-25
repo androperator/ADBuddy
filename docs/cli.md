@@ -532,6 +532,8 @@ Prints the newest entries of a device's log, and ends. With `--follow` or `--for
 
   Only `slowReader` has a `count`. Some losses cannot be seen: Android limits how much it keeps for
   each part of the system, and skips entries if its connection to the computer is too slow.
+- While nobody reads its output, it goes on and waits, for as long as the output is open. After it
+  has ended, it waits 10 seconds at most, and then gives up without a last line, with exit code 1.
 - It ends after `--for`, when it is interrupted, or when a pipe that is its input closes. `ended`
   is `timeLimit` or `requested`. The time of `--for` begins after the past entries.
 

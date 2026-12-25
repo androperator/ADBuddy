@@ -7,7 +7,7 @@ use adbuddy_core::{Code, Error, Result};
 use serde_json::{Value, json};
 
 use crate::args::{LogLevel, LogcatArgs};
-use crate::reply::{self, Stream, Unread};
+use crate::reply::{self, Patient, Stream, Unread};
 use crate::target::{self, Prepared};
 
 const DROIDSIM: &str = "DroidSim keeps no log that adb can read.";
@@ -81,12 +81,13 @@ fn follow(args: &LogcatArgs, what: &Follow) -> std::result::Result<Result<Value>
 }
 
 fn tell(of: &Prepared, update: Update) -> std::result::Result<(), Unread> {
+    let reply = Patient(of.cancel);
     match update {
         Update::Connected { is_installed } => {
             let data = json!({ "device": of.device_data(), "packageInstalled": is_installed });
-            reply::tell("connected", data)
+            reply.tell("connected", data)
         }
-        Update::Entries(entries) => reply::tell("entries", json!({ "entries": entries })),
+        Update::Entries(entries) => reply.tell("entries", json!({ "entries": entries })),
         Update::Gap(gap) => {
             let (reason, count) = match gap {
                 Gap::SlowReader(count) => ("slowReader", Some(count)),
@@ -94,8 +95,8 @@ fn tell(of: &Prepared, update: Update) -> std::result::Result<(), Unread> {
                 Gap::Restarted => ("restarted", None),
                 Gap::ClockChanged => ("clockChanged", None),
             };
-            reply::tell("gap", json!({ "reason": reason, "count": count }))
+            reply.tell("gap", json!({ "reason": reason, "count": count }))
         }
-        Update::Disconnected(error) => reply::tell_passing_error("disconnected", &error),
+        Update::Disconnected(error) => reply.tell_passing_error("disconnected", &error),
     }
 }
