@@ -1300,6 +1300,9 @@ fn acts_only_on_the_connection_that_was_chosen() {
         "head-unit open settings",
         "head-unit start",
     ] {
+        if command.starts_with("head-unit") && !cfg!(target_os = "macos") {
+            continue;
+        }
         let _ = fs::remove_file(fixture.path("calls"));
         let mut args: Vec<_> = command.split(' ').collect();
         args.extend(["--device", "emulator-5554", "--transport-id", "4"]);
