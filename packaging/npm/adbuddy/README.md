@@ -1,8 +1,8 @@
 # adbuddy
 
-Work with Android devices from scripts and coding agents: find phones and emulators, reserve
-one for yourself, start and stop emulators, install and control apps, and take screenshots.
-Commands print JSON.
+Work with Android devices from scripts and coding agents: find phones and emulators,
+start and stop emulators, install and control apps, and take screenshots. On a Mac with Apple
+silicon, agents can also reserve a device for themselves. Commands print JSON.
 
 [Install it](https://github.com/androperator/ADBuddy/blob/main/docs/cli.md#installing), then:
 

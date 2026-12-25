@@ -11,7 +11,8 @@ function fail(code, message, hint, details) {
   process.exit(1);
 }
 
-if (!process.execve) {
+const isSupported = ["darwin", "linux"].includes(platform) && ["arm64", "x64"].includes(arch);
+if (isSupported && !process.execve) {
   fail(
     "NODE_TOO_OLD",
     `adbuddy cannot start with Node ${process.versions.node}.`,
@@ -23,7 +24,6 @@ let path;
 try {
   path = binaryPath();
 } catch (error) {
-  const isSupported = ["darwin", "linux"].includes(platform) && ["arm64", "x64"].includes(arch);
   const hint = isSupported
     ? "Install adbuddy again without --omit=optional. With npm 12, add --allow-remote=all to install a development build."
     : "adbuddy runs only on macOS and Linux, on arm64 and x64.";

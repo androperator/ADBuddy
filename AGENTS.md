@@ -79,7 +79,7 @@ tests use temporary folders, never the account's own `~/.androperator/devices`. 
 also covers Intel Macs and both kinds of Linux, and installs the packages it builds.
 
 After changing `packaging`, run `python3 packaging/tests/test_packaging.py`. It needs
-Python 3.10 or later and Node 22.15 or later.
+Python 3.10 or later and Node 22.15 or later, but not 23.0 to 23.10.
 
 ## Publishing a development build
 

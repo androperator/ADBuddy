@@ -87,6 +87,8 @@ class LauncherTests(Temporary):
         preload = self.folder / "other.mjs"
         for change, code, words in (
             ('Object.defineProperty(process, "platform", { value: "win32" });', "BINARY_NOT_INSTALLED", "only on macOS"),
+            ('Object.defineProperty(process, "platform", { value: "win32" }); process.execve = undefined;',
+             "BINARY_NOT_INSTALLED", "only on macOS"),
             ("process.execve = undefined;", "NODE_TOO_OLD", "Use Node 22.15"),
         ):
             preload.write_text(change)
@@ -159,6 +161,7 @@ class PackingTests(Temporary):
                         self.assertEqual((manifest["os"], manifest["cpu"]), ([system], [arch]))
         self.assertEqual({file.name for file in self.output.iterdir()}, files)
         self.assertEqual(launcher["optionalDependencies"], downloads)
+        self.assertEqual(launcher["engines"], {"node": "^22.15 || >=23.11"})  # They have process.execve.
         self.assertNotIn("scripts", launcher)
         subprocess.run(["shasum", "-a", "256", "-c", "SHA256SUMS"], cwd=self.output, check=True, capture_output=True)
 
