@@ -52,7 +52,7 @@ Pick a phone, tablet, foldable, watch, TV, or another available device type. Cho
 
 Manage existing emulators alongside your connected devices. Start, stop, cold boot, or find their files without opening Android Studio.
 
-*Emulator creation and deletion require Node.js 24+. [Setup details →](apps/mac/docs/usage.md#create-and-manage-emulators)*
+*[Setup details →](apps/mac/docs/usage.md#create-and-manage-emulators)*
 
 ## Pretty Android emulator icons and names
 
@@ -86,7 +86,7 @@ brew install --cask androperator/tap/adbuddy
 
 Update Homebrew installations with `brew upgrade --cask androperator/tap/adbuddy`.
 
-Requires **macOS 14 or newer**. Emulator creation and deletion also need **Node.js 24+** and the SDK's emulator tools. Emulator appearance tweaks need **Node.js 22+**. [Setup, preferences, and workflow details →](apps/mac/docs/usage.md)
+Requires **macOS 14 or newer**. Emulator creation needs the SDK's command-line tools. Emulator appearance tweaks need **Node.js 22+**. [Setup, preferences, and workflow details →](apps/mac/docs/usage.md)
 
 ## Build and contribute
 
@@ -104,6 +104,6 @@ The [project architecture](docs/architecture.md) covers the repository layout an
 
 [Apache 2.0](LICENSE). Copyright © 2026 Action Launcher Pty Ltd.
 
-Bundled components retain their own licenses. See the [recording backend notices](apps/mac/docs/recording-backend.md), [emulator helper provenance](apps/mac/vendor/emulator/README.md), and [emulator appearance tweaks attribution](apps/mac/vendor/emulator-tweaks/README.md).
+Bundled components retain their own licenses. See the [recording backend notices](apps/mac/docs/recording-backend.md) and the [emulator appearance tweaks attribution](apps/mac/vendor/emulator-tweaks/README.md).
 
 Written by clankers. Engineered by [@chrismlacy](https://x.com/chrismlacy).

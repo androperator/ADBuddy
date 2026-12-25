@@ -208,8 +208,7 @@ for variant in arm64 x86_64 universal; do
 </plist>
 PLIST
 
-  "$ROOT_DIR/scripts/prepare_emulator_backend.sh" "$APP_CONTENTS"
-  python3 "$ROOT_DIR/scripts/sign_emulator_helper.py" "$APP_CONTENTS" "$SIGNING_IDENTITY"
+  "$ROOT_DIR/scripts/prepare_emulator_tweaks.sh" "$APP_CONTENTS"
   python3 "$ROOT_DIR/scripts/sign_emulator_tweaks.py" "$APP_CONTENTS" "$SIGNING_IDENTITY"
   "$ROOT_DIR/scripts/prepare_recording_backend.sh" "$APP_CONTENTS" "$variant"
   "$ROOT_DIR/scripts/prepare_command_line.sh" "$APP_CONTENTS" "$variant"

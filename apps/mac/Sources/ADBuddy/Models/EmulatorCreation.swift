@@ -1,12 +1,7 @@
 import ADBuddyCore
 import Foundation
 
-struct EmulatorHardwareProfile: Decodable, Identifiable, Equatable, Sendable {
-    let id: String
-    let name: String
-    let manufacturer: String?
-    let tag: String?
-
+extension EmulatorHardwareProfile {
     var hardwareType: EmulatorHardwareType {
         let tag = tag ?? ""
         if tag.hasPrefix("android-automotive") { return .automotive }
@@ -42,18 +37,14 @@ enum EmulatorHardwareType: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
-struct EmulatorSystemImage: Decodable, Identifiable, Equatable, Sendable {
-    let id: String
-    let platform: String
-    let apiLevel: Int?
-    let tag: String
-    let abi: String
-    let description: String
-    let installed: Bool
-
-    var title: String {
-        "\(platform.replacingOccurrences(of: "android-", with: "API ")) · \(displayName)"
+extension EmulatorSystemImage {
+    /// Such as `36`, or `35-ext15` with an extension level, which `apiLevel` leaves out.
+    var platform: String {
+        let parts = id.split(separator: ";")
+        return parts.count > 1 ? parts[1].replacingOccurrences(of: "android-", with: "") : apiLevel
     }
+
+    var title: String { "API \(platform) · \(displayName)" }
 
     var displayName: String {
         // SDK catalog descriptions can contain progress output instead of a name.
@@ -67,19 +58,15 @@ struct EmulatorSystemImage: Decodable, Identifiable, Equatable, Sendable {
         if tag.contains("tablet") { name += " · Tablet" }
         return name
     }
-
 }
 
-struct EmulatorCreationRequest: Sendable {
-    let name: String
-    let profile: EmulatorHardwareProfile
-    let image: EmulatorSystemImage
-    let storageGB: Int
+struct EmulatorCreationError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
 
-    var arguments: [String] {
-        ["create", name, "--profile", profile.id, "--image", image.id, "--storage-size", "\(storageGB)G"]
-    }
-
+extension EmulatorCreationRequest {
     func validate(existingNames: Set<String>) throws {
         guard name.range(of: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$", options: .regularExpression) != nil else {
             throw EmulatorCreationError("Use 1–80 letters, numbers, underscores, dots or hyphens; start with a letter or number.")
@@ -116,7 +103,12 @@ enum EmulatorImageSelection {
             }
         }.sorted {
             if $0.installed != $1.installed { return $0.installed }
-            if $0.apiLevel != $1.apiLevel { return ($0.apiLevel ?? -1) > ($1.apiLevel ?? -1) }
+            // A preview can have a name instead of a number, and comes last.
+            let isNumber = ($0.apiLevel.first?.isNumber == true, $1.apiLevel.first?.isNumber == true)
+            if isNumber.0 != isNumber.1 { return isNumber.0 }
+            if $0.apiLevel != $1.apiLevel {
+                return $0.apiLevel.compare($1.apiLevel, options: .numeric) == .orderedDescending
+            }
             return $0.id.localizedStandardCompare($1.id) == .orderedDescending
         }
     }

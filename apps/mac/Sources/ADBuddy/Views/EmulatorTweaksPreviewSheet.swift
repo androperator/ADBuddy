@@ -28,7 +28,7 @@ struct EmulatorTweaksPreviewSheet: View {
                     preview("with", tag: "pretty", color: .green, filename: "emulator-app-switcher-after",
                             description: "Distinct tablet, phone and watch icons with the selected phone labeled Pixel_9.")
                 }
-                Text("Applies to compatible emulators started from ADBuddy. Restart running emulators to see the change. ADBuddy retries with the stock launcher if the customized launch fails.")
+                Text("Applies to compatible emulators started from ADBuddy. Restart running emulators to see the change. If a customized emulator fails to start, ADBuddy starts the stock one when that is safe.")
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }.padding(.horizontal, 24).padding(.bottom, 20)

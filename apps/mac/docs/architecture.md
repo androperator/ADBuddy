@@ -85,17 +85,15 @@ DeviceStore -> MediaNotificationService -> macOS notification center
 AppPreferences -> recording destination and options -> CommandLineTool -> bundled adbuddy record -> scrcpy and adbuddy-media
 DeviceStore -> DeviceMirrorStore -> CommandLineTool -> bundled adbuddy mirror -> standalone scrcpy window
 DeviceStore discovery by serial -> LogcatWindowView -> LogcatStore
-DeviceStore changes -> EmulatorStore -> AndroidEmulatorService
-EmulatorStore -> AndroidEmulatorService -> Emulator executable -> standalone Emulator window
-EmulatorStore -> AndroidEmulatorService -> adb emulator-console commands
+DeviceStore changes -> EmulatorStore -> which emulators run
+EmulatorStore -> CommandLineTool -> bundled adbuddy avds -> AVDs, their leases and disk use
+EmulatorStore -> CommandLineTool -> bundled adbuddy emulator and lease recover -> standalone Emulator window
 DroidSimStore -> DroidSimService -> android-cli apksim -> app window and ADB endpoint
-EmulatorStore -> EmulatorLeaseControl -> bundled helper -> shared emulator leases
 DeviceStore -> AndroidDeepLinkService -> adb activity manager ACTION_VIEW intent
 DeviceStore -> AndroidDeviceSettingsService -> adb system settings and properties
 DeviceStore devices -> APKInstallationStore -> APKInstallationService -> adb install
 APKInstallationService -> Android SDK aapt2 -> APK package and launcher metadata
 DeviceStore devices -> AndroidDeviceDetailsService -> adb system properties
-EmulatorStore virtual devices -> AndroidVirtualDeviceDetailsService -> AVD and SDK metadata
 LogcatStore -> LogcatService -> StreamingProcessRunner -> adb logcat
 ```
 
@@ -172,36 +170,25 @@ presentation state without inspecting processes itself.
 
 The device-row contextual menus use narrow GUI-side services to copy a
 connected device serial as plain text or reveal a matched or installed
-emulator's local AVD directory in Finder. The directory resolver follows the
-Android Emulator's AVD search order: `ANDROID_AVD_HOME`, `ANDROID_USER_HOME/avd`,
-then `~/.android/avd`.
+emulator's local AVD directory in Finder.
 
-`AndroidEmulatorService` asks the SDK's `emulator` executable for
-`-list-avds`, then starts a selected AVD through a short-lived foreground
-process launch with a fixed argument array. Quick Boot uses `-avd <name>`, Cold
-Boot adds `-no-snapshot-load`, and an explicitly confirmed reset adds
-`-wipe-data`. It resolves a running AVD through the ADB emulator-console
-`avd name` command and stops it with `adb -s <serial> emu kill`. It must not
-use Android Studio flags that hide or embed the Emulator window. Once launched,
-the Android Emulator owns its window and Dock presence independently of
-ADBuddy.
+The app starts, stops, wipes and deletes emulators only through
+[`adbuddy emulator`](../../../docs/cli.md#emulator), and lists them with
+[`adbuddy avds`](../../../docs/cli.md#avds). The command decides about
+[leases](../../../docs/leases.md) under their lock, so what the app shows about them is
+only for display. `EmulatorStore` keeps to these rules:
 
-`EmulatorLeaseControl` decides, for each action, who starts and stops emulators.
-On Apple silicon with `~/.androperator/devices/fleet.lock` present, it returns a
-`GuardedEmulatorService` that runs the bundled helper's `start`, `stop` and `lease`
-commands through `EmulatorHelperClient`. The helper checks leases and changes the
-emulator under one lock, so ADBuddy's own reading of the leases is only for display.
-When the helper refuses, fails or cannot run, the action fails with an explanation;
-nothing falls back to the SDK tools. Elsewhere `AndroidEmulatorService` acts directly.
-`EmulatorStore` requires the control as an argument so that tests cannot reach the
-real records by default.
-
-A guarded start returns after Android has booted. The app shows the emulator as
-running as soon as ADB lists it. A customized copy of the emulator is passed as
-`EMULATOR_PATH`; the stock emulator is tried once only if the helper reports that
-the customized one exited, left nothing behind, and was not simply closed. The store rereads leases when the
-records' names or modification times change, checked on the five-second poll, and after
-any refusal. A failed reading keeps the last labels and is tried again after 30 seconds.
+- AVDs, their settings and leases are read every five seconds and after every refusal. Disk
+  use takes longer to read, so it is measured every 30 seconds and when there is a new AVD.
+- An emulator is running if the device list has it. A start only lasts until the command
+  answers, and an emulator that is slow to start goes on without it.
+- **Clear Leftover Lease** appears only where the list calls a lease `recoverable`. The command
+  still refuses if the emulator turns out to be in use.
+- A customized copy of the emulator is another SDK for the command. The stock emulator is tried
+  once, and only if the command says that the customized one ended by itself and left nothing
+  behind. Wiping always uses the stock one.
+- Decisions depend on codes and fields of the answer, never on its text.
+- Stopping an emulator ends the interest in its start, which fails then.
 
 Screenshots and recordings are named after the device's name in the list, which is the AVD
 name for an emulator that gave one. The serial remains the ADB target.
@@ -440,48 +427,33 @@ waits for its mirrors to close on normal quit.
 The command refuses a device that somebody else has leased. The app then asks the person
 at the Mac, and runs it again with `--view-only` or `--ignore-lease` as they choose.
 
-## Emulator creation prototype
+## Emulator creation
 
 `EmulatorCreationWindowController` presents one native, closable **Create Android Emulator**
 window with a fresh `EmulatorCreationStore` each time it opens. It opens at the
 top center of the main window, constrained to that display’s usable area. `EmulatorCreationView`
 presents the form. Closing is disabled while creation is in progress.
-`EmulatorCreationService` calls the bundled JavaScript helper using external Node through `ProcessRunner`
-with fixed argument arrays and explicit SDK/Java environment. It checks Node 24+,
-protocol version 1, package identity and catalog capabilities, decodes typed JSON,
-and verifies creation returns the requested AVD name and existence. On Apple silicon
-it also requires the `lease` capability, so deletion always respects leases.
-Emulator discovery remains native.
 
-`EmulatorHelperInvocation` resolves explicit Settings overrides first and otherwise
-uses `Contents/Resources/Emulator/package/dist/cli.js`. It never searches for
-helpers on PATH or in neighboring checkouts. Node is external, discovered through
-PATH, Homebrew, Volta and nvm, or selected through its explicit override. Missing or incompatible overrides fail without
-fallback. Settings displays the validated active version and paths, and successful
-checks log the same details. Overrides persist through `AppPreferences`.
-The helper receives the same SDK root and ADB executable as normal app operations.
-Command-line tools are resolved as a pair from the selected SDK, preferring
-`cmdline-tools/latest` and then the newest executable versioned pair. The creation
-window reports the selected SDK and missing tools with installation instructions.
-Java uses its explicit override, inherited JAVA_HOME, or Android Studio's runtime
-in system or user Applications. With the bundled helper, ADBuddy reads the
-system image catalog directly from sdkmanager so carriage-return progress lines
-cannot obscure a package heading. An explicitly selected helper continues to
-provide its own image catalog.
-See [bundle provenance](../vendor/emulator/README.md) for immutable helper bytes,
-published package integrity, source revision and license notices.
+The store gets device profiles and system images from `adbuddy emulator profiles` and
+`images`: installed images first, so that they can be used while the rest loads. `EmulatorImageSelection`
+picks those that suit the device and this Mac's processor.
 
-Creation refuses replacement, uses accepted licenses only, and refreshes discovery
-on success or failure. No helper progress stream or cancellation guarantee is
-assumed; the sheet remains open during an operation. ADBuddy must remain running.
+An image that is not installed is downloaded with `adbuddy emulator install-image --accept-licenses`.
+That accepts the licenses of the Android SDK, so the store asks first, through `imageToLicense`,
+and needs the ID of the very image that the person agreed to. Only
+`installSystemImageAcceptingLicenses` passes the option. Then `adbuddy emulator create` makes the
+AVD. It refuses a name that is taken. If it fails, the image stays, and trying again asks nothing.
+
+A Java home folder from Settings is passed on as `JAVA_HOME`. Without one the command looks for
+`JAVA_HOME` and Android Studio's Java by itself.
 
 ## Emulator tweaks integration
 
 `EmulatorTweaksSettingsSection` owns presentation and signing acknowledgment;
 `EmulatorTweaksStore` serializes operations and reports state; `EmulatorTweaksService`
 resolves the pinned archive, verifies SHA-256, extracts a temporary command installation,
-and executes Node with a literal argument array through ProcessRunner. Shared Node
-resolution is independent of custom creation-helper overrides. CLI status JSON is
+and executes Node with a literal argument array through ProcessRunner. `NodeLocator` finds Node,
+which nothing else in the app needs. CLI status JSON is
 decoded to a typed model. The CLI owns SDK validation, locking, backups and patching.
 
 The npm archive is bundled intact to preserve native asset hashes and signatures
@@ -490,45 +462,29 @@ copies the installed naming runtime into its own durable backup generation.
 
 ## Android Auto Desktop Head Unit
 
-`DesktopHeadUnitStore` owns app-scoped setup and one cancellable DHU session.
-`AndroidAutoConfigurationView` presents installation, phone selection, setup
-guidance and Start/Stop actions inside `EmulatorCreationView`, selected through
-its device-type picker. The creation window receives the shared session store. The store uses `EmulatorCreationService` and the same
-explicit SDK, Node, Java and helper selection as emulator creation, requiring
-the helper's `dhu` capability. Normal app quit awaits session cleanup.
+`DesktopHeadUnitStore` owns the one head unit session of the app. `AndroidAutoConfigurationView`
+shows it, inside `EmulatorCreationView` and in a window of its own that opens from a device's menu.
 
-The helper installs `extras;google;auto`, checks the SDK executable and starts
-DHU in its package directory so adjacent libraries resolve. It selects the ADB
-serial, allocates a free host port to device port 5277 and removes only that
-forward after exit or interruption. ProcessRunner cancels the CLI with SIGTERM;
-the CLI terminates its DHU child and awaits forwarding cleanup. A process
-session does not prove an Android Auto handshake.
+The store reaches the command through `AndroidAutoRunning`:
 
-Android Auto launches run through `DesktopHeadUnitInputProtection` using a
-per-process macOS policy inherited by the Node helper and DHU. It denies raw
-HID control and HID device clients, plus direct access to the user and system
-permission brokers. This prevents the installed DHU 2.0 SDL implementation
-from requesting Input Monitoring while opening its HID manager. The GUI app
-remains unsandboxed for SDK discovery; other helper commands are unaffected.
-If protection is unavailable or rejected, launch fails without an unrestricted
-retry. Google's SDK binary and signature are unchanged. Normal window input
-uses Cocoa rather than raw HID access. New direct microphone permission
-requests are also blocked; live voice input remains unverified.
+| Command | Use |
+| --- | --- |
+| `adbuddy head-unit status` | Whether the SDK has the head unit, and what the selected device has |
+| `adbuddy head-unit open` | Opens Android Auto's settings or its Google Play page on the device |
+| `adbuddy head-unit install` | Downloads the head unit. The view asks about the licenses first |
+| `adbuddy head-unit start` | Runs it until its window closes, or until the task is canceled |
 
+- It checks the device again right before it starts. A stub, a missing app or a server that
+  certainly does not run prevents that. An answer that the device does not give does not.
+- If somebody else has leased the device, the store asks before it starts the head unit or opens
+  something on the device. There is no view-only choice.
+- If the device does not answer, the store asks about the SDK alone.
+- An answer about a device that is no longer selected is dropped. A message stays during automatic
+  checks, until the person checks again or chooses another device.
+- Both windows show the same selected device, which stays the session's while that runs. Closing a
+  window does not end the session.
+- Quitting cancels the session and waits for it, so that the command can close the port to the
+  device. A running session does not prove that Android Auto has connected.
 
-`AndroidAutoDeviceSetupService` checks the selected device's Android Auto package
-version and its listening TCP socket on port 5277 using resolved ADB. Stub or
-missing packages require a Google Play update; a confirmed stopped server blocks
-Start. Restricted socket inspection is reported as unknown rather than stopped.
-The store repeats the check before launch, and ignores stale device-check results
-after selection changes. Device setup actions open the official Play listing or
-Android Auto settings through explicit ADB argument arrays. A process closing
-does not prove a successful projection session; the UI describes closure or
-disconnection and gives recovery guidance.
-
-
-`AndroidAutoWindowController` hosts the existing readiness view for connected-device
-actions. `DesktopHeadUnitStore.selectedSerial` is shared with Create Emulator so
-two open controls cannot display another device's readiness. Selection stays on
-the session owner while active. The controls window has no process ownership;
-closing it retains the session, and reopening it preserves diagnostics.
+The command keeps the head unit from watching the keyboard and the mouse. See
+[`head-unit`](../../../docs/cli.md#head-unit).

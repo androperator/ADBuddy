@@ -13,15 +13,14 @@ struct EmulatorMenuContent: View {
                 Text("No Android Virtual Devices")
             } else {
                 ForEach(emulatorStore.virtualDevices) { virtualDevice in
-                    let leaseState = emulatorStore.leaseStates[virtualDevice.name]
                     Button {
                         AppLogger.emulator.info("Android Emulator selected from launcher menu")
                         // Only the main window can say why an emulator did not start.
                         emulatorStore.start(virtualDevice, onFailure: presentMainWindow)
                     } label: {
                         Text(verbatim: virtualDevice.name)
-                        if let leaseState {
-                            Text(verbatim: leaseState.label())
+                        if let lease = virtualDevice.lease {
+                            Text(verbatim: lease.label())
                         }
                     }
                 }

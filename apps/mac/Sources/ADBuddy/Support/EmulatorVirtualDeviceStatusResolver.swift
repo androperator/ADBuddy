@@ -16,30 +16,18 @@ enum EmulatorVirtualDeviceStatusResolver {
 
     static func reconciledVirtualDevices(
         _ virtualDevices: [AndroidVirtualDevice],
-        runningDevices: [String: AndroidDevice]
+        runningDevices: [String: AndroidDevice],
+        starting: Set<String> = []
     ) -> [AndroidVirtualDevice] {
         virtualDevices.map { virtualDevice in
-            if let device = runningDevices[virtualDevice.name] {
-                if case .stopping = virtualDevice.status {
-                    return virtualDevice
-                }
-                return AndroidVirtualDevice(
-                    name: virtualDevice.name,
-                    status: .running(device),
-                    deviceDetails: virtualDevice.deviceDetails
-                )
+            var updated = virtualDevice
+            switch (virtualDevice.status, runningDevices[virtualDevice.name]) {
+            case (.stopping, _?), (.starting, nil): break
+            case (_, let device?): updated.status = .running(device)
+            // After one that ended, another start can still be under way.
+            case (_, nil): updated.status = starting.contains(virtualDevice.name) ? .starting : .stopped
             }
-
-            switch virtualDevice.status {
-            case .starting:
-                return virtualDevice
-            case .stopped, .running, .stopping:
-                return AndroidVirtualDevice(
-                    name: virtualDevice.name,
-                    status: .stopped,
-                    deviceDetails: virtualDevice.deviceDetails
-                )
-            }
+            return updated
         }
     }
 }

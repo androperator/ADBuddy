@@ -1,6 +1,7 @@
 //! The SDK's system images and device profiles, as `sdkmanager` and `avdmanager` list them.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -23,6 +24,8 @@ pub struct Tools {
     sdkmanager: Result<PathBuf>,
     /// The Java they run with. Without one they look for it themselves.
     java_home: Option<PathBuf>,
+    /// The SDK to work on, if that need not be the one that `sdkmanager` is in.
+    root: Option<PathBuf>,
 }
 
 impl Tools {
@@ -32,6 +35,16 @@ impl Tools {
             avdmanager: find("avdmanager"),
             sdkmanager: find("sdkmanager"),
             java_home: java_home(host, Path::new("/Applications")),
+            root: None,
+        }
+    }
+
+    /// Has `sdkmanager` work on this SDK.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn on(self, sdk: PathBuf) -> Self {
+        Self {
+            root: Some(sdk),
+            ..self
         }
     }
 
@@ -40,7 +53,13 @@ impl Tools {
     }
 
     fn sdkmanager(&self) -> Result<Command> {
-        self.command(&self.sdkmanager)
+        let mut command = self.command(&self.sdkmanager)?;
+        if let Some(sdk) = &self.root {
+            let mut root = OsString::from("--sdk_root=");
+            root.push(sdk);
+            command.arg(root);
+        }
+        Ok(command)
     }
 
     fn command(&self, program: &Result<PathBuf>) -> Result<Command> {
@@ -162,6 +181,21 @@ pub fn install(
         let message = "Installing a system image accepts the licenses of the Android SDK.";
         return Err(failed(message.into()));
     }
+    let output = fetch(tools, image, session, failed)?;
+    if !is_installed()? {
+        let message = format!("sdkmanager ended without installing {image}.");
+        return Err(failed(message).with("output", tail(&output)));
+    }
+    Ok(done(true))
+}
+
+/// Accepts the SDK's licenses and has `sdkmanager` install `package`. `failed` makes the error.
+pub(crate) fn fetch(
+    tools: &Tools,
+    package: &str,
+    session: Session,
+    failed: impl Fn(String) -> Error,
+) -> Result<Output> {
     let failed = |what: String, output: &Output| failed(what).with("output", tail(output));
     let mut command = tools.sdkmanager()?;
     // Far more than there are licenses.
@@ -175,16 +209,14 @@ pub fn install(
         let message = format!("Could not accept the SDK licenses: {complaint}");
         return Err(failed(message, &output));
     }
-    let output = run(tools.sdkmanager()?.arg(image), None, session)?;
-    if let Some(complaint) = complaint(&output) {
-        let message = format!("Could not install {image}: {complaint}");
-        return Err(failed(message, &output));
+    let output = run(tools.sdkmanager()?.arg(package), None, session)?;
+    match complaint(&output) {
+        None => Ok(output),
+        Some(complaint) => {
+            let message = format!("Could not install {package}: {complaint}");
+            Err(failed(message, &output))
+        }
     }
-    if !is_installed()? {
-        let message = format!("sdkmanager ended without installing {image}.");
-        return Err(failed(message, &output));
-    }
-    Ok(done(true))
 }
 
 fn list(command: &mut Command, session: Session) -> Result<String> {
@@ -430,6 +462,7 @@ mod tests {
             avdmanager: Ok("a".into()),
             sdkmanager: Ok("s".into()),
             java_home: Some("/mine".into()),
+            root: None,
         };
         for command in [tools.avdmanager().unwrap(), tools.sdkmanager().unwrap()] {
             let java = ("JAVA_HOME".as_ref(), Some("/mine".as_ref()));

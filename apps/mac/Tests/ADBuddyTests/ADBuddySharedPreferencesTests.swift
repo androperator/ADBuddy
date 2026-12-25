@@ -21,6 +21,6 @@ final class ADBuddySharedPreferencesTests: XCTestCase {
             bundleIdentifier: "com.androperator.adbuddy", suiteName: suiteName
         )
         XCTAssertFalse(appDefaults === UserDefaults.standard)
-        XCTAssertEqual(ADBuddySharedPreferences.emulatorHelperConfiguration(userDefaults: appDefaults).javaHome, "/java")
+        XCTAssertEqual(appDefaults.string(forKey: ADBuddySharedPreferences.emulatorJavaHomeKey), "/java")
     }
 }

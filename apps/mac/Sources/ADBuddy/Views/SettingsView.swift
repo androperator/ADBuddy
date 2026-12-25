@@ -177,14 +177,12 @@ private struct ScreenshotSettingsView: View {
 
 private struct EmulatorSettingsView: View {
     @Bindable var preferences: AppPreferences
-    @State private var helperStatus = "Checking emulator tools…"
-    @State private var diagnosticDetails = ""
 
     var body: some View {
         Form {
             Section("Node.js") {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Node.js 24 or newer is required to create and delete emulators.")
+                    Text("Only the emulator appearance tweaks below need Node.js, version 22 or newer.")
                     Link("Node.js installation instructions", destination: URL(string: "https://nodejs.org/en/download")!)
                     TextField("Node executable path", text: $preferences.emulatorNodePath, prompt: Text("Find automatically"))
                     Text("Leave blank to find Node automatically. If it isn’t found, enter the full path to the node executable.")
@@ -194,9 +192,6 @@ private struct EmulatorSettingsView: View {
                     }
                 }.padding(.vertical, 4)
             }
-            Section("Status") {
-                Text(helperStatus).font(.callout)
-            }
             EmulatorTweaksSettingsSection(nodePath: preferences.emulatorNodePath)
             Section {
                 DisclosureGroup("Advanced") {
@@ -205,40 +200,11 @@ private struct EmulatorSettingsView: View {
                         TextField("Java home folder", text: $preferences.emulatorJavaHome, prompt: Text("Find automatically"))
                         Text("Usually detected from Android Studio or JAVA_HOME. Set a Java installation’s home folder only if automatic detection fails.")
                             .font(.caption).foregroundStyle(.secondary)
-                        Divider()
-                        Text("Custom emulator helper").font(.headline)
-                        TextField("Helper path", text: $preferences.emulatorHelperPath, prompt: Text("Use ADBuddy’s default"))
-                        Text("For developing the emulator helper. Enter a built @androperator/emulator project folder or its dist/cli.js file. Leave blank for normal use.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        if !diagnosticDetails.isEmpty {
-                            Divider()
-                            Text("Diagnostics").font(.headline)
-                            Text(diagnosticDetails).font(.caption).textSelection(.enabled)
-                        }
                     }.padding(.vertical, 8)
                 }
             }
         }
         .formStyle(.grouped)
         .scenePadding()
-        .task(id: [preferences.emulatorHelperPath, preferences.emulatorNodePath]) {
-            helperStatus = "Checking emulator tools…"
-            diagnosticDetails = ""
-            do {
-                let invocation = try EmulatorHelperInvocation.resolve(
-                    configuration: preferences.emulatorHelperConfiguration,
-                    sdk: AndroidSDK(rootPath: "", adbPath: "", source: .standardLocation))
-                let version = try await EmulatorCreationService(invocation: invocation).check()
-                guard !Task.isCancelled else { return }
-                helperStatus = "Node.js is ready for emulator creation."
-                diagnosticDetails = "Helper: \(version.version)\n\(invocation.script)\nNode: \(invocation.node)"
-            } catch {
-                guard !Task.isCancelled else { return }
-                helperStatus = (error as? EmulatorCreationError)?.kind == .nodeRuntime
-                    ? "Node.js 24 or newer wasn’t found or couldn’t run. Install Node.js or check the executable path above."
-                    : "The emulator helper couldn’t run. See Advanced for details."
-                diagnosticDetails = error.localizedDescription
-            }
-        }
     }
 }

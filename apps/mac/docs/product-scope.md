@@ -132,7 +132,8 @@ current product contract; they are not an outstanding implementation plan.
   the owning device row, with Show Controls and Stop Android Auto actions.
 - Keep the device-type picker and session actions visible while setup content scrolls.
   Display SDK setup progress in the footer without changing the window size.
-- Check and explicitly install Google's SDK Desktop Head Unit package without accepting licenses.
+- Check for Google's SDK Desktop Head Unit package. Download it only after the person has accepted
+  the licenses of the Android SDK for it.
 - Select a usable Android device and run one DHU session with an allocated ADB tunnel.
 - Check that the selected device has the full Android Auto app and a listening head-unit
   server before launch. Explain stub updates and server setup in the creation window,
@@ -145,6 +146,7 @@ current product contract; they are not an outstanding implementation plan.
 - Prevent the DHU from requesting system-wide keystroke access. Launch with
   per-process input protection and refuse to fall back to an unprotected launch.
 - Stop the owned session and remove its forward on DHU exit, Stop or app quit.
+- Ask before using a device that another task has leased.
 - Closing the creation window retains the session. USB accessory transport, console commands
   and custom vehicle configuration are deferred.
 
@@ -152,13 +154,11 @@ current product contract; they are not an outstanding implementation plan.
 
 - Offer **Delete Emulator…** in stopped-AVD action and contextual menus. Confirm
   the named AVD's permanent data loss, retain shared system images, and refuse
-  deletion if its state changes before confirmation. Use the bundled helper's
-  live running-device checks; disable launch while deletion is in progress and
+  deletion if its state changes before confirmation. The command checks
+  that it is not running; disable launch while deletion is in progress and
   show deletion failures in a native alert.
 - Offer a prototype **Create Android Emulator** window from the main-window toolbar.
-  Use the pinned bundled `@androperator/emulator` helper with catalog
-  capabilities and an externally installed Node.js 24+ runtime. Settings provides explicit helper,
-  Node and Java path overrides for development, with checked version and paths.
+  Use the bundled `adbuddy` command, which needs no Node.js.
 - Select a hardware type first (Phone, Tablet, Foldable, TV, Automotive, Android Auto, Wear OS,
   Desktop, XR, Glasses, or Other), then a profile from that type and a matching
   native-architecture image. AVD types come from the SDK catalog; Android Auto is always available.
@@ -168,7 +168,8 @@ current product contract; they are not an outstanding implementation plan.
 - Suggest names in the form `Nexus_10_API_37.2`, updating with device and image
   selection while preserving manually entered names. Require a unique name and
   internal-storage capacity, defaulting to 24 GB.
-  Never replace existing AVDs or accept SDK licenses automatically. Report
+  Never replace existing AVDs. Ask before downloading an image, because that accepts the SDK's
+  licenses, and link to the terms. Report
   prerequisite and license failures visibly. Offer **Create** and **Create & Start** actions, with **Create & Start** as the
   default Return-key action. Create leaves the emulator stopped; Create & Start
   launches it after successful creation. Use the red close button or Escape to cancel.
@@ -205,17 +206,11 @@ current product contract; they are not an outstanding implementation plan.
   running AVD.
 - Require an explicit confirmation before **Wipe Data and Start**, because it
   removes the AVD's installed apps and settings.
-- Start each mode with the SDK's `emulator` executable and fixed arguments:
-  `-avd <name>` for Quick Boot, `-no-snapshot-load` for Cold Boot, and
-  `-wipe-data` for a confirmed reset. Do not use Android Studio
+- Start, stop, wipe and delete AVDs only through the bundled `adbuddy` command. Do not use Android Studio
   embedded-window flags, so the Android Emulator owns its normal standalone
   macOS window and Dock presence.
-- Stop a running AVD through `adb -s <serial> emu kill`.
-- On Apple silicon, once this Mac has shared emulator lease records
-  (`~/.androperator/devices/fleet.lock`), start, stop, wipe and delete AVDs only
-  through the bundled helper. It refuses an emulator that another task holds.
-  Never fall back to the SDK tools when the helper refuses, fails or is missing.
-  Without those records, and on Intel, use the SDK tools directly.
+- On Apple silicon the command refuses an emulator that another task holds. Never fall
+  back to the SDK tools when it refuses, fails or is missing.
 - Show who holds a leased emulator and until when, on its row and in its tooltip.
   Treat holder text as untrusted: show it as one short plain line.
 - Offer **Clear Leftover Lease…**, with confirmation, only for a lease that has
@@ -441,22 +436,7 @@ scope changes, without placeholder interfaces:
 Keep the source structure focused on implemented behavior rather than
 prebuilding abstractions for these possible extensions.
 
-## Emulator helper distribution
-
-Emulator creation catalogs, confirmed deletion, and lease-checked starts and stops
-use ADBuddy's pinned bundled helper with external Node.js 24+. Settings supports explicit helper-package/compiled-CLI
-and Node executable overrides for local development, and displays the checked
-helper version and paths. Invalid or incompatible overrides report actionable
-errors without fallback. Normal launches never discover a sibling checkout or
-global helper. Android SDK tools, system images and Java remain external.
-
-### Emulator Node.js prerequisite
-
-When Node.js is missing, unusable, or older than version 24, the creation window
-shows dedicated installation guidance with a link to the official Node.js installation
-webpage. **Check Again** repeats discovery after installation, while **Choose Existing
-Node…** opens Settings for an executable override. Creation stays unavailable
-until the runtime and emulator tools pass validation.
+## Emulator appearance
 
 ### Opt-in macOS emulator appearance
 

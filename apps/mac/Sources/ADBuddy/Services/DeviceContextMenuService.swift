@@ -41,19 +41,13 @@ struct DeviceIdentifierClipboardService {
 
 @MainActor
 struct AndroidVirtualDeviceFinderRevealService {
-    private let directoryResolver: AndroidVirtualDeviceDirectoryResolver
-
-    init(directoryResolver: AndroidVirtualDeviceDirectoryResolver = AndroidVirtualDeviceDirectoryResolver()) {
-        self.directoryResolver = directoryResolver
-    }
-
-    func revealVirtualDevice(named virtualDeviceName: String) {
-        guard let directoryURL = directoryResolver.directoryURL(for: virtualDeviceName) else {
+    func reveal(_ virtualDevice: AndroidVirtualDevice) {
+        guard let path = virtualDevice.path, FileManager.default.fileExists(atPath: path) else {
             AppLogger.emulator.error("Could not locate Android Virtual Device directory")
             return
         }
 
-        NSWorkspace.shared.activateFileViewerSelecting([directoryURL])
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
         AppLogger.emulator.info("Revealed Android Virtual Device in Finder")
     }
 }

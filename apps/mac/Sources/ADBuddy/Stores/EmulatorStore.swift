@@ -50,33 +50,49 @@ enum EmulatorFeedback: Equatable {
     }
 }
 
+enum AndroidEmulatorFailure: Error, Equatable {
+    case sdkUnavailable(AndroidSDKFailure)
+    case listFailed(String)
+    /// It ended while it was starting.
+    case launchFailed(String)
+    /// It is as it was before.
+    case blocked(String)
+
+    var title: String {
+        switch self {
+        case .sdkUnavailable(let failure):
+            failure.title
+        case .listFailed:
+            "Could Not List Android Emulators"
+        case .launchFailed:
+            "Could Not Open Android Emulator"
+        case .blocked:
+            "Emulator Is Not Available"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .sdkUnavailable(let failure):
+            failure.detail
+        case .listFailed(let message), .launchFailed(let message), .blocked(let message):
+            message
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class EmulatorStore {
     private let sdkLocator: AndroidSDKLocator
     private let processRunner: any ProcessRunning
-    private let applicationLauncher: any ApplicationProcessLaunching
+    private let emulators: any EmulatorControlling
     private let appearanceSDK: (AndroidSDK) -> AndroidSDK?
-    private let leases: EmulatorLeaseControl
-    private var leaseRecords: [String: Date]?
-    private var isLoadingLeaseStates = false
-    private var leaseRetryDate = Date.distantPast
-    /// Each reading runs the helper, so a failing one is not repeated on every poll.
-    var leaseRetryDelay: TimeInterval = 30
-    /// How long a slow start may keep booting after the helper stops waiting for it.
-    var slowStartAllowance: Duration = .seconds(120)
-    private var leaseRevision = 0
-    /// Emulators refused because of an unfinished start or change, which can be cleared while it stays unfinished.
-    private var refusedNames: Set<String> = []
-    /// Who holds each emulator, by name. A failed reading keeps the last known holders and blocks nothing:
-    /// the helper decides every start and stop itself.
-    private(set) var leaseStates: [String: EmulatorLeaseState] = [:]
     var clearLeaseConfirmationVirtualDevice: AndroidVirtualDevice?
     private var pollingTask: Task<Void, Never>?
     private var diskUsageTask: Task<Void, Never>?
     private var lastDiskUsageRefresh: Date?
     private var measuredDiskUsageNames: Set<String> = []
-    private(set) var diskUsageBytes: [String: UInt64] = [:]
     private var isLoadingVirtualDevices = false
     private var connectedEmulatorDevices: [AndroidDevice] = []
     private var resolvedSDK: AndroidSDK?
@@ -90,24 +106,23 @@ final class EmulatorStore {
     var deletionError: String?
     private(set) var deletingNames: Set<String> = []
     private var discoveryRevision = UUID()
+    /// The start that decides about an emulator's status. Stopping it ends that.
     private var launchAttempts: [String: UUID] = [:]
     var wipeDataConfirmationVirtualDevice: AndroidVirtualDevice?
 
     init(
         sdkLocator: AndroidSDKLocator = AndroidSDKLocator(),
         processRunner: any ProcessRunning = ProcessRunner(),
-        applicationLauncher: any ApplicationProcessLaunching = ApplicationProcessLauncher(),
+        emulators: any EmulatorControlling = CommandLineTool(),
         appearanceSDK: @escaping (AndroidSDK) -> AndroidSDK? = { sdk in
             guard let appearance = try? EmulatorAppearanceSDK(stock: sdk), appearance.isEnabled else { return nil }
             return appearance.sdk
-        },
-        leases: EmulatorLeaseControl
+        }
     ) {
         self.sdkLocator = sdkLocator
         self.processRunner = processRunner
-        self.applicationLauncher = applicationLauncher
+        self.emulators = emulators
         self.appearanceSDK = appearanceSDK
-        self.leases = leases
     }
 
     func start() {
@@ -115,7 +130,6 @@ final class EmulatorStore {
             return
         }
         refreshVirtualDevices()
-        refreshLeaseStates()
         pollingTask = Task { [weak self] in
             while !Task.isCancelled {
                 do {
@@ -127,7 +141,6 @@ final class EmulatorStore {
                     return
                 }
                 self.refreshVirtualDevices()
-                self.refreshLeaseStates()
             }
         }
     }
@@ -197,187 +210,109 @@ final class EmulatorStore {
         refreshVirtualDevices()
     }
 
-    /// `onFailure` runs when a start through the lease helper fails, usually some time after this returns.
+    /// `onFailure` runs when a start fails, usually some time after this returns.
     func start(
         _ virtualDevice: AndroidVirtualDevice, mode: AndroidEmulatorStartMode = .quickBoot,
         onFailure: @escaping @MainActor () -> Void = {}
     ) {
         guard !deletingNames.contains(virtualDevice.name),
-              virtualDevices.first(where: { $0.id == virtualDevice.id })?.status == .stopped,
+              current(virtualDevice)?.status == .stopped,
               let sdk = resolvedSDK ?? locatedSDK else {
             return
         }
-
-        updateStatus(.starting, for: virtualDevice)
-        let privateSDK = mode == .wipeData ? nil : appearanceSDK(sdk)
-        do {
-            if let guarded = try leases.service(sdk: sdk) {
-                showFeedback(.startRequested(virtualDevice, mode))
-                launch(virtualDevice, mode: mode, using: guarded, customized: privateSDK, onFailure: onFailure)
-                return
-            }
-        } catch {
-            updateStatus(.stopped, for: virtualDevice)
-            showStartFailure(.blocked(error.localizedDescription), then: onFailure)
-            return
-        }
-        launch(virtualDevice, mode: mode, sdk: privateSDK ?? sdk, fallback: privateSDK == nil ? nil : sdk)
-    }
-
-    private func launch(
-        _ virtualDevice: AndroidVirtualDevice,
-        mode: AndroidEmulatorStartMode,
-        using guarded: GuardedEmulatorService,
-        customized: AndroidSDK?,
-        onFailure: @escaping @MainActor () -> Void
-    ) {
-        let attempt = UUID()
-        launchAttempts[virtualDevice.name] = attempt
-        Task { [weak self] in
-            var failure: Error?
-            do {
-                _ = try await guarded.start(
-                    name: virtualDevice.name, mode: mode,
-                    emulatorPath: customized.map { "\($0.rootPath)/emulator/emulator" }
-                )
-                // ADB reports it as running within a poll or two, unless it has already been closed.
-                try? await Task.sleep(for: .seconds(15))
-            } catch {
-                failure = error
-            }
-            let helperError = failure as? EmulatorCreationError
-            if helperError?.kind == .alreadyRunning, let self {
-                // Worth saying even if ADB already lists it: the wipe or cold boot did not happen.
-                showStartFailure(.blocked(helperError?.message ?? ""), then: onFailure)
-                try? await Task.sleep(for: .seconds(15))
-                failure = nil
-            } else if helperError?.code == "EMULATOR_BOOT_TIMEOUT", let self, launchAttempts[virtualDevice.name] == attempt {
-                showStartFailure(.blocked(helperError?.message ?? ""), then: onFailure)
-                try? await Task.sleep(for: slowStartAllowance)
-                failure = nil
-            }
-            guard let self, launchAttempts[virtualDevice.name] == attempt else { return }
-            launchAttempts[virtualDevice.name] = nil
-            guard virtualDevices.first(where: { $0.id == virtualDevice.id })?.status == .starting else { return }
-
-            let log = helperError?.details.log.map(Self.logTail) ?? ""
-            // Only an emulator that is known to have exited can be started again, and not one that was closed.
-            if customized != nil, let details = helperError?.details, details.exited, !details.recover, !Self.wasWorking(log) {
-                AppLogger.emulator.notice("Customized emulator failed during startup. Retrying with the stock SDK.")
-                launch(virtualDevice, mode: mode, using: guarded, customized: nil, onFailure: onFailure)
-                return
-            }
-            updateStatus(.stopped, for: virtualDevice)
-            guard let failure else { return }
-            AppLogger.emulator.error("Guarded Android Emulator start failed: \(helperError?.code ?? "unknown", privacy: .public)")
-            guard let details = helperError?.details, details.exited else {
-                showStartFailure(.blocked(explain(failure, for: virtualDevice.name)), then: onFailure)
-                return
-            }
-            let exited = EmulatorCreationError("\(virtualDevice.name) exited while it was starting.", code: helperError?.code, details: details)
-            // The helper keeps the record of a launch that ended this early, so the stock emulator cannot be tried yet.
-            let advice = customized != nil && details.recover
-                ? " If this keeps happening, restore the emulator’s appearance in Settings → Emulators." : ""
-            showStartFailure(.launchFailed("\(explain(exited, for: virtualDevice.name))\(advice)\n\n\(Self.launchFailureCause(log))"), then: onFailure)
-        }
-    }
-
-    /// The emulator writes these once it has booted, or when it is closed normally.
-    private static func wasWorking(_ log: String) -> Bool {
-        log.contains("Boot completed") || log.contains("to shutdown gracefully")
-    }
-
-    private static func logTail(_ path: String) -> String {
-        guard let file = FileHandle(forReadingAtPath: path) else { return "" }
-        defer { try? file.close() }
-        let size = (try? file.seekToEnd()) ?? 0
-        try? file.seek(toOffset: size > 16_384 ? size - 16_384 : 0)
-        return String(decoding: (try? file.read(upToCount: 16_384)) ?? Data(), as: UTF8.self)
+        showFeedback(.startRequested(virtualDevice, mode))
+        // Wiping is for an emulator that has trouble, so it takes no chances.
+        let customized = mode == .wipeData ? nil : appearanceSDK(sdk)
+        launch(virtualDevice, mode: mode, sdk: sdk, customized: customized, onFailure: onFailure)
     }
 
     private func launch(
         _ virtualDevice: AndroidVirtualDevice,
         mode: AndroidEmulatorStartMode,
         sdk: AndroidSDK,
-        fallback: AndroidSDK?
+        customized: AndroidSDK?,
+        onFailure: @escaping @MainActor () -> Void
     ) {
-        let service = emulatorService(using: sdk)
+        let name = virtualDevice.name
         let attempt = UUID()
-        launchAttempts[virtualDevice.name] = attempt
-        let result = service.start(virtualDevice, mode: mode) { [weak self] exitStatus, standardError in
-            Task { @MainActor in
-                self?.handleLaunchExit(
-                    virtualDevice, attempt: attempt, exitStatus: exitStatus,
-                    standardError: standardError, mode: mode, fallback: fallback
-                )
+        launchAttempts[name] = attempt
+        updateStatus(.starting, for: virtualDevice)
+        Task { [weak self, emulators] in
+            let result = await emulators.startEmulator(name, mode: mode, sdk: sdk, customized: customized)
+            guard let self, launchAttempts[name] == attempt else { return }
+            launchAttempts[name] = nil
+            switch result {
+            case .success(let serial):
+                // The device list can take a moment longer.
+                guard current(virtualDevice)?.status == .starting else { return }
+                updateStatus(.running(Self.device(serial: serial, avd: virtualDevice)), for: virtualDevice)
+            case .failure(let error):
+                await startFailed(virtualDevice, error, mode: mode, sdk: sdk, customized: customized, onFailure: onFailure)
             }
         }
-        switch result {
-        case .launched:
-            showFeedback(.startRequested(virtualDevice, mode))
-        case .failure where fallback != nil:
-            if let fallback { launch(virtualDevice, mode: mode, sdk: fallback, fallback: nil) }
-        case .failure(let failure):
-            launchAttempts[virtualDevice.name] = nil
-            updateStatus(.stopped, for: virtualDevice)
-            showFeedback(.failure(failure))
-        }
     }
 
-    private func handleLaunchExit(
+    private func startFailed(
         _ virtualDevice: AndroidVirtualDevice,
-        attempt: UUID,
-        exitStatus: Int32,
-        standardError: String,
+        _ error: CommandLineToolError,
         mode: AndroidEmulatorStartMode,
-        fallback: AndroidSDK?
-    ) {
-        guard launchAttempts[virtualDevice.name] == attempt else { return }
-        launchAttempts[virtualDevice.name] = nil
-        guard virtualDevices.first(where: { $0.id == virtualDevice.id })?.status == .starting else { return }
-
-        if exitStatus != 0, let fallback {
+        sdk: AndroidSDK,
+        customized: AndroidSDK?,
+        onFailure: @escaping @MainActor () -> Void
+    ) async {
+        let name = virtualDevice.name
+        AppLogger.emulator.error("Android Emulator start failed: \(error.code ?? "unknown", privacy: .public)")
+        // Only an emulator that is known to have ended can be started again, and not one that was closed.
+        if customized != nil, let end = error.earlyEnd, !end.wasUp, !end.needsClearing {
             AppLogger.emulator.notice("Customized emulator failed during startup. Retrying with the stock SDK.")
-            launch(virtualDevice, mode: mode, sdk: fallback, fallback: nil)
+            launch(virtualDevice, mode: mode, sdk: sdk, customized: nil, onFailure: onFailure)
             return
         }
-
-        updateStatus(.stopped, for: virtualDevice)
-        AppLogger.emulator.error("Android Emulator exited during startup with status \(exitStatus)")
-        let cause = Self.launchFailureCause(standardError)
-        showFeedback(.failure(.launchFailed("\(virtualDevice.name) exited with status \(exitStatus).\n\n\(cause)")))
+        if current(virtualDevice)?.status == .starting { updateStatus(.stopped, for: virtualDevice) }
+        let failure: AndroidEmulatorFailure
+        switch error.code {
+        case "EMULATOR_START_FAILED" where error.earlyEnd?.wasUp == true && error.earlyEnd?.needsClearing == false:
+            // Somebody closed its window.
+            refreshVirtualDevices()
+            return
+        case "EMULATOR_START_FAILED" where error.earlyEnd != nil:
+            let advice = customized == nil ? ""
+                : "\n\nIf this keeps happening, restore the emulator’s appearance in Settings → Emulators."
+            failure = .launchFailed(await explain(error, for: name) + advice)
+        case "EMULATOR_BOOT_TIMEOUT":
+            // It goes on by itself, and may be there by now.
+            if case .running = current(virtualDevice)?.status { return }
+            failure = .blocked("\(name) is taking a long time to start. Check its window; it appears as running when it is ready.")
+        // Without a serial it is only on its way, up or down.
+        case "EMULATOR_ALREADY_RUNNING" where mode != .quickBoot && !error.isRetryable:
+            let missed = mode == .wipeData ? "its data was not wiped" : "it was not cold booted"
+            failure = .blocked("\(error.message)\n\nSo \(missed). Stop it, then try again.")
+        default:
+            failure = .blocked(await explain(error, for: name))
+        }
+        showFeedback(.failure(failure))
+        onFailure()
     }
 
-    private static func launchFailureCause(_ standardError: String) -> String {
-        let lines = standardError.split(whereSeparator: \.isNewline)
-        let missingLibrary = lines.first(where: { $0.contains("Library not loaded:") })
-        let nodeBinary = lines.first(where: { $0.contains("Referenced from:") && $0.hasSuffix("/bin/node") })
-        let nodeLaunchError = lines.first(where: { $0.hasPrefix("Could not prepare named emulator using Node.js:") })
-        if (missingLibrary != nil && nodeBinary != nil) || nodeLaunchError != nil {
-            let diagnostic = nodeLaunchError ?? missingLibrary
-            return """
-            Emulator Tweaks could not start Node.js. In Settings → Emulator, select a working Node executable and use Repair… in the Emulator Tweaks preview, or choose Restore Original.
-
-            \(diagnostic?.trimmingCharacters(in: .whitespaces) ?? "")
-            """
-        } else if lines.contains(where: { $0.contains("Emulator naming configuration is missing or invalid") }) {
-            return "The SDK appearance launcher has lost its configuration or backup. Reinstall Android Emulator in Android Studio’s SDK Manager to restore stock launches."
-        } else {
-            let diagnostic = standardError.trimmingCharacters(in: .whitespacesAndNewlines)
-            return diagnostic.isEmpty ? "The emulator exited before connecting to ADB." : String(diagnostic.suffix(800))
-        }
+    /// Until the device list has it.
+    private static func device(serial: String, avd: AndroidVirtualDevice) -> AndroidDevice {
+        AndroidDevice(
+            serial: serial, displayName: avd.name, connectionState: .connected, kind: .emulator,
+            model: nil, product: nil, deviceCodeName: nil, transportID: nil,
+            avd: avd.path.map { RunningAVD(name: avd.name, path: $0) }
+        )
     }
 
     func requestDelete(_ virtualDevice: AndroidVirtualDevice) {
         guard deletingNames.isEmpty,
-              virtualDevices.first(where: { $0.id == virtualDevice.id })?.status == .stopped else { return }
+              current(virtualDevice)?.status == .stopped else { return }
         deleteConfirmationVirtualDevice = virtualDevice
     }
 
     func confirmDelete(_ virtualDevice: AndroidVirtualDevice) async {
         deleteConfirmationVirtualDevice = nil
         guard deletingNames.isEmpty,
-              virtualDevices.first(where: { $0.id == virtualDevice.id })?.status == .stopped else {
+              current(virtualDevice)?.status == .stopped else {
             deletionError = "The emulator is no longer stopped. Stop it before deleting."
             return
         }
@@ -388,23 +323,24 @@ final class EmulatorStore {
             discoveryRevision = UUID()
             refreshVirtualDevices()
         }
-        do {
-            guard let sdk = resolvedSDK ?? locatedSDK else { throw EmulatorCreationError("Android SDK not found.") }
-            let service = EmulatorCreationService(client: try leases.client(sdk: sdk))
-            _ = try await service.check(requiresCatalogs: false)
-            // The helper rechecks live ADB state and refuses running/offline AVDs.
-            AppLogger.emulator.info("Deleting stopped Android virtual device")
-            try await service.delete(name: virtualDevice.name)
+        guard let sdk = resolvedSDK ?? locatedSDK else {
+            deletionError = "Android SDK not found."
+            return
+        }
+        AppLogger.emulator.info("Deleting stopped Android virtual device")
+        // This looks again whether it runs.
+        switch await emulators.deleteEmulator(virtualDevice.name, sdk: sdk) {
+        case .success:
             virtualDevices.removeAll { $0.name == virtualDevice.name }
-        } catch {
-            deletionError = explain(error, for: virtualDevice.name)
-            AppLogger.emulator.error("Emulator deletion failed")
+        case .failure(let error):
+            deletionError = await explain(error, for: virtualDevice.name)
+            AppLogger.emulator.error("Emulator deletion failed: \(error.code ?? "unknown", privacy: .public)")
         }
     }
 
     func requestWipeDataAndStart(_ virtualDevice: AndroidVirtualDevice) {
         guard !deletingNames.contains(virtualDevice.name),
-              virtualDevices.first(where: { $0.id == virtualDevice.id })?.status == .stopped else {
+              current(virtualDevice)?.status == .stopped else {
             return
         }
         wipeDataConfirmationVirtualDevice = virtualDevice
@@ -420,126 +356,61 @@ final class EmulatorStore {
     }
 
     func stop(_ virtualDevice: AndroidVirtualDevice) {
-        guard case .running(let device) = virtualDevices.first(where: { $0.id == virtualDevice.id })?.status,
+        guard case .running(let device) = current(virtualDevice)?.status,
               let sdk = resolvedSDK ?? locatedSDK else {
             return
         }
 
+        // A start that still waits for Android will fail now, which is no news.
+        launchAttempts[virtualDevice.name] = nil
         updateStatus(.stopping(device), for: virtualDevice)
-        do {
-            if let guarded = try leases.service(sdk: sdk) {
-                Task { [weak self] in
-                    do {
-                        try await guarded.stop(serial: device.serial)
-                        self?.showFeedback(.stopRequested(virtualDevice))
-                    } catch {
-                        guard let self else { return }
-                        stopFailed(virtualDevice, on: device, .blocked(explain(error, for: virtualDevice.name)))
-                    }
-                }
-                return
-            }
-        } catch {
-            stopFailed(virtualDevice, on: device, .blocked(error.localizedDescription))
-            return
-        }
-        let service = emulatorService(using: sdk)
-        Task { [weak self] in
-            let result = await service.stop(device)
-            guard let self,
-                  case .stopping = self.virtualDevices.first(where: { $0.id == virtualDevice.id })?.status else {
-                return
-            }
-
+        Task { [weak self, emulators] in
+            let result = await emulators.stopEmulator(serial: device.serial, sdk: sdk)
+            guard let self else { return }
             switch result {
-            case .stopped:
-                self.showFeedback(.stopRequested(virtualDevice))
-            case .failure(let failure):
-                self.updateStatus(.running(device), for: virtualDevice)
-                self.showFeedback(.failure(failure))
+            case .success:
+                showFeedback(.stopRequested(virtualDevice))
+            case .failure(let error):
+                if case .stopping = current(virtualDevice)?.status {
+                    updateStatus(.running(device), for: virtualDevice)
+                }
+                showFeedback(.failure(.blocked(await explain(error, for: virtualDevice.name))))
+            }
+            refreshRunningStatuses()
+        }
+    }
+
+    /// The text to show, with the way to clear a leftover if the lease records offer it by now.
+    private func explain(_ error: CommandLineToolError, for name: String) async -> String {
+        if case .success(let list) = await emulators.virtualDevices(measuresDisk: false),
+           let listed = list.first(where: { $0.name == name }) {
+            if let index = virtualDevices.firstIndex(where: { $0.name == name }) { virtualDevices[index].lease = listed.lease }
+            if listed.lease?.recoverable == true {
+                return "\(error.message)\n\nIf nothing is using it, choose Clear Leftover Lease from its menu, then try again."
             }
         }
-    }
-
-    private func stopFailed(_ virtualDevice: AndroidVirtualDevice, on device: AndroidDevice, _ failure: AndroidEmulatorFailure) {
-        if case .stopping = virtualDevices.first(where: { $0.id == virtualDevice.id })?.status {
-            updateStatus(.running(device), for: virtualDevice)
-        }
-        showFeedback(.failure(failure))
-    }
-
-    /// Takes a refusal's news about the lease, which is newer than the last reading.
-    /// Returns the text to show, with the way to clear a leftover when this emulator now offers it.
-    private func explain(_ error: Error, for name: String) -> String {
-        guard let error = error as? EmulatorCreationError, error.code != nil else { return error.localizedDescription }
-        defer { rereadLeaseStates() }
-        guard error.offersClear, virtualDevices.contains(where: { $0.name == name }) else { return error.message }
-        refusedNames.insert(name)
-        let holder = error.details.holder
-        leaseStates[name] = EmulatorLeaseState(status: holder?.isStale == true ? .stale : .leftover, holder: holder)
-        return "\(error.message) If nothing is using it, choose Clear Leftover Lease from its menu, then try again."
-    }
-
-    private func rereadLeaseStates() {
-        leaseRecords = nil
-        leaseRetryDate = .distantPast
-        leaseRevision += 1
-        refreshLeaseStates()
+        return error.message
     }
 
     func requestClearLease(_ virtualDevice: AndroidVirtualDevice) {
-        guard leaseStates[virtualDevice.name]?.canClear == true else { return }
+        guard current(virtualDevice)?.lease?.recoverable == true else { return }
         clearLeaseConfirmationVirtualDevice = virtualDevice
     }
 
     func confirmClearLease(_ virtualDevice: AndroidVirtualDevice) async {
         clearLeaseConfirmationVirtualDevice = nil
         guard let sdk = resolvedSDK ?? locatedSDK else { return }
-        do {
-            // The helper rechecks the record and refuses a live lease.
-            try await leases.service(sdk: sdk)?.clearLeftovers(name: virtualDevice.name)
-            refusedNames.remove(virtualDevice.name)
-            leaseStates[virtualDevice.name] = nil
+        switch await emulators.clearLease(of: virtualDevice.name, sdk: sdk) {
+        case .success:
             // The refusal that led here no longer applies.
             if feedback?.isSuccess == false { feedback = nil }
             AppLogger.emulator.info("Cleared a leftover emulator lease")
-        } catch {
-            showFeedback(.failure(.blocked(error.localizedDescription)))
+        case .failure(let error):
+            showFeedback(.failure(.blocked("\(virtualDevice.name)’s lease was not cleared. \(error.message)")))
         }
-        rereadLeaseStates()
-    }
-
-    func refreshLeaseStates() {
-        let now = Date()
-        let resolved = leaseStates.mapValues { $0.resolved(at: now) }
-        if resolved != leaseStates { leaseStates = resolved }
-
-        let records = leases.recordsFingerprint()
-        guard records != leaseRecords, leaseRetryDate <= now, !isLoadingLeaseStates, let sdk = resolvedSDK ?? locatedSDK else { return }
-        isLoadingLeaseStates = true
-        let revision = leaseRevision
-        Task { [weak self, leases] in
-            let reading: GuardedEmulatorService.LeaseReading?
-            do {
-                reading = try await leases.service(sdk: sdk)?.readLeases() ?? .init()
-            } catch {
-                AppLogger.emulator.error("Could not read emulator leases: \(error.localizedDescription, privacy: .public)")
-                reading = nil
-            }
-            guard let self else { return }
-            isLoadingLeaseStates = false
-            // Something changed while this was being read.
-            guard revision == leaseRevision else { return refreshLeaseStates() }
-            guard let reading else {
-                leaseRetryDate = Date().addingTimeInterval(leaseRetryDelay)
-                return
-            }
-            leaseRecords = records
-            refusedNames.formIntersection(reading.unfinished)
-            var states = reading.states
-            for name in refusedNames { states[name] = EmulatorLeaseState(status: .leftover, holder: nil) }
-            if states != leaseStates { leaseStates = states }
-        }
+        // A list that was read before does not count.
+        discoveryRevision = UUID()
+        refreshVirtualDevices()
     }
 
     func windowPresentation(for virtualDevice: AndroidVirtualDevice) -> EmulatorWindowPresentation {
@@ -574,12 +445,11 @@ final class EmulatorStore {
         self.feedback = nil
     }
 
-    private func loadVirtualDevices() async -> AndroidEmulatorVirtualDeviceListResult {
+    private func loadVirtualDevices() async -> Result<[AndroidVirtualDevice], AndroidEmulatorFailure> {
         switch sdkLocator.resolve() {
         case .found(let sdk):
             resolvedSDK = sdk
-            let service = emulatorService(using: sdk)
-            return await service.listVirtualDevices()
+            return await emulators.virtualDevices(measuresDisk: false).mapError { .listFailed($0.message) }
         case .unavailable(let failure):
             return .failure(.sdkUnavailable(failure))
         }
@@ -587,44 +457,36 @@ final class EmulatorStore {
 
     private func refreshDiskUsage() {
         let names = Set(virtualDevices.map(\.name))
-        diskUsageBytes = diskUsageBytes.filter { names.contains($0.key) }
         guard diskUsageTask == nil else { return }
-        measuredDiskUsageNames.formIntersection(names)
-        let hasNewDevices = !names.isSubset(of: measuredDiskUsageNames)
         let refreshIsDue = lastDiskUsageRefresh.map { Date().timeIntervalSince($0) >= 30 } ?? true
-        guard hasNewDevices || refreshIsDue else { return }
+        guard refreshIsDue || !names.isSubset(of: measuredDiskUsageNames) else { return }
         lastDiskUsageRefresh = Date()
-        diskUsageTask = Task { [weak self] in
-            let service = AndroidVirtualDeviceDiskUsageService()
-            for name in names.sorted() {
-                guard !Task.isCancelled else { break }
-                let bytes = await service.allocatedBytes(for: name)
-                guard !Task.isCancelled else { break }
-                guard let self, self.virtualDevices.contains(where: { $0.name == name }) else { continue }
-                self.diskUsageBytes[name] = bytes
-                self.measuredDiskUsageNames.insert(name)
+        measuredDiskUsageNames = names
+        diskUsageTask = Task { [weak self, emulators] in
+            let result = await emulators.virtualDevices(measuresDisk: true)
+            guard !Task.isCancelled, let self else { return }
+            diskUsageTask = nil
+            guard case .success(let measured) = result else { return }
+            for measured in measured {
+                guard let index = virtualDevices.firstIndex(where: { $0.name == measured.name }),
+                      virtualDevices[index].diskBytes != measured.diskBytes else { continue }
+                virtualDevices[index].diskBytes = measured.diskBytes
             }
-            self?.diskUsageTask = nil
         }
     }
 
-    private func apply(_ result: AndroidEmulatorVirtualDeviceListResult) {
+    private func apply(_ result: Result<[AndroidVirtualDevice], AndroidEmulatorFailure>) {
         switch result {
-        case .success(let virtualDevices):
-            let currentDevices = Dictionary(uniqueKeysWithValues: self.virtualDevices.map { ($0.id, $0) })
-            let deviceDetailsService = resolvedSDK.map {
-                AndroidVirtualDeviceDetailsService(sdkRootPath: $0.rootPath)
+        case .success(let listed):
+            let known = Dictionary(virtualDevices.map { ($0.name, $0) }) { $1 }
+            let updatedDevices = listed.map { listed in
+                var updated = listed
+                updated.status = known[listed.name]?.status ?? .stopped
+                updated.diskBytes = known[listed.name]?.diskBytes
+                return updated
             }
-            let updatedDevices = virtualDevices.map { virtualDevice in
-                AndroidVirtualDevice(
-                    name: virtualDevice.name,
-                    status: currentDevices[virtualDevice.id]?.status ?? .stopped,
-                    deviceDetails: deviceDetailsService?.details(for: virtualDevice)
-                        ?? currentDevices[virtualDevice.id]?.deviceDetails
-                )
-            }
-            if self.virtualDevices != updatedDevices {
-                self.virtualDevices = updatedDevices
+            if virtualDevices != updatedDevices {
+                virtualDevices = updatedDevices
             }
             if status != .ready {
                 status = .ready
@@ -640,11 +502,6 @@ final class EmulatorStore {
                 status = unavailableStatus
             }
         }
-    }
-
-    private func showStartFailure(_ failure: AndroidEmulatorFailure, then onFailure: @MainActor () -> Void) {
-        showFeedback(.failure(failure))
-        onFailure()
     }
 
     private func showFeedback(_ feedback: EmulatorFeedback) {
@@ -668,14 +525,6 @@ final class EmulatorStore {
         return sdk
     }
 
-    private func emulatorService(using sdk: AndroidSDK) -> AndroidEmulatorService {
-        AndroidEmulatorService(
-            sdk: sdk,
-            processRunner: processRunner,
-            applicationLauncher: applicationLauncher
-        )
-    }
-
     private func refreshRunningStatuses() {
         guard status == .ready else {
             return
@@ -696,17 +545,19 @@ final class EmulatorStore {
     }
 
     private func applyRunningStatuses(_ runningDevices: [String: AndroidDevice]) {
-        for name in runningDevices.keys {
-            launchAttempts[name] = nil
-        }
         let updatedDevices = EmulatorVirtualDeviceStatusResolver.reconciledVirtualDevices(
             virtualDevices,
-            runningDevices: runningDevices
+            runningDevices: runningDevices,
+            starting: Set(launchAttempts.keys)
         )
 
         if virtualDevices != updatedDevices {
             virtualDevices = updatedDevices
         }
+    }
+
+    private func current(_ virtualDevice: AndroidVirtualDevice) -> AndroidVirtualDevice? {
+        virtualDevices.first { $0.id == virtualDevice.id }
     }
 
     private func updateStatus(_ status: AndroidVirtualDeviceStatus, for virtualDevice: AndroidVirtualDevice) {

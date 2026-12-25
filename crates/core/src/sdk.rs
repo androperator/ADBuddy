@@ -37,6 +37,21 @@ pub fn command_line_tool(name: &str, choice: &Choice, host: &Host) -> Result<Pat
     })
 }
 
+/// A program that an SDK has at `place`, outside of its tools.
+#[cfg(target_os = "macos")]
+pub(crate) fn extra(place: &str, choice: &Choice, host: &Host) -> Result<PathBuf> {
+    refuse_blank(choice)?;
+    let name = place.rsplit('/').next().unwrap_or(place);
+    let places = |sdk: &Path| vec![sdk.join(place)];
+    find(name, choice, host, &places).map_err(|candidates| {
+        Error::new(
+            Code::AndroidSdkToolMissing,
+            format!("Could not find {name}."),
+        )
+        .with("searched", searched(&candidates))
+    })
+}
+
 /// As from a variable with nothing in it. It would run what is in the current folder.
 pub(crate) fn refuse_blank(choice: &Choice) -> Result<()> {
     match &choice.sdk {

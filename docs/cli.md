@@ -13,6 +13,7 @@ It is under development. Its commands can still change between development build
 | `adbuddy mirror` | Shows a device in a window, and controls it from there. Only in the Mac app's `adbuddy` |
 | `adbuddy record --folder FOLDER` | Records a screen as video, for up to three minutes. Only in the Mac app's `adbuddy` |
 | `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. Other `emulator` commands stop, create and delete AVDs and download system images |
+| `adbuddy head-unit start` | Shows Android Auto in a window, as a car does. Only on macOS |
 | `adbuddy lease …` | Keeps a phone or emulator for you while you use it. Needs a Mac with Apple silicon |
 | `adbuddy guard …` | Makes `adb` refuse devices that you have not leased. Needs a Mac with Apple silicon |
 | `adbuddy settings` | Shows or changes how captures are made for the Mac app and for `mcp` |
@@ -20,8 +21,8 @@ It is under development. Its commands can still change between development build
 | `adbuddy version` | Shows which `adbuddy` this is |
 | `adbuddy capabilities` | Shows what this `adbuddy` can do |
 
-Only `emulator`, `lease`, `mirror` and `record --show-taps` change anything on a device or an
-AVD, and what you do with the `adb` of `guard`. Run a command with `--help` for its options.
+Only `emulator`, `head-unit`, `lease`, `mirror` and `record --show-taps` change anything on a
+device or an AVD, and what you do with the `adb` of `guard`. Run a command with `--help` for its options.
 
 ## Installing
 
@@ -56,7 +57,7 @@ with `curl`: macOS blocks a copy that a browser downloaded.
 ## Results
 
 Every command prints one JSON object on one line. Only [`devices --watch`](#devices---watch),
-[`mirror`](#mirror) and [`record`](#record) print lines before that.
+[`mirror`](#mirror), [`record`](#record) and [`head-unit start`](#head-unit) print lines before that.
 
 ```json
 {"protocolVersion":1,"ok":true,"data":{}}
@@ -413,6 +414,46 @@ the one that `JAVA_HOME` names, else the one inside Android Studio if it is in `
   before. If it is killed, a hidden `.adbuddy-new-` folder can stay in the AVD folder, which a
   later `create` erases after a day.
 
+## `head-unit`
+
+```sh
+adbuddy head-unit install --accept-licenses
+adbuddy head-unit status --device PHONE1
+adbuddy head-unit start --device PHONE1
+```
+
+Runs the Desktop Head Unit of the Android SDK, which shows Android Auto from a phone or an emulator
+as a car would. It works only on macOS.
+
+| Command | What it does |
+| --- | --- |
+| `status` | `data` has `installed` and `executable`. With `--device`, `androidAuto` has `version` (`null` if the app is not there), `isStub` and `serverRunning` (`null` if the device does not say) |
+| `install` | Downloads the head unit into the first Android SDK that `adbuddy` finds, or that of `--sdk`. It needs `--accept-licenses`, as [`emulator install-image`](#emulator) does. `data` has `executable` and `installed`, which is `false` if it was there already |
+| `open settings` | Opens Android Auto's settings on the device |
+| `open store` | Opens Android Auto in Google Play on the device |
+| `start` | Shows the head unit in a window until that closes |
+
+The device needs the full Android Auto app. Phones come with a stub, which `isStub` tells and
+Google Play updates. In the settings, tap **Version** ten times for developer mode, then choose
+**Start head unit server** from the menu. Keep the device unlocked.
+
+```json
+{"protocolVersion":1,"event":"started","data":{"device":{"kind":"physical","serial":"PHONE1"},"pid":4711}}
+{"protocolVersion":1,"ok":true,"data":{"ended":"closed","warning":null}}
+```
+
+- `start` ends, and chooses the device, as [`mirror`](#mirror) does.
+- `closed` also covers a head unit that ended by itself without an error, such as after losing the
+  phone.
+- It opens a free port of this computer that leads to the phone, and closes it at the end. If that
+  fails, `warning` has the `code` `TUNNEL_LEFT` and a `message`. After an error of the head unit,
+  `details.warning` has the message. The port also goes when the device is unplugged.
+- The head unit runs in a macOS sandbox that keeps it from watching the keyboard and the mouse,
+  which it would otherwise ask for. It is never started without that.
+
+**Leases:** `open` and `start` need your lease if somebody has leased the device, as `mirror`
+does. `status` only looks.
+
 ## `lease`
 
 A lease keeps a device for you while others on this Mac look for one. It needs a Mac with
@@ -663,6 +704,9 @@ device.
 | `RECORDER_MISSING` | This `adbuddy` is not the one inside ADBuddy.app, which has the program for this |
 | `RECORDING_FAILED` | Nothing was recorded. `details.recorderOutput` has the reason, if scrcpy gave one |
 | `MIRROR_FAILED` | The screen could not be shown. `details.recorderOutput` has the reason, if scrcpy gave one |
+| `HEAD_UNIT_FAILED` | The head unit ended with an error, and `details.output` has what it said. Or `details.step` did not work: `tunnel` (the port to the phone) or `open` |
+| `HEAD_UNIT_NOT_INSTALLED` | The head unit is not in the SDK. `details.license` is `true` if `install` needs `--accept-licenses`, and `false` if installing failed. `details.hasSdk` is `false` if there is no SDK to install it into |
+| `HEAD_UNIT_PROTECTION_MISSING` | macOS has no `sandbox-exec`, so the head unit was not started, or refused it, as where `adbuddy` runs in a sandbox itself. That is known only after `started` |
 | `ADB_QUERY_FAILED` | This Mac or `adb` could not answer something that the lease depends on. Nothing was decided |
 | `ANDROID_AVD_ALREADY_EXISTS` | There is an AVD of this name already |
 | `ANDROID_AVD_CREATE_FAILED` | The AVD could not be made. Nothing was changed, unless `details.notPutBack` lists files that could not be put back, or `details.made` says that the AVD was made but could not be read |

@@ -145,8 +145,9 @@ pub(crate) struct Running {
     group: Group,
     stdout: Option<ChildStdout>,
     stderr_pipe: Option<ChildStderr>,
-    /// The first 64 KiB.
+    /// The first 64 KiB, or the last if `keeps_end`.
     pub(crate) stderr: Vec<u8>,
+    pub(crate) keeps_end: bool,
     stderr_bytes: u64,
     drain_until: Option<Instant>,
     is_canceled: bool,
@@ -194,6 +195,7 @@ impl Running {
             stdout,
             stderr_pipe,
             stderr: Vec::new(),
+            keeps_end: false,
             stderr_bytes: 0,
             drain_until: None,
             is_canceled: false,
@@ -255,8 +257,13 @@ impl Running {
                 match read_some(pipe)? {
                     Chunk::Data(bytes) => {
                         self.stderr_bytes += bytes.len() as u64;
-                        let room = STDERR_LIMIT - self.stderr.len();
-                        self.stderr.extend(&bytes[..bytes.len().min(room)]);
+                        self.stderr.extend(bytes);
+                        let excess = self.stderr.len().saturating_sub(STDERR_LIMIT);
+                        if self.keeps_end {
+                            self.stderr.drain(..excess);
+                        } else {
+                            self.stderr.truncate(STDERR_LIMIT);
+                        }
                     }
                     Chunk::Closed => self.stderr_pipe = None,
                     Chunk::Nothing => {}

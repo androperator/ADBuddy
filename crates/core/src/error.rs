@@ -34,6 +34,11 @@ pub enum Code {
     /// The program that shows and records screens is not a part of this app.
     RecorderMissing,
     MirrorFailed,
+    /// The Desktop Head Unit ended with an error, or `details.step` did not work.
+    HeadUnitFailed,
+    HeadUnitNotInstalled,
+    /// It would be able to watch the keyboard and the mouse.
+    HeadUnitProtectionMissing,
     RecordingFailed,
     /// The file is damaged. It is never replaced, because it is the user's.
     SettingsUnreadable,

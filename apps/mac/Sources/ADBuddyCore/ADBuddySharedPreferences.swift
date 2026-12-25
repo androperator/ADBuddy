@@ -4,7 +4,6 @@ public enum ADBuddySharedPreferences {
     // Keep the original preferences domain so upgrades retain settings.
     public static let suiteName = "com.clawperator.adbuddy"
 
-    public static let emulatorHelperPathKey = "emulatorHelperPath"
     public static let emulatorNodePathKey = "emulatorNodePath"
     public static let emulatorJavaHomeKey = "emulatorJavaHome"
 
@@ -23,15 +22,5 @@ public enum ADBuddySharedPreferences {
             fatalError("Could not open ADBuddy shared preferences.")
         }
         return userDefaults
-    }
-
-    public static func emulatorHelperConfiguration(
-        userDefaults: UserDefaults = ADBuddySharedPreferences.userDefaults()
-    ) -> EmulatorHelperConfiguration {
-        EmulatorHelperConfiguration(
-            helperPath: userDefaults.string(forKey: emulatorHelperPathKey) ?? "",
-            nodePath: userDefaults.string(forKey: emulatorNodePathKey) ?? "",
-            javaHome: userDefaults.string(forKey: emulatorJavaHomeKey) ?? ""
-        )
     }
 }

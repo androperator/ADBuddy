@@ -1,3 +1,4 @@
+import ADBuddyCore
 import AppKit
 import SwiftUI
 
@@ -8,9 +9,11 @@ struct AndroidAutoConfigurationView: View {
     private var serial: String { store.selectedSerial }
     @State private var showsSetupHelp = false
     @State private var showsDetails = false
+    @State private var asksAboutLicenses = false
 
     private var availableDevices: [AndroidDevice] { devices.devices.filter(\.supportsSystemActions) }
-    private var canCheck: Bool { !serial.isEmpty && store.activeSerial == nil && !store.isCheckingDevice }
+    private var device: AndroidDevice? { availableDevices.first { $0.serial == serial } }
+    private var canCheck: Bool { store.activeSerial == nil && !store.isChecking && !store.isInstalling && !store.isOpening }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -28,11 +31,18 @@ struct AndroidAutoConfigurationView: View {
                 .padding(.vertical, 12)
         }
         .task(id: serial) {
-            if store.activeSerial == nil { await store.checkDevice(serial: serial, sdk: devices.resolvedSDK, clearMessage: false) }
+            await store.check(sdk: devices.resolvedSDK, clearMessage: false)
         }
         .task {
             if serial.isEmpty { store.selectDevice(availableDevices.first?.serial ?? "") }
-            store.refresh(sdk: devices.resolvedSDK, configuration: preferences.emulatorHelperConfiguration, clearMessage: false)
+        }
+        .alert("Download the Desktop Head Unit?", isPresented: $asksAboutLicenses) {
+            Button("Accept and Download") {
+                store.installAcceptingLicenses(sdk: devices.resolvedSDK, javaHome: preferences.emulatorJavaHome)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It shows Android Auto on this Mac. Downloading it into your Android SDK accepts the licenses of the Android SDK.")
         }
         .onChange(of: availableDevices.map(\.serial)) { _, serials in
             if store.activeSerial == nil, !serials.contains(serial) { store.selectDevice(serials.first ?? "") }
@@ -47,7 +57,7 @@ struct AndroidAutoConfigurationView: View {
 
     private func recheckOnFocus() {
         guard canCheck else { return }
-        Task { await store.checkDevice(serial: serial, sdk: devices.resolvedSDK, clearMessage: false) }
+        Task { await store.check(sdk: devices.resolvedSDK, clearMessage: false) }
     }
 
     private var configuration: some View {
@@ -92,30 +102,35 @@ struct AndroidAutoConfigurationView: View {
     @ViewBuilder private var readiness: some View {
         if store.activeSerial != nil {
             Label("Session in progress", systemImage: "display")
-        } else if let status = store.status, !status.executableReady {
+        } else if store.isInstalled == false {
             statusRow("Desktop Head Unit", value: "Not installed") {
-                Button("Install") {
-                    store.refresh(sdk: devices.resolvedSDK, configuration: preferences.emulatorHelperConfiguration, install: true)
-                }.disabled(store.isBusy)
+                Button("Install…") { asksAboutLicenses = true }.disabled(store.isInstalling)
             }
-        } else if store.isCheckingDevice {
+            // Not in the question itself: any button of an alert closes it.
+            Link("Read the Android SDK license terms", destination: URL(string: "https://developer.android.com/studio/terms")!)
+                .font(.caption)
+        } else if store.isChecking {
             ProgressView("Checking device…").controlSize(.small)
-        } else if let setup = store.deviceSetup {
-            if !setup.hasFullApp {
-                statusRow("Android Auto", value: setup.version == nil ? "Not installed" : "Update required") {
-                    Button("Open Google Play") { store.openDeviceSetup(serial: serial, sdk: devices.resolvedSDK, update: true) }
+        } else if let app = store.app {
+            if !app.isFull {
+                statusRow("Android Auto", value: app.version == nil ? "Not installed" : "Update required") {
+                    Button("Open Google Play") { open(.store) }.disabled(store.isOpening)
                 }
-            } else if setup.serverRunning == true, store.status?.executableReady == true {
+            } else if app.serverRunning == true {
                 Label("Server detected", systemImage: "checkmark.circle")
             } else {
                 statusRow("Android Auto", value: "Installed") { EmptyView() }
-                statusRow("Head unit server", value: setup.serverRunning == false ? "Not running" : "Couldn’t check") {
-                    Button("Open Settings") { store.openDeviceSetup(serial: serial, sdk: devices.resolvedSDK, update: false) }
+                statusRow("Head unit server", value: app.serverRunning == false ? "Not running" : "Couldn’t check") {
+                    Button("Open Settings") { open(.settings) }.disabled(store.isOpening)
                 }
             }
         } else if serial.isEmpty {
             Text("Connect an Android device.").foregroundStyle(.secondary)
         }
+    }
+
+    private func open(_ page: AndroidAutoPage) {
+        if let device { store.open(page, on: device, sdk: devices.resolvedSDK) }
     }
 
     private func statusRow<Action: View>(_ label: String, value: String, @ViewBuilder action: () -> Action) -> some View {
@@ -129,14 +144,11 @@ struct AndroidAutoConfigurationView: View {
 
     private var actions: some View {
         HStack {
-            if store.isBusy {
-                ProgressView("Setting up Android Auto…").controlSize(.small)
+            if store.isInstalling {
+                ProgressView("Downloading the Desktop Head Unit…").controlSize(.small)
             } else if store.activeSerial == nil {
                 Button(store.connectionEnded ? "Check Device" : "Check Again") {
-                    Task {
-                        store.refresh(sdk: devices.resolvedSDK, configuration: preferences.emulatorHelperConfiguration)
-                        await store.checkDevice(serial: serial, sdk: devices.resolvedSDK)
-                    }
+                    Task { await store.check(sdk: devices.resolvedSDK) }
                 }.disabled(!canCheck)
             }
             Spacer()
@@ -144,9 +156,9 @@ struct AndroidAutoConfigurationView: View {
                 Button("Stop") { store.stop() }
             } else {
                 Button("Start Android Auto") {
-                    store.start(serial: serial, sdk: devices.resolvedSDK, configuration: preferences.emulatorHelperConfiguration)
+                    if let device { store.start(device: device, sdk: devices.resolvedSDK) }
                 }
-                .disabled(store.isBusy || store.isCheckingDevice || store.deviceSetup?.hasFullApp != true || store.deviceSetup?.serverRunning == false || store.status?.executableReady != true || !availableDevices.contains(where: { $0.serial == serial }))
+                .disabled(!canCheck || store.app?.canStart != true || store.isInstalled != true || device == nil)
                 .keyboardShortcut(.defaultAction)
             }
         }

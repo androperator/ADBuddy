@@ -83,11 +83,10 @@ Choose **Create** to leave it stopped or **Create & Start** to launch it.
 Images already installed are marked with a drive icon; downloadable images
 are marked with a download icon. Disk space is allocated as needed.
 
-Creation and deletion require Node.js 24 or newer. The Android SDK emulator
-tools, system images, SDK-compatible Java, and accepted SDK licenses are also
-required. Creation can download a selected image, but does not accept licenses
-for you or replace an existing emulator. Settings → Emulators lets you select
-a Node executable or configure Java.
+Creation needs the Android SDK's emulator, its command-line tools and a Java that they can use,
+such as the one in Android Studio. If the image is not installed, ADBuddy asks before it downloads
+it, because that accepts the licenses of the Android SDK. It never
+replaces an existing emulator. Settings → Emulators lets you choose another Java.
 
 Start a stopped emulator from its play button or by double-clicking its row.
 Its menu also offers Cold Boot, Reveal in Finder, and confirmed deletion.
@@ -95,20 +94,19 @@ Running emulators have a stop button; double-click one to reveal its window.
 Wipe Data and Start requires confirmation because it removes installed apps
 and settings. Advanced AVD configuration and snapshot management are not included.
 
-If coding agents on this Mac reserve emulators with `@androperator/emulator` or
+If coding agents on this Mac reserve emulators with `adbuddy`, `@androperator/emulator` or
 Androperator, ADBuddy shows who is using each one and until when. On Apple silicon
-it will not start, stop, wipe or delete an emulator that another task is using. In
-that case, starting and stopping also need Node.js 24 or newer. If a task ended
+it will not start, stop, wipe or delete an emulator that another task is using. If a task ended
 without giving its emulator back, choose **Clear Leftover Lease…** from the
 emulator's menu.
 
 ## Android Auto
 
 Choose **Create Android Emulator** in the main toolbar, then select
-**Android Auto** as the device type. Install the Android Auto emulator if
-prompted, choose a connected phone, and click
-**Start Android Auto**. Node.js 24+, SDK-compatible Java and accepted SDK
-licenses are required for installation. The DHU package stays in your SDK.
+**Android Auto** as the device type. If the Desktop Head Unit is not installed, choose
+**Install…** and accept the licenses of the Android SDK. That needs the SDK's command-line tools and Java.
+The package stays in your SDK. Then choose a connected phone, and click
+**Start Android Auto**. If another task has leased the phone, ADBuddy asks first.
 
 On the phone, update Android Auto, enable Android Auto developer mode, select
 **Start head unit server**, enable **Add new cars to Android Auto**, and unlock
@@ -140,16 +138,15 @@ entitlements and hardened runtime on the private copy. **Restore Original** swit
 ADBuddy back to the stock SDK executable. No developer certificate or private key is used.
 
 ADBuddy applies the patch to a private copy of the emulator package. Restart
-running emulators to see changes. If a customized launch fails during startup,
-ADBuddy retries once with the stock SDK. **Wipe Data and Start** uses the stock SDK
+running emulators to see changes. If a customized launch fails during startup and has
+certainly ended, ADBuddy retries once with the stock SDK. If that is not certain, it asks you to
+choose **Clear Leftover Lease…** first. **Wipe Data and Start** uses the stock SDK
 directly so a destructive launch is never repeated. Terminal, Android Studio, and
 MCP use the stock SDK.
 
 The patch supports Apple Silicon builds when the executable structure and
 embedded icons match. Applying the patch requires Node.js 22+. The native
-launcher can then start the customized emulator without Node.js. The shared
-Node executable setting is also used by emulator creation and deletion, which
-require Node.js 24+.
+launcher can then start the customized emulator without Node.js.
 
 If an older ADBuddy release modified the shared SDK, **Restore Original** uses
 its verified backup when available. If the backup is missing, reinstall Android
@@ -167,5 +164,4 @@ media destination and saved recording defaults. See [MCP setup](mcp.md).
 - [Logcat controls and behavior](logcat.md)
 - [Supported workflows and scope](product-scope.md)
 - [Recording backend and limitations](recording-backend.md)
-- [Emulator helper provenance](../vendor/emulator/README.md)
 - [Emulator appearance tweaks attribution](../vendor/emulator-tweaks/README.md)

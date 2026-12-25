@@ -41,6 +41,9 @@ pub enum Command {
     /// Start, stop, create and delete emulators
     #[command(subcommand)]
     Emulator(Emulator),
+    /// Show Android Auto as a car does, on a Mac
+    #[command(subcommand)]
+    HeadUnit(HeadUnit),
     /// Reserve phones and emulators on a Mac with Apple silicon
     #[command(subcommand)]
     Lease(Lease),
@@ -253,6 +256,53 @@ pub enum Emulator {
         #[command(flatten)]
         tools: ToolOptions,
     },
+}
+
+#[derive(Subcommand)]
+pub enum HeadUnit {
+    /// Show whether the head unit is installed, and whether a phone is ready for it
+    Status {
+        /// Also look at Android Auto on this phone or emulator
+        #[arg(long, value_name = "SERIAL")]
+        device: Option<String>,
+        #[command(flatten)]
+        adb: AdbOptions,
+    },
+    /// Download the head unit into the Android SDK
+    Install {
+        /// Accept the licenses of the Android SDK
+        #[arg(long)]
+        accept_licenses: bool,
+        #[command(flatten)]
+        tools: ToolOptions,
+    },
+    /// Open what gets the phone ready, on the phone
+    Open {
+        page: HeadUnitPage,
+        #[command(flatten)]
+        target: ChangeOptions,
+    },
+    /// Show the head unit in a window, until that closes
+    Start(ChangeOptions),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum HeadUnitPage {
+    /// Android Auto's settings, where its head unit server is started
+    Settings,
+    /// Android Auto in Google Play, to install or update it
+    Store,
+}
+
+#[derive(Args)]
+pub struct ChangeOptions {
+    /// The device's serial. Default: ANDROID_SERIAL, or the only device that is ready
+    #[arg(long, value_name = "SERIAL")]
+    pub device: Option<String>,
+    #[command(flatten)]
+    pub lease: LeaseUse,
+    #[command(flatten)]
+    pub sdk: SdkOptions,
 }
 
 #[derive(Args)]

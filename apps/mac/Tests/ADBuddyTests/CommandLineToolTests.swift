@@ -265,6 +265,8 @@ final class CommandLineToolTests: XCTestCase {
         for (script, expected) in [
             (failure("MIRROR_FAILED", #"{"recorderOutput":"ERROR: Demuxer error"}"#),
              CommandLineToolError(code: "MIRROR_FAILED", message: "No.\n\nERROR: Demuxer error")),
+            // The message names the file.
+            (failure("OUTPUT_FAILED", #"{"output":"/shots"}"#), .init(code: "OUTPUT_FAILED", message: "No.")),
             (failure("RECORDER_MISSING", "{}"),
              .init(code: "RECORDER_MISSING", message: "Part of ADBuddy is missing. Rebuild or reinstall ADBuddy.")),
             (#"head -n 1 "$contract/mirror.jsonl"; exit 3"#, .mirrorStopped),
@@ -391,6 +393,235 @@ final class CommandLineToolTests: XCTestCase {
         }
     }
 
+    // MARK: Emulators
+
+    func testListsAVDsWithTheirLeases() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/avds.json""#)
+        let listed = try await tool.virtualDevices(measuresDisk: false).get()
+        XCTAssertEqual(try text("arguments"), "avds\n")
+        let until = Date(timeIntervalSince1970: 32_472_144_000)
+        XCTAssertEqual(listed, [AndroidVirtualDevice(
+            name: "Pixel", path: "/home/avd/Pixel.avd",
+            lease: .init(state: .leased, holder: .init(purpose: "tests", owner: nil, expiresAt: until), recordFiles: ["/home/devices/leases/Pixel.json"]),
+            diskBytes: 4096
+        )])
+        _ = await tool.virtualDevices(measuresDisk: true)
+        XCTAssertEqual(try text("arguments"), "avds\n--storage\n")
+    }
+
+    func testShowsTheAndroidVersionAndScreenOfAnAVD() async throws {
+        for (level, version) in [("36", "16"), ("36.1", "16"), ("Baklava", nil), ("99", nil), (nil, nil)] as [(String?, String?)] {
+            try write(#"""
+            echo '{"protocolVersion":1,"ok":true,"data":{"leaseError":{"code":"LEASE_STORE_ERROR","message":"m"},"avds":[{"name":"A","path":"/a","apiLevel":\#(
+                level.map { "\"\($0)\"" } ?? "null"),"screen":{"width":1080,"height":2400,"densityDpi":420},"lease":null}]}}'
+            """#)
+            let avd = try await tool.virtualDevices(measuresDisk: false).get()[0]
+            XCTAssertEqual(avd.deviceDetails?.androidVersion, version)
+            XCTAssertEqual(avd.deviceDetails?.apiLevel, version == nil ? nil : level)
+            XCTAssertEqual(avd.deviceDetails?.screen?.displayText, version == nil ? nil : "1080 × 2400 px · 411 × 914 dp")
+            XCTAssertNil(avd.lease)
+        }
+    }
+
+    func testStartsAnEmulatorAsAsked() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; echo '{"protocolVersion":1,"ok":true,"data":{"avd":"-A","serial":"emulator-5556","started":true,"log":"/log"}}'"#)
+        let sdk = AndroidSDK(rootPath: "/my sdk", adbPath: "/my sdk/platform-tools/adb", source: .androidHome)
+        let customized = AndroidSDK(rootPath: "/copy", adbPath: "/copy/platform-tools/adb", source: .androidHome)
+        for (mode, copy, expected) in [
+            (AndroidEmulatorStartMode.quickBoot, nil, "--sdk=/my sdk\n--mode=quick\n--reuse"),
+            (.coldBoot, customized, "--sdk=/copy\n--adb=/my sdk/platform-tools/adb\n--mode=cold"),
+            (.wipeData, nil, "--sdk=/my sdk\n--mode=wipe"),
+        ] {
+            let serial = try await tool.startEmulator("-A", mode: mode, sdk: sdk, customized: copy).get()
+            XCTAssertEqual(serial, "emulator-5556")
+            XCTAssertEqual(try text("arguments"), "emulator\nstart\n\(expected)\n--\n-A\n")
+        }
+    }
+
+    func testAnEmulatorThatEndedEarlySaysHow() async throws {
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
+        try write(#"cat "$contract/emulator-start-failed.json"; exit 1"#)
+        let ended = await tool.startEmulator("Pixel", mode: .quickBoot, sdk: sdk, customized: nil)
+        XCTAssertEqual(ended, .failure(.init(
+            code: "EMULATOR_START_FAILED",
+            message: "The emulator for Pixel ended before Android was up.\n\nERROR | it cannot run",
+            earlyEnd: .init(wasUp: false, needsClearing: true)
+        )))
+        // It may still run, so this is no end.
+        for (code, details) in [("EMULATOR_START_FAILED", #"{"recover":true}"#), ("EMULATOR_BOOT_TIMEOUT", #"{"exited":true}"#)] {
+            try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"\#(code)","message":"No.","details":\#(details)}}'; exit 1"#)
+            let result = await tool.startEmulator("Pixel", mode: .quickBoot, sdk: sdk, customized: nil)
+            XCTAssertEqual(result, .failure(.init(code: code, message: "No.")))
+        }
+        try write("exit 3")
+        let result = await tool.startEmulator("Pixel", mode: .quickBoot, sdk: sdk, customized: nil)
+        XCTAssertEqual(result, .failure(.emulatorCommandStopped))
+    }
+
+    func testStopsDeletesAndClears() async throws {
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
+        let answer = #"printf '%s\n' "$@" >"$folder/arguments"; echo '{"protocolVersion":1,"#
+        try write(answer + #""ok":true,"data":{}}'"#)
+        try await tool.stopEmulator(serial: "-S", sdk: sdk).get()
+        XCTAssertEqual(try text("arguments"), "emulator\nstop\n--sdk=/sdk\n--device=-S\n")
+        try await tool.deleteEmulator("-A", sdk: sdk).get()
+        XCTAssertEqual(try text("arguments"), "emulator\ndelete\n--sdk=/sdk\n--\n-A\n")
+        try await tool.clearLease(of: "-A", sdk: sdk).get()
+        XCTAssertEqual(try text("arguments"), "lease\nrecover\n--sdk=/sdk\n--avd=-A\n")
+
+        // Nothing is left, which is what was wanted.
+        try write(answer + #""ok":false,"error":{"code":"LEASE_NOT_FOUND","message":"None."}}'; exit 1"#)
+        try await tool.clearLease(of: "A", sdk: sdk).get()
+        try write(answer + #""ok":false,"error":{"code":"LEASE_CORRUPT_RECORD","message":"Damaged.","details":{"file":"/r.json"}}}'; exit 1"#)
+        guard case .failure(let error) = await tool.clearLease(of: "A", sdk: sdk) else { return XCTFail("It was cleared") }
+        XCTAssertEqual(error.message, "A lease record of this emulator is damaged, so ADBuddy cannot tell whether it is in use.\n\n/r.json")
+    }
+
+    /// The command uses one message for all of them.
+    func testAFailedClearSaysWhy() async throws {
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
+        try write(#"cat "$contract/lease-not-cleared.json"; exit 1"#)
+        guard case .failure(let error) = await tool.clearLease(of: "Pixel", sdk: sdk) else { return XCTFail("It was cleared") }
+        XCTAssertEqual(error.code, "LEASE_ENDPOINT_MISMATCH")
+        XCTAssertTrue(error.message.contains("another ADB server"), error.message)
+        for (code, words) in [
+            ("LEASE_HELD", "is using"), ("LEASE_RESERVED", "starting or changing"), ("LEASE_NOT_GONE", "close it"),
+            ("LEASE_CORRUPT_RECORD", "in use.\n\n/a.json\n/b.json"), ("LEASE_CONFLICTING_RECORDS", "in use.\n\n/a.json\n/b.json"),
+        ] {
+            try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"\#(code)","message":"Not all.","details":{"files":["/a.json","/b.json"]}}}'; exit 1"#)
+            guard case .failure(let error) = await tool.clearLease(of: "Pixel", sdk: sdk) else { return XCTFail("It was cleared") }
+            XCTAssertTrue(error.message.contains(words), error.message)
+        }
+    }
+
+    func testAFailedClearSaysWhatIsWrongWithADB() async throws {
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
+        try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"ADB_QUERY_FAILED","message":"Not all.","details":{"files":["/a.json"],"adbServer":"Could not find adb."}}}'; exit 1"#)
+        guard case .failure(let error) = await tool.clearLease(of: "Pixel", sdk: sdk) else { return XCTFail("It was cleared") }
+        XCTAssertTrue(error.message.hasPrefix("ADBuddy could not find out"), error.message)
+        XCTAssertTrue(error.message.hasSuffix("\n\nCould not find adb."), error.message)
+    }
+
+    func testAHolderIsShownAsOneShortLine() async throws {
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
+        let long = String(repeating: "x", count: 5_000)
+        try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"LEASE_HELD","message":"Held\u2028now.","details":{"holder":{"owner":{"label":"a\u202e\u000ab\#(long)"}}}}}'; exit 1"#)
+        guard case .failure(let error) = await tool.stopEmulator(serial: "S", sdk: sdk) else { return XCTFail("It was stopped") }
+        XCTAssertTrue(error.message.hasPrefix("Held now.\n\nIn use by: a bxx"), error.message)
+        XCTAssertLessThan(error.message.count, 110)
+    }
+
+    func testARefusalIsShortPlainText() async throws {
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
+        let long = String(repeating: "x", count: 5_000)
+        try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"EMULATOR_ALREADY_RUNNING","message":"a\u202eb\u0007c\#(long)","details":{"retryable":true}}}'; exit 1"#)
+        guard case .failure(let error) = await tool.stopEmulator(serial: "S", sdk: sdk) else { return XCTFail("It was stopped") }
+        XCTAssertTrue(error.isRetryable)
+        XCTAssertTrue(error.message.hasPrefix("a b cxx"))
+        XCTAssertEqual(error.message.count, 1_000)
+    }
+
+    // MARK: Creating emulators
+
+    func testReadsWhatTheSDKOffers() async throws {
+        try write(#"""
+        printf '%s\n' "$@" "java=$JAVA_HOME" >"$folder/arguments"
+        case "$*" in *profiles*) cat "$contract/emulator-profiles.json";; *) cat "$contract/emulator-images.json";; esac
+        """#)
+        let sdk = AndroidSDK(rootPath: "/my sdk", adbPath: "/adb", source: .androidHome)
+        let tools = EmulatorToolchain(sdk: sdk, javaHome: " /my java ")
+        let profiles = try await tool.hardwareProfiles(with: tools).get()
+        XCTAssertEqual(try text("arguments"), "emulator\nprofiles\n--sdk=/my sdk\njava=/my java\n")
+        XCTAssertEqual(profiles, [
+            .init(id: "Galaxy Nexus", name: "Galaxy Nexus"),
+            .init(id: "tv_4k", name: "Television (4K)", manufacturer: "Google", tag: "android-tv"),
+        ])
+        let images = try await tool.systemImages(includingDownloads: true, with: tools).get()
+        XCTAssertEqual(try text("arguments"), "emulator\nimages\n--sdk=/my sdk\njava=/my java\n")
+        XCTAssertEqual(images, [
+            .init(id: "system-images;android-35-ext15;default;x86_64", apiLevel: "35", tag: "default",
+                  abi: "x86_64", description: "Plain", installed: true),
+            .init(id: "system-images;android-37.2;android-tv;arm64-v8a", apiLevel: "37.2", tag: "android-tv",
+                  abi: "arm64-v8a", description: "TV", installed: false),
+        ])
+        _ = await tool.systemImages(includingDownloads: false, with: tools)
+        XCTAssertEqual(try text("arguments"), "emulator\nimages\n--sdk=/my sdk\n--installed\njava=/my java\n")
+    }
+
+    func testCreatesAnEmulator() async throws {
+        try write(#"printf '%s\n' "$@" "java=$JAVA_HOME" >"$folder/arguments"; echo '{"protocolVersion":1,"ok":true,"data":{}}'"#)
+        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
+        let own = ProcessInfo.processInfo.environment["JAVA_HOME"] ?? ""
+        let tools = EmulatorToolchain(sdk: sdk, javaHome: "")
+        try await tool.installSystemImageAcceptingLicenses("-image", with: tools).get()
+        XCTAssertEqual(try text("arguments"), "emulator\ninstall-image\n--sdk=/sdk\n--accept-licenses\n--\n-image\njava=\(own)\n")
+        let request = EmulatorCreationRequest(name: "-A", profileID: "tv 4k", imageID: "image", storageGB: 12)
+        try await tool.createEmulator(request, with: tools).get()
+        XCTAssertEqual(
+            try text("arguments"),
+            "emulator\ncreate\n--sdk=/sdk\n--image=image\n--profile=tv 4k\n--storage=12G\n--\n-A\njava=\(own)\n"
+        )
+        try write("exit 3")
+        let created = await tool.createEmulator(request, with: tools)
+        XCTAssertEqual(created.failure, .emulatorCommandStopped)
+        let listed = await tool.hardwareProfiles(with: tools)
+        XCTAssertEqual(listed.failure, .noCatalog)
+    }
+
+    // MARK: Android Auto
+
+    func testAsksForTheHeadUnitAndTheAppOfADevice() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/head-unit-status.json""#)
+        let status = try await tool.headUnitStatus(device: "-S", sdk: sdk).get()
+        XCTAssertEqual(status, HeadUnitStatus(installed: true, androidAuto: .init(version: "14.2-release", serverRunning: true)))
+        XCTAssertEqual(try text("arguments"), "head-unit\nstatus\n--sdk=/my sdk\n--device=-S\n")
+
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; echo '{"protocolVersion":1,"ok":true,"data":{"installed":false,"executable":null,"androidAuto":null}}'"#)
+        let without = try await tool.headUnitStatus(device: nil, sdk: sdk).get()
+        XCTAssertEqual(without, HeadUnitStatus(installed: false))
+        XCTAssertEqual(try text("arguments"), "head-unit\nstatus\n--sdk=/my sdk\n")
+
+        try write("exit 3")
+        let failed = await tool.headUnitStatus(device: nil, sdk: sdk)
+        XCTAssertEqual(failed, .failure(.noHeadUnitStatus))
+    }
+
+    func testInstallsTheHeadUnitAndOpensAndroidAuto() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; echo "java=$JAVA_HOME" >"$folder/java"; echo '{"protocolVersion":1,"ok":true,"data":{}}'"#)
+        try await tool.installHeadUnitAcceptingLicenses(with: .init(sdk: sdk, javaHome: "/my java")).get()
+        XCTAssertEqual(try text("arguments"), "head-unit\ninstall\n--sdk=/my sdk\n--accept-licenses\n")
+        XCTAssertEqual(try text("java"), "java=/my java\n")
+        try await tool.open(.settings, onDevice: "-S", sdk: sdk, despiteLease: false).get()
+        XCTAssertEqual(try text("arguments"), "head-unit\nopen\nsettings\n--sdk=/my sdk\n--device=-S\n")
+        try await tool.open(.store, onDevice: "S", sdk: sdk, despiteLease: true).get()
+        XCTAssertEqual(try text("arguments"), "head-unit\nopen\nstore\n--sdk=/my sdk\n--device=S\n--ignore-lease\n")
+    }
+
+    @MainActor
+    func testRunsTheHeadUnitUntilItCloses() async throws {
+        for (despiteLease, option) in [(false, ""), (true, "--ignore-lease\n")] {
+            try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/head-unit.jsonl""#)
+            var starts = 0
+            let warning = try await tool.runHeadUnit(device: "-S", sdk: sdk, despiteLease: despiteLease) { starts += 1 }.get()
+            XCTAssertNil(warning)
+            XCTAssertEqual(starts, 1)
+            XCTAssertEqual(try text("arguments"), "head-unit\nstart\n--sdk=/my sdk\n--device=-S\n\(option)")
+        }
+    }
+
+    @MainActor
+    func testSaysWhatTheHeadUnitLeftBehind() async throws {
+        try write(#"echo '{"protocolVersion":1,"ok":true,"data":{"ended":"closed","warning":{"code":"TUNNEL_LEFT","message":"Port 5000 is still open."}}}'"#)
+        let closed = await tool.runHeadUnit(device: "S", sdk: sdk, despiteLease: false) {}
+        XCTAssertEqual(closed, .success("Port 5000 is still open."))
+        try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"HEAD_UNIT_FAILED","message":"It failed.","details":{"output":"no display","warning":"Port 5000 is still open."}}}'; exit 1"#)
+        let failed = await tool.runHeadUnit(device: "S", sdk: sdk, despiteLease: false) {}
+        XCTAssertEqual(failed, .failure(.init(code: "HEAD_UNIT_FAILED", message: "It failed.\n\nPort 5000 is still open.\n\nno display")))
+        try write(#"head -n 1 "$contract/head-unit.jsonl"; exit 3"#)
+        let died = await tool.runHeadUnit(device: "S", sdk: sdk, despiteLease: false) {}
+        XCTAssertEqual(died, .failure(.headUnitStopped))
+    }
+
     // MARK: Capture settings
 
     func testReadsAndChangesTheCaptureSettings() async throws {
@@ -510,5 +741,12 @@ final class CommandLineToolTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertFalse(try text(name).isEmpty)
+    }
+}
+
+private extension Result {
+    var failure: Failure? {
+        if case .failure(let error) = self { return error }
+        return nil
     }
 }
