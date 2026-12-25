@@ -142,13 +142,13 @@ private final class FakeMirrorBackend: DeviceMirroring {
     var leaseRefusal: CommandLineToolError?
     var failure: CommandLineToolError?
 
-    func mirror(device serial: String, sdk: AndroidSDK, access: DeviceAccess,
+    func mirror(device: AndroidDevice, sdk: AndroidSDK, access: DeviceAccess,
                 onStarted: @escaping @MainActor @Sendable (Int32) -> Void) async -> MirrorResult {
-        starts.append(serial)
+        starts.append(device.serial)
         accesses.append(access)
         if access == .control, let leaseRefusal { return .failure(leaseRefusal) }
         onStarted(42)
-        while !finished.contains(serial), !Task.isCancelled {
+        while !finished.contains(device.serial), !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(1))
         }
         return failure.map { .failure($0) } ?? .success(())

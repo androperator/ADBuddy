@@ -55,7 +55,7 @@ final class DeviceMirrorStore {
             var access = DeviceAccess.control
             var result = MirrorResult.success(())
             while true {
-                result = await backend.mirror(device: device.serial, sdk: sdk, access: access) { [weak self] pid in
+                result = await backend.mirror(device: device, sdk: sdk, access: access) { [weak self] pid in
                     self?.processIdentifiers[device.serial] = pid
                 }
                 guard let self, !isShuttingDown else { return }

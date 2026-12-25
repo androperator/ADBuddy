@@ -21,56 +21,56 @@ struct ContentView: View {
             VStack(spacing: 8) {
                 if let feedback = deviceStore.screenshotFeedback,
                    preferences.showSuccessFeedbackBanners || !feedback.isSuccess {
-                    ScreenshotFeedbackBanner(feedback: feedback) {
+                    FeedbackBanner(title: feedback.title, detail: feedback.detail, isProblem: !feedback.isSuccess) {
                         deviceStore.clearScreenshotFeedback(ifMatching: feedback)
                     }
                 }
 
                 if let feedback = deviceStore.screenRecordingFeedback,
                    preferences.showSuccessFeedbackBanners || feedback.needsAttention {
-                    ScreenRecordingFeedbackBanner(feedback: feedback) {
+                    FeedbackBanner(title: feedback.title, detail: feedback.detail, isProblem: feedback.needsAttention) {
                         deviceStore.clearScreenRecordingFeedback(ifMatching: feedback)
                     }
                 }
 
                 if let feedback = deviceStore.appActionFeedback,
                    preferences.showSuccessFeedbackBanners || !feedback.isSuccess {
-                    AppActionFeedbackBanner(feedback: feedback) {
+                    FeedbackBanner(title: feedback.title, detail: feedback.detail, isProblem: !feedback.isSuccess) {
                         deviceStore.clearAppActionFeedback(ifMatching: feedback)
                     }
                 }
 
                 if let feedback = deviceStore.deepLinkLaunchFeedback,
                    preferences.showSuccessFeedbackBanners || !feedback.isSuccess {
-                    DeepLinkLaunchFeedbackBanner(feedback: feedback) {
+                    FeedbackBanner(title: feedback.title, detail: feedback.detail, isProblem: !feedback.isSuccess) {
                         deviceStore.clearDeepLinkLaunchFeedback(ifMatching: feedback)
                     }
                 }
 
                 if let feedback = deviceStore.deviceSettingFeedback,
                    preferences.showSuccessFeedbackBanners || !feedback.isSuccess {
-                    DeviceSettingFeedbackBanner(feedback: feedback) {
+                    FeedbackBanner(title: feedback.title, detail: feedback.detail, isProblem: !feedback.isSuccess) {
                         deviceStore.clearDeviceSettingFeedback(ifMatching: feedback)
                     }
                 }
 
                 if let feedback = apkInstallationStore.feedback,
                    preferences.showSuccessFeedbackBanners || !feedback.isSuccess {
-                    APKInstallationFeedbackBanner(feedback: feedback) {
+                    FeedbackBanner(title: feedback.title, detail: feedback.detail, isProblem: !feedback.isSuccess) {
                         apkInstallationStore.clearFeedback(ifMatching: feedback)
                     }
                 }
 
                 if let feedback = emulatorStore.feedback,
                    preferences.showSuccessFeedbackBanners || !feedback.isSuccess {
-                    EmulatorFeedbackBanner(feedback: feedback) {
+                    FeedbackBanner(title: feedback.title, detail: feedback.detail, isProblem: !feedback.isSuccess, problemLineLimit: nil) {
                         emulatorStore.clearFeedback(ifMatching: feedback)
                     }
                 }
 
                 if let feedback = droidSimStore.feedback,
                    preferences.showSuccessFeedbackBanners || !feedback.isSuccess {
-                    DroidSimFeedbackBanner(feedback: feedback) {
+                    FeedbackBanner(title: feedback.title, detail: feedback.detail, isProblem: !feedback.isSuccess) {
                         droidSimStore.clearFeedback(ifMatching: feedback)
                     }
                 }
@@ -108,7 +108,7 @@ struct ContentView: View {
         .sheet(isPresented: $deviceStore.isPresentingDeepLinkLauncher) {
             DeepLinkLauncherSheet(
                 devices: deviceStore.devices.filter(\.supportsSystemActions),
-                preferredDeviceSerial: deviceStore.deepLinkLauncherPreferredDeviceSerial,
+                preferredDeviceID: deviceStore.deepLinkLauncherPreferredDeviceID,
                 isLaunching: deviceStore.isLaunchingDeepLink,
                 dismiss: deviceStore.dismissDeepLinkLauncher,
                 launch: deviceStore.launchDeepLink
@@ -135,7 +135,7 @@ struct ContentView: View {
                             among: emulatorStore.virtualDevices
                         )
                     },
-                    preferredDeviceSerial: apkInstallationStore.preferredDeviceSerial,
+                    preferredDeviceID: apkInstallationStore.preferredDeviceID,
                     deviceStates: apkInstallationStore.deviceStates,
                     isInstalling: apkInstallationStore.isInstalling,
                     droidSimProfiles: droidSimStore.isAvailable ? droidSimStore.profiles : [],
@@ -348,208 +348,26 @@ struct ContentView: View {
     }
 }
 
-private struct EmulatorFeedbackBanner: View {
-    let feedback: EmulatorFeedback
+private struct FeedbackBanner: View {
+    let title: String
+    let detail: String
+    let isProblem: Bool
+    /// Problems can have several paragraphs: what happened, what was done, and what a tool said.
+    var problemLineLimit: Int? = 12
     let dismiss: () -> Void
-
-    private var detailLineLimit: Int? {
-        switch feedback {
-        case .failure(.launchFailed), .failure(.blocked): nil
-        default: 2
-        }
-    }
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: feedback.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(feedback.isSuccess ? .green : .orange)
+            Image(systemName: isProblem ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .foregroundStyle(isProblem ? .orange : .green)
             VStack(alignment: .leading, spacing: 2) {
-                Text(feedback.title)
+                Text(title)
                     .font(.subheadline.weight(.medium))
-                Text(feedback.detail)
+                Text(detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(detailLineLimit)
+                    .lineLimit(isProblem ? problemLineLimit : 2)
                     .textSelection(.enabled)
-            }
-            Button("Dismiss", action: dismiss)
-                .buttonStyle(.borderless)
-        }
-        .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .shadow(radius: 4, y: 2)
-    }
-}
-
-private struct APKInstallationFeedbackBanner: View {
-    let feedback: APKInstallationFeedback
-    let dismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: feedback.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(feedback.isSuccess ? .green : .orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(feedback.title)
-                    .font(.subheadline.weight(.medium))
-                Text(feedback.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            Button("Dismiss", action: dismiss)
-                .buttonStyle(.borderless)
-        }
-        .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .shadow(radius: 4, y: 2)
-    }
-}
-
-private struct ScreenshotFeedbackBanner: View {
-    let feedback: ScreenshotFeedback
-    let dismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: feedback.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(feedback.isSuccess ? .green : .orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(feedback.title)
-                    .font(.subheadline.weight(.medium))
-                Text(feedback.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    // What adb said is below the message.
-                    .lineLimit(feedback.isSuccess ? 2 : 12)
-                    .textSelection(.enabled)
-            }
-            Button("Dismiss", action: dismiss)
-                .buttonStyle(.borderless)
-        }
-        .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .shadow(radius: 4, y: 2)
-    }
-}
-
-private struct ScreenRecordingFeedbackBanner: View {
-    let feedback: ScreenRecordingFeedback
-    let dismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: feedback.needsAttention ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(feedback.needsAttention ? .orange : .green)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(feedback.title)
-                    .font(.subheadline.weight(.medium))
-                Text(feedback.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    // A warning can name a file in a hidden folder.
-                    .lineLimit(feedback.needsAttention ? 12 : 2)
-                    .textSelection(.enabled)
-            }
-            Button("Dismiss", action: dismiss)
-                .buttonStyle(.borderless)
-        }
-        .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .shadow(radius: 4, y: 2)
-    }
-}
-
-private struct AppActionFeedbackBanner: View {
-    let feedback: AppActionFeedback
-    let dismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: feedback.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(feedback.isSuccess ? .green : .orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(feedback.title)
-                    .font(.subheadline.weight(.medium))
-                Text(feedback.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            Button("Dismiss", action: dismiss)
-                .buttonStyle(.borderless)
-        }
-        .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .shadow(radius: 4, y: 2)
-    }
-}
-
-private struct DeepLinkLaunchFeedbackBanner: View {
-    let feedback: DeepLinkLaunchFeedback
-    let dismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: feedback.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(feedback.isSuccess ? .green : .orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(feedback.title)
-                    .font(.subheadline.weight(.medium))
-                Text(feedback.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            Button("Dismiss", action: dismiss)
-                .buttonStyle(.borderless)
-        }
-        .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .shadow(radius: 4, y: 2)
-    }
-}
-
-private struct DeviceSettingFeedbackBanner: View {
-    let feedback: DeviceSettingFeedback
-    let dismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: feedback.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(feedback.isSuccess ? .green : .orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(feedback.title)
-                    .font(.subheadline.weight(.medium))
-                Text(feedback.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            Button("Dismiss", action: dismiss)
-                .buttonStyle(.borderless)
-        }
-        .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .shadow(radius: 4, y: 2)
-    }
-}
-
-private struct DroidSimFeedbackBanner: View {
-    let feedback: DroidSimFeedback
-    let dismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: feedback.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(feedback.isSuccess ? .green : .orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(feedback.title)
-                    .font(.subheadline.weight(.medium))
-                Text(feedback.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
             }
             Button("Dismiss", action: dismiss)
                 .buttonStyle(.borderless)

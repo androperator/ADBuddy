@@ -5,101 +5,83 @@ import XCTest
 
 @MainActor
 final class APKInstallationStoreTests: XCTestCase {
-    func testInstallsAPKOnEverySelectedDeviceAndPreservesIndividualOutcomes() async throws {
-        let temporaryDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ADBuddyAPKInstallationStoreTests-\(UUID().uuidString)")
-        let archiveURL = temporaryDirectory.appendingPathComponent("example.apk")
-        try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
-        try Data([0x00]).write(to: archiveURL)
-        defer {
-            try? FileManager.default.removeItem(at: temporaryDirectory)
-        }
+    private let archive = AndroidPackageArchive(fileURL: URL(fileURLWithPath: "/apps/example.apk"))
+    private let sdk = AndroidSDK(rootPath: "/SDK", adbPath: "/SDK/platform-tools/adb", source: .androidHome)
 
-        let store = APKInstallationStore(
-            processRunner: SuccessfulAPKInstallProcessRunner(),
-            buildToolsLocator: AndroidBuildToolsLocator(
-                directoryContents: { _ in [] },
-                isExecutable: { _ in false }
-            )
-        )
-        let devices = [makeDevice(serial: "one"), makeDevice(serial: "two")]
-        let archive = AndroidPackageArchive(fileURL: archiveURL)
+    func testInstallsOnEverySelectedDeviceAndKeepsEachResult() async {
+        let control = TestDeviceControl()
+        control.installed = ["two": .opened, "three": .notOpened("Installed, but not opened.")]
+        control.failures = ["four": .init(code: "INSTALL_FAILED", message: "four refused the app.")]
+        let store = APKInstallationStore(backend: control, leaseQuestion: TestLeaseAnswers([:]).question)
+        let devices = ["one", "two", "three", "four"].map { AndroidDevice.phone(serial: $0, name: $0) }
 
-        store.presentInstaller(for: archiveURL)
+        store.presentInstaller(for: archive.fileURL)
         XCTAssertTrue(store.isPresentingInstaller)
+        control.isHeld = true
+        store.install(archive: archive, on: devices, sdk: sdk, openAfterInstall: true)
+        await wait(for: "all to begin") { control.requests.count == 4 }
+        XCTAssertEqual(state(of: "one", in: store), .installing)
+        // Neither another file nor another start can come between.
+        store.install(archive: archive, on: devices, sdk: sdk, openAfterInstall: true)
+        store.dismissInstaller()
+        XCTAssertTrue(store.isPresentingInstaller)
+        control.isHeld = false
+        await wait(for: "the end") { !store.isInstalling }
 
-        store.install(
-            archive: archive,
-            on: devices,
-            sdk: AndroidSDK(
-                rootPath: "/SDK",
-                adbPath: "/SDK/platform-tools/adb",
-                source: .androidHome
-            ),
-            openAfterInstall: false
-        )
-
-        for _ in 0..<100 {
-            if !store.isInstalling, store.feedback != nil {
-                break
-            }
-            await Task.yield()
-        }
-
-        XCTAssertEqual(
-            store.deviceStates["one"],
-            .succeeded(
-                APKInstallationOutcome(
-                    archive: archive,
-                    deviceSerial: "one",
-                    launchResult: .notRequested
-                )
-            )
-        )
-        XCTAssertEqual(
-            store.deviceStates["two"],
-            .succeeded(
-                APKInstallationOutcome(
-                    archive: archive,
-                    deviceSerial: "two",
-                    launchResult: .notRequested
-                )
-            )
-        )
+        XCTAssertEqual(control.requests.sorted(), ["four", "one", "three", "two"].map { "install example.apk and open on \($0)" })
+        XCTAssertEqual(states(in: store), [
+            "one": .succeeded(.installed), "two": .succeeded(.opened),
+            "three": .succeeded(.notOpened("Installed, but not opened.")), "four": .failed("four refused the app."),
+        ])
         XCTAssertEqual(store.installationDevices, devices)
-        XCTAssertEqual(
-            store.feedback,
-            APKInstallationFeedback(
-                isSuccess: true,
-                title: "APK Installed",
-                detail: "example.apk installed on 2 of 2 devices."
-            )
-        )
+        XCTAssertEqual(store.feedback, APKInstallationFeedback(
+            isSuccess: false, title: "APK Installation Finished", detail: "example.apk installed on 3 of 4 devices."
+        ))
     }
 
-    private func makeDevice(serial: String) -> AndroidDevice {
-        AndroidDevice(
-            serial: serial,
-            displayName: "Device \(serial)",
-            connectionState: .connected,
-            kind: .physical,
-            model: nil,
-            product: nil,
-            deviceCodeName: nil,
-            transportID: nil
-        )
-    }
-}
+    func testAsksAboutEachLeasedDevice() async {
+        let control = TestDeviceControl()
+        control.failures = ["one": TestDeviceControl.leaseHeld, "two": TestDeviceControl.leaseHeld]
+        let devices = ["one", "two", "three"].map { AndroidDevice.phone(serial: $0, name: $0) }
+        let answers = TestLeaseAnswers(["one": true, "two": false])
+        let store = APKInstallationStore(backend: control, leaseQuestion: answers.question)
 
-private struct SuccessfulAPKInstallProcessRunner: ProcessRunning {
-    func run(executablePath: String, arguments: [String]) async -> ProcessResult {
-        ProcessResult(
-            standardOutput: Data("Success\n".utf8),
-            standardError: Data(),
-            exitStatus: 0,
-            durationMilliseconds: 1,
-            failureDescription: nil,
-            wasCancelled: false
-        )
+        store.presentInstaller(for: archive.fileURL)
+        store.install(archive: archive, on: devices, sdk: sdk, openAfterInstall: false)
+        await wait(for: "the end") { !store.isInstalling }
+
+        XCTAssertEqual(answers.questions.sorted(), ["one: It is leased.", "two: It is leased."])
+        XCTAssertEqual(control.requests.filter { $0.hasSuffix("despite lease") }, ["install example.apk on one despite lease"])
+        XCTAssertEqual(states(in: store), [
+            "one": .succeeded(.installed), "two": .failed("Not installed, because the device may be in use."),
+            "three": .succeeded(.installed),
+        ])
+    }
+
+    /// Two emulators can have the same serial, one after the other.
+    func testKeepsStatesByConnection() async {
+        let control = TestDeviceControl()
+        let store = APKInstallationStore(backend: control, leaseQuestion: TestLeaseAnswers([:]).question)
+        let old = AndroidDevice.emulator(avd: "One", transportID: "7")
+        store.presentInstaller(for: archive.fileURL, preferredDevice: old)
+        XCTAssertEqual(store.preferredDeviceID, old.id)
+        store.install(archive: archive, on: [old], sdk: sdk, openAfterInstall: false)
+        await wait(for: "the end") { !store.isInstalling }
+        XCTAssertEqual(control.connections, [old.id])
+        XCTAssertEqual(store.deviceStates[old.id], .succeeded(.installed))
+        XCTAssertNil(store.deviceStates[AndroidDevice.emulator(avd: "Two", transportID: "8").id])
+    }
+
+    private func state(of serial: String, in store: APKInstallationStore) -> APKInstallationDeviceState? {
+        states(in: store)[serial]
+    }
+
+    private func states(in store: APKInstallationStore) -> [String: APKInstallationDeviceState] {
+        Dictionary(uniqueKeysWithValues: store.deviceStates.map { ($0.key.serial, $0.value) })
+    }
+
+    private func wait(for what: String, until isDone: () -> Bool) async {
+        for _ in 0..<500 where !isDone() { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(isDone(), "Timed out waiting for \(what)")
     }
 }

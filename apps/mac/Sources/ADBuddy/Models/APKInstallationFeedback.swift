@@ -6,7 +6,7 @@ struct APKInstallationFeedback: Equatable {
 
 enum APKInstallationDeviceState: Equatable {
     case installing
-    case succeeded(APKInstallationOutcome)
+    case succeeded(InstalledPackage)
     case failed(String)
 
     var isComplete: Bool {

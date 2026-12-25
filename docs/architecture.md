@@ -9,7 +9,7 @@ which parts exist.
 | Part | Location | Status |
 | --- | --- | --- |
 | ADBuddy for Mac | [`apps/mac`](../apps/mac) | Available |
-| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development. Not released on its own; the Mac app includes it and takes its device list, screenshots, recordings, mirrors and capture settings from it. It is also the MCP server for coding agents. Lists and follows devices, lists AVDs, takes screenshots, shows a device in a window, records screens, installs and controls apps, opens links, changes device settings, starts, stops, creates and deletes emulators, and leases devices |
+| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development. Not released on its own; the Mac app includes it and uses it for nearly all work with devices. It is also the MCP server for coding agents. Lists and follows devices, lists AVDs, takes screenshots, shows a device in a window, records screens, installs and controls apps, opens links, changes device settings, starts, stops, creates and deletes emulators, and leases devices |
 | Device frames and labels for images and videos (Swift) | [`helpers/mac-media`](../helpers/mac-media) | Available, in the app. Its program `adbuddy-media` draws for `adbuddy` and nobody else |
 | The screen recorder | `helpers/` | Planned; it is inside `apps/mac` today |
 
@@ -29,6 +29,10 @@ account's `.android/avd`, but it cannot know of others that are in use.
 Anything that runs a release build to check it has to set all three, as `scripts/check_cli.sh`
 does.
 
+A person can take a long time to answer, and another emulator can get the same serial meanwhile.
+So the Mac app names a device by its serial and its connection (`--transport-id`), in one place in
+`CommandLineTool`. The command checks both right before it does anything, so the app does not.
+
 The lease files are shared with `@androperator/emulator` 0.4, so their fields, folder
 and lock cannot change while anyone still uses that. The tests in `crates/lease` run
 both against the same files.
@@ -38,11 +42,11 @@ both against the same files.
 - **`adbuddy`** finds devices, AVDs and `adb`, takes screenshots, and starts, stops, creates
   and deletes emulators, on macOS and Linux. On Macs with Apple silicon it also has leases,
   which keep agents off each other's devices, and a [guard](cli.md#guard) for `adb`. It
-  installs and controls apps, shows what a device is and changes its settings. Frames and labels need macOS. Mirroring and recording
-  need the scrcpy inside the Mac app.
+  installs and controls apps, shows what a device is and changes its settings. Frames and
+  labels need macOS. Mirroring and recording need the scrcpy inside the Mac app.
 - **The Mac app** owns windows, menus, notifications, the clipboard, Finder, and
-  anything else a person sees. It takes the device list, screenshots, recordings and
-  mirrors from `adbuddy`, and will call it for other device work instead of doing it itself.
+  anything else a person sees. It works with devices through `adbuddy`. Only
+  Logcat and DroidSim windows still use their own code.
 - **UI automation** is out of scope. Tools that read screens and tap controls can use
   `adbuddy` to find, reserve and capture devices.
 

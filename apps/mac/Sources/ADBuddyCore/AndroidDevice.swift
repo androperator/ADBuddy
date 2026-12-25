@@ -39,8 +39,15 @@ public struct AndroidDevice: Equatable, Identifiable, Sendable {
         self.droidSimInstance = droidSimInstance
     }
 
-    public var id: String {
-        serial
+    /// A connection to a device. Emulators use the same serials again, but never this pair, unless
+    /// the adb server restarts.
+    public struct ID: Hashable, Sendable {
+        public let serial: String
+        public let transportID: String?
+    }
+
+    public var id: ID {
+        ID(serial: serial, transportID: transportID)
     }
 
     public var isUsable: Bool {

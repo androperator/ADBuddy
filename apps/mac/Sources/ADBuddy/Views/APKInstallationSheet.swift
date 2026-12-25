@@ -5,8 +5,8 @@ struct APKInstallationSheet: View {
     let devices: [AndroidDevice]
     let installationDevices: [AndroidDevice]
     let deviceDisplayName: (AndroidDevice) -> String
-    let preferredDeviceSerial: String?
-    let deviceStates: [String: APKInstallationDeviceState]
+    let preferredDeviceID: AndroidDevice.ID?
+    let deviceStates: [AndroidDevice.ID: APKInstallationDeviceState]
     let isInstalling: Bool
     /// Empty when DroidSim is not set up on this Mac.
     let droidSimProfiles: [String]
@@ -14,7 +14,7 @@ struct APKInstallationSheet: View {
     let dismiss: () -> Void
     let install: (_ devices: [AndroidDevice], _ droidSimProfile: String?, _ openAfterInstall: Bool) -> Void
 
-    @State private var selectedDeviceSerials: Set<String>
+    @State private var selectedDeviceIDs: Set<AndroidDevice.ID>
     @State private var isDroidSimSelected: Bool
     @State private var droidSimProfile = DroidSimService.defaultProfile
     @State private var installsOnDroidSim = false
@@ -26,8 +26,8 @@ struct APKInstallationSheet: View {
         devices: [AndroidDevice],
         installationDevices: [AndroidDevice],
         deviceDisplayName: @escaping (AndroidDevice) -> String,
-        preferredDeviceSerial: String?,
-        deviceStates: [String: APKInstallationDeviceState],
+        preferredDeviceID: AndroidDevice.ID?,
+        deviceStates: [AndroidDevice.ID: APKInstallationDeviceState],
         isInstalling: Bool,
         droidSimProfiles: [String],
         droidSimOpening: DroidSimOpening?,
@@ -38,7 +38,7 @@ struct APKInstallationSheet: View {
         self.devices = devices
         self.installationDevices = installationDevices
         self.deviceDisplayName = deviceDisplayName
-        self.preferredDeviceSerial = preferredDeviceSerial
+        self.preferredDeviceID = preferredDeviceID
         self.deviceStates = deviceStates
         self.isInstalling = isInstalling
         self.droidSimProfiles = droidSimProfiles
@@ -46,15 +46,9 @@ struct APKInstallationSheet: View {
         self.dismiss = dismiss
         self.install = install
 
-        let initialDeviceSerials: Set<String>
-        if let preferredDeviceSerial,
-           devices.contains(where: { $0.serial == preferredDeviceSerial }) {
-            initialDeviceSerials = [preferredDeviceSerial]
-        } else {
-            initialDeviceSerials = devices.first.map { [$0.serial] } ?? []
-        }
-        _selectedDeviceSerials = State(initialValue: initialDeviceSerials)
-        _isDroidSimSelected = State(initialValue: initialDeviceSerials.isEmpty && !droidSimProfiles.isEmpty)
+        let selected = DeviceSelection.initial(preferred: preferredDeviceID, in: devices)
+        _selectedDeviceIDs = State(initialValue: selected.map { [$0] } ?? [])
+        _isDroidSimSelected = State(initialValue: selected == nil && !droidSimProfiles.isEmpty)
     }
 
     var body: some View {
@@ -106,7 +100,7 @@ struct APKInstallationSheet: View {
 
             Toggle("Open after install", isOn: $openAfterInstall)
                 .help("Launches the installed app after a successful install when available.")
-                .disabled(isInstalling || selectedDeviceSerials.isEmpty)
+                .disabled(isInstalling || selectedDeviceIDs.isEmpty)
 
             if !deviceStates.isEmpty {
                 Divider()
@@ -144,12 +138,7 @@ struct APKInstallationSheet: View {
         .padding(20)
         .frame(width: 520)
         .onChange(of: devices) { _, devices in
-            selectedDeviceSerials.formIntersection(Set(devices.map(\.serial)))
-            if selectedDeviceSerials.isEmpty,
-               let preferredDeviceSerial,
-               devices.contains(where: { $0.serial == preferredDeviceSerial }) {
-                selectedDeviceSerials = [preferredDeviceSerial]
-            }
+            selectedDeviceIDs = DeviceSelection.updated(selectedDeviceIDs, in: devices)
         }
     }
 
@@ -185,7 +174,7 @@ struct APKInstallationSheet: View {
                 .font(.headline)
 
             ForEach(installationDevices) { device in
-                if let state = deviceStates[device.serial] {
+                if let state = deviceStates[device.id] {
                     statusRow(name: deviceDisplayName(device), detail: statusDetail(for: state)) {
                         statusImage(for: state)
                     }
@@ -223,12 +212,12 @@ struct APKInstallationSheet: View {
 
     private func selectionBinding(for device: AndroidDevice) -> Binding<Bool> {
         Binding(
-            get: { selectedDeviceSerials.contains(device.serial) },
+            get: { selectedDeviceIDs.contains(device.id) },
             set: { isSelected in
                 if isSelected {
-                    selectedDeviceSerials.insert(device.serial)
+                    selectedDeviceIDs.insert(device.id)
                 } else {
-                    selectedDeviceSerials.remove(device.serial)
+                    selectedDeviceIDs.remove(device.id)
                 }
             }
         )
@@ -254,12 +243,12 @@ struct APKInstallationSheet: View {
         case .installing:
             "Installing"
         case .succeeded(let outcome):
-            switch outcome.launchResult {
-            case .notRequested:
+            switch outcome {
+            case .installed:
                 "Installed"
-            case .launched:
+            case .opened:
                 "Installed and opened"
-            case .unavailable(let message), .failed(let message):
+            case .notOpened(let message):
                 message
             }
         case .failed(let message):
@@ -294,7 +283,7 @@ struct APKInstallationSheet: View {
     }
 
     private func submit() {
-        let selectedDevices = devices.filter { selectedDeviceSerials.contains($0.serial) }
+        let selectedDevices = devices.filter { selectedDeviceIDs.contains($0.id) }
         let profile = isDroidSimSelected && !droidSimProfiles.isEmpty ? droidSimProfile : nil
         guard !selectedDevices.isEmpty || profile != nil else {
             validationMessage = "Select at least one device."

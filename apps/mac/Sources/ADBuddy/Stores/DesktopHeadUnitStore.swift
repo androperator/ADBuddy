@@ -6,7 +6,9 @@ import Observation
 @MainActor
 @Observable
 final class DesktopHeadUnitStore {
-    private(set) var selectedSerial = ""
+    /// What the person chose, whether or not it is still there.
+    private(set) var selected: AndroidDevice?
+    private var available: [AndroidDevice] = []
     /// Whether the SDK has the Desktop Head Unit. Nil until that is known.
     private(set) var isInstalled: Bool?
     /// What the selected device has. Nil until that is known.
@@ -23,25 +25,31 @@ final class DesktopHeadUnitStore {
     @ObservationIgnored private var session: Task<Void, Never>?
     @ObservationIgnored private var installation: Task<Void, Never>?
     private let backend: any AndroidAutoRunning
-    private let continueDespiteLease: (String, String) -> Bool
+    private let leaseQuestion: LeaseQuestion
 
     init(
         backend: any AndroidAutoRunning = CommandLineTool(),
-        continueDespiteLease: @escaping (String, String) -> Bool = { deviceName, reason in
-            LeasedDeviceChoice.ask(
-                about: deviceName, reason: reason, harm: "Android Auto could disturb that work."
-            ) == .continueAnyway
-        }
+        leaseQuestion: LeaseQuestion = LeaseQuestion(harm: "Android Auto could disturb that work.")
     ) {
         self.backend = backend
-        self.continueDespiteLease = continueDespiteLease
+        self.leaseQuestion = leaseQuestion
     }
 
     private static let noSDK = "Locate an Android SDK in Settings before using Android Auto."
 
-    func selectDevice(_ serial: String) {
-        guard activeSerial == nil, selectedSerial != serial else { return }
-        selectedSerial = serial
+    /// The selected device, as it is connected now.
+    var device: AndroidDevice? { DeviceSelection.current(selected, in: available) }
+
+    /// Selects the first device that comes, but never another one for a device that left.
+    func use(_ devices: [AndroidDevice]) {
+        let hadNone = available.isEmpty
+        available = devices
+        if hadNone, selected == nil { selectDevice(devices.first) }
+    }
+
+    func selectDevice(_ device: AndroidDevice?) {
+        guard activeSerial == nil, selected?.id != device?.id else { return }
+        selected = device
         forgetCheck()
         app = nil
         message = nil
@@ -54,7 +62,7 @@ final class DesktopHeadUnitStore {
         isChecking = false
     }
 
-    /// Looks at the SDK and the selected device. Unless `clearMessage`, an earlier message stays.
+    /// Looks at the SDK and the selected device, if it is there. Unless `clearMessage`, an earlier message stays.
     func check(sdk: AndroidSDK?, clearMessage: Bool = true) async {
         guard activeSerial == nil, !isInstalling else { return }
         forgetCheck()
@@ -69,15 +77,16 @@ final class DesktopHeadUnitStore {
             return
         }
         let id = checkID
+        let device = device
         isChecking = true
         defer { if checkID == id { isChecking = false } }
-        let result = await backend.headUnitStatus(device: selectedSerial.isEmpty ? nil : selectedSerial, sdk: sdk)
+        let result = await backend.headUnitStatus(device: device, sdk: sdk)
         guard checkID == id, !Task.isCancelled else { return }
         switch result {
         case let .success(status): use(status)
         case let .failure(error):
             message = message ?? error.message
-            guard !selectedSerial.isEmpty else { return }
+            guard device != nil else { return }
             // The device may be the problem, and the SDK can be asked about without it.
             let sdkOnly = await backend.headUnitStatus(device: nil, sdk: sdk)
             guard checkID == id, !Task.isCancelled, case let .success(status) = sdkOnly else { return }
@@ -113,23 +122,24 @@ final class DesktopHeadUnitStore {
         }
     }
 
-    func open(_ page: AndroidAutoPage, on device: AndroidDevice, sdk: AndroidSDK?) {
-        guard let sdk, activeSerial == nil, !isOpening, !isShuttingDown else { return }
+    func open(_ page: AndroidAutoPage, sdk: AndroidSDK?) {
+        guard let device, let sdk, activeSerial == nil, !isOpening, !isShuttingDown else { return }
         isOpening = true
         message = nil
         Task {
             defer { isOpening = false }
-            let result = await askingAboutLease(of: device) { [backend] despiteLease in
-                await backend.open(page, onDevice: device.serial, sdk: sdk, despiteLease: despiteLease)
+            let result = await leaseQuestion.asking(
+                about: device, while: { !isShuttingDown }
+            ) { [backend] despiteLease in
+                await backend.open(page, on: device, sdk: sdk, despiteLease: despiteLease)
             }
-            guard selectedSerial == device.serial else { return }
+            guard self.device?.id == device.id else { return }
             if case let .failure(error) = result { message = error.message }
         }
     }
 
-    func start(device: AndroidDevice, sdk: AndroidSDK?) {
-        guard !isInstalling, !isOpening, activeSerial == nil, !isShuttingDown else { return }
-        selectDevice(device.serial)
+    func start(sdk: AndroidSDK?) {
+        guard let device, !isInstalling, !isOpening, activeSerial == nil, !isShuttingDown else { return }
         forgetCheck()
         message = nil
         connectionEnded = false
@@ -147,7 +157,7 @@ final class DesktopHeadUnitStore {
 
     /// Returns once the head unit is closed, with what the person should know.
     private func run(on device: AndroidDevice, sdk: AndroidSDK) async -> String? {
-        switch await backend.headUnitStatus(device: device.serial, sdk: sdk) {
+        switch await backend.headUnitStatus(device: device, sdk: sdk) {
         case let .failure(error): return Task.isCancelled ? nil : error.message
         case let .success(status):
             use(status)
@@ -157,8 +167,10 @@ final class DesktopHeadUnitStore {
             guard app.canStart else { return app.guidance }
         }
         AppLogger.emulator.info("Starting the Desktop Head Unit")
-        let result = await askingAboutLease(of: device) { [backend] despiteLease in
-            await backend.runHeadUnit(device: device.serial, sdk: sdk, despiteLease: despiteLease) { [weak self] in
+        let result = await leaseQuestion.asking(
+            about: device, while: { !isShuttingDown }
+        ) { [backend] despiteLease in
+            await backend.runHeadUnit(device: device, sdk: sdk, despiteLease: despiteLease) { [weak self] in
                 self?.hasStarted = true
             }
         }
@@ -174,15 +186,6 @@ final class DesktopHeadUnitStore {
             AppLogger.emulator.error("The Desktop Head Unit failed: \(error.code ?? error.message, privacy: .public)")
             return Task.isCancelled ? nil : error.message
         }
-    }
-
-    /// Nil if the person chose not to disturb whoever has the device.
-    private func askingAboutLease<Value>(
-        of device: AndroidDevice, _ action: @MainActor (_ despiteLease: Bool) async -> Result<Value, CommandLineToolError>
-    ) async -> Result<Value, CommandLineToolError>? {
-        let result = await action(false)
-        guard case let .failure(error) = result, error.isAboutLease, !Task.isCancelled, !isShuttingDown else { return result }
-        return continueDespiteLease(device.displayName, error.message) ? await action(true) : nil
     }
 
     func stop() { session?.cancel() }

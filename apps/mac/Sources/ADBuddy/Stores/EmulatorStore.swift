@@ -365,7 +365,7 @@ final class EmulatorStore {
         launchAttempts[virtualDevice.name] = nil
         updateStatus(.stopping(device), for: virtualDevice)
         Task { [weak self, emulators] in
-            let result = await emulators.stopEmulator(serial: device.serial, sdk: sdk)
+            let result = await emulators.stopEmulator(virtualDevice.name, sdk: sdk)
             guard let self else { return }
             switch result {
             case .success:
