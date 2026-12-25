@@ -295,6 +295,43 @@ esac
     }
 
     #[test]
+    fn a_closing_window_may_answer_anything() {
+        for (says, exit) in [
+            ("echo 'droidsim ctl: connection reset' >&2", "exit 1"),
+            ("sleep 60", "exit 0"),
+        ] {
+            let slow = UNTIL_QUIT.replace("done; }", "done; sleep 1.5; }");
+            let again = format!(
+                "case \"$*\" in *' quit') if [ -e \"$folder/quit\" ]; then {says}; {exit}; fi;; esac"
+            );
+            let sim = Sim::new(&format!("{slow}\n{again}"), LISTS);
+            let (mut child, app, endpoint) = sim.open();
+            // Nobody else cleans up.
+            child.kill().unwrap();
+            child.wait().unwrap();
+            let instance = sim.instance("phone");
+            assert_eq!(sim.does(&["stop", &instance]).data()["wasOpen"], true);
+            assert!(!runs(&app) && !runs(&endpoint), "{says}");
+        }
+    }
+
+    #[test]
+    fn a_window_that_never_answers_holds_nobody_up_for_long() {
+        let hangs = format!(
+            "{UNTIL_QUIT}\ncase \"$*\" in *' ping'|*' quit') [ ! -e \"$folder/app-runs\" ] || exec sleep 60;; esac"
+        );
+        let sim = Sim::new(&hangs, LISTS);
+        let (mut child, app, endpoint) = sim.open();
+        let started = std::time::Instant::now();
+        sim.does(&["open", "a.apk"]).error("DROIDSIM_ALREADY_OPEN");
+        sim.does(&["stop", &sim.instance("phone")]).error("TIMEOUT");
+        assert!(started.elapsed() < Duration::from_secs(14));
+        assert!(runs(&app) && runs(&endpoint));
+        sim.fixture.write("quit", "");
+        child.wait().unwrap();
+    }
+
+    #[test]
     fn a_window_that_stays_open_is_not_called_closed() {
         let stays = "app() { while [ -e \"$folder/droidsim\" ]; do sleep 0.05; done; }";
         let sim = Sim::new(stays, LISTS);

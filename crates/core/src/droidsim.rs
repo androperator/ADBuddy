@@ -28,6 +28,8 @@ const CLEANING_UP: Duration = Duration::from_secs(20);
 const ENDING: Duration = Duration::from_secs(5);
 /// Until a window that no longer answers, or not yet, counts as open.
 const SETTLING: Duration = Duration::from_secs(2);
+/// For a window to answer. Others wait meanwhile.
+const ANSWERING: Duration = Duration::from_secs(5);
 /// `ctl` ends with this if no app is running in the instance.
 const NOT_RUNNING: i32 = 3;
 
@@ -186,11 +188,7 @@ impl DroidSim {
         let _turn = self.turn(session)?;
         let settled = Instant::now() + SETTLING;
         loop {
-            let answers = self.run("ping", &["ctl", &instance, "ping"], session)?;
-            match answers.ending {
-                Ending::Canceled | Ending::TimedOut => return Err(failure("ping", &answers)),
-                _ => {}
-            }
+            let answers = self.ask("ping", &instance, session)?;
             let is_running = self.is_running(&instance, session)?;
             if !answers.succeeded() && !is_running {
                 break;
@@ -204,7 +202,14 @@ impl DroidSim {
             session.cancel.wait(POLL);
         }
         // It can outlive its app, and a second one would get a serial of its own.
-        self.end_endpoints(&instance, session)?;
+        self.end_endpoints(&instance, session)
+            .map_err(|error| match error.code {
+                // Not the step of a window that is open.
+                Code::DroidsimFailed => error
+                    .with("step", "leftover")
+                    .with("instance", instance.clone()),
+                _ => error,
+            })?;
         let running = self.running(session)?;
         if session.cancel.is_requested() {
             return Err(Error::new(Code::Canceled, "Canceled."));
@@ -257,8 +262,11 @@ impl DroidSim {
             {
                 let said = endpoint.last_words();
                 window.endpoint = None;
-                let said = said.unwrap_or_else(|| format!("It ended with {status}."));
-                unlisted = Some((Instant::now() + 20 * POLL, not_listed(&said)));
+                // By itself it ends well only when the window is closing, however long that takes.
+                if !status.success() {
+                    let said = said.unwrap_or_else(|| format!("It ended with {status}."));
+                    unlisted = Some((Instant::now() + 20 * POLL, not_listed(&said)));
+                }
             }
             if let Some((_, error)) = unlisted.take_if(|(when, _)| *when <= Instant::now()) {
                 warn(&error);
@@ -290,13 +298,17 @@ impl DroidSim {
         // Otherwise, somebody could open it again between the steps, and lose half of it.
         let _turn = self.turn(session)?;
         let mut was_open = false;
+        let mut was_told = false;
         loop {
-            // Again each time: one that is just opening does not listen yet.
-            let output = self.run("quit", &["ctl", instance, "quit"], session)?;
-            match output.ending {
-                Ending::Exited(0) => was_open = true,
-                Ending::Exited(NOT_RUNNING) => {}
-                _ => return Err(named(failure("quit", &output))),
+            // Again if it is just opening and does not listen yet. One that is closing already may
+            // answer anything.
+            if !was_told {
+                let output = self.ask("quit", instance, session)?;
+                match output.ending {
+                    Ending::Exited(0) => (was_told, was_open) = (true, true),
+                    Ending::Exited(NOT_RUNNING) => {}
+                    _ => return Err(named(failure("quit", &output))),
+                }
             }
             if !self.is_running(instance, session)? {
                 break;
@@ -369,6 +381,21 @@ impl DroidSim {
                 let message = "adb still lists the closed window. Its endpoint does not end.";
                 return Err(failed("adbd", message));
             }
+        }
+    }
+
+    /// Not even a window that never answers can hold up the rest for long.
+    fn ask(&self, step: &str, instance: &str, session: Session) -> Result<Output> {
+        let deadline = session.deadline.min(Instant::now() + ANSWERING);
+        let short = Session {
+            deadline,
+            ..session
+        };
+        let output = self.run(step, &["ctl", instance, step], short)?;
+        match output.ending {
+            Ending::Canceled => Err(failure(step, &output)),
+            Ending::TimedOut if session.deadline <= Instant::now() => Err(failure(step, &output)),
+            _ => Ok(output),
         }
     }
 
