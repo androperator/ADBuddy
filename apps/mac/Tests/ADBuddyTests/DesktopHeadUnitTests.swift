@@ -103,7 +103,39 @@ final class DesktopHeadUnitTests: XCTestCase {
         XCTAssertEqual(store.device?.id, device("phone", transportID: "9").id)
         store.selectDevice(nil)
         store.use([device("other")])
+        store.use([])
+        store.use([device("other")])
         XCTAssertNil(store.selected, "The person chose none")
+    }
+
+    func testOpeningThePhoneThatCameBackKeepsWhatIsKnown() async {
+        let store = store()
+        let again = device("phone", transportID: "9")
+        store.use([again])
+        await store.check(sdk: sdk)
+        store.selectDevice(again)
+        XCTAssertEqual(store.selected, again)
+        XCTAssertNotNil(store.app)
+    }
+
+    func testACheckThatWorksTakesAwayTheProblemOfTheOneBefore() async {
+        let store = store()
+        let works = backend.status
+        backend.status = .failure(.init(message: "ADB failed."))
+        await store.check(sdk: sdk, clearMessage: false)
+        XCTAssertEqual(store.message, "ADB failed.")
+        backend.status = works
+        await store.check(sdk: sdk, clearMessage: false)
+        XCTAssertNil(store.message)
+
+        // How a session ended stays.
+        backend.end = .success(nil)
+        store.start(sdk: sdk)
+        await wait { store.activeSerial == nil }
+        let ended = store.message
+        await store.check(sdk: sdk, clearMessage: false)
+        XCTAssertNotNil(ended)
+        XCTAssertEqual(store.message, ended)
     }
 
     func testAPhoneThatLeftDuringItsSessionIsMissingAfterIt() async {

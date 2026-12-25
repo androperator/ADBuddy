@@ -46,7 +46,7 @@ both against the same files.
   labels need macOS. Mirroring and recording need the scrcpy inside the Mac app.
 - **The Mac app** owns windows, menus, notifications, the clipboard, Finder, and
   anything else a person sees. It works with devices through `adbuddy`. Only
-  Logcat and DroidSim windows still use their own code.
+  Logcat still uses its own code.
 - **UI automation** is out of scope. Tools that read screens and tap controls can use
   `adbuddy` to find, reserve and capture devices.
 

@@ -17,6 +17,7 @@ It is under development. Its commands can still change between development build
 | `adbuddy open-link` | Opens a link on a device |
 | `adbuddy device show` | Shows a device's Android version, language and screens. Other `device` commands change its theme, navigation or drawing aids, and open Android's Settings |
 | `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. Other `emulator` commands stop, create and delete AVDs and download system images |
+| `adbuddy droidsim open FILE` | Opens an APK in a window of its own, without an emulator. Needs a Mac with Apple silicon and Google's DroidSim |
 | `adbuddy head-unit start` | Shows Android Auto in a window, as a car does. Only on macOS |
 | `adbuddy lease …` | Keeps a phone or emulator for you while you use it. Needs a Mac with Apple silicon |
 | `adbuddy guard …` | Makes `adb` refuse devices that you have not leased. Needs a Mac with Apple silicon |
@@ -62,7 +63,8 @@ with `curl`: macOS blocks a copy that a browser downloaded.
 ## Results
 
 Every command prints one JSON object on one line. Only [`devices --watch`](#devices---watch),
-[`mirror`](#mirror), [`record`](#record) and [`head-unit start`](#head-unit) print lines before that.
+[`mirror`](#mirror), [`record`](#record), [`droidsim open`](#droidsim) and
+[`head-unit start`](#head-unit) print lines before that.
 
 ```json
 {"protocolVersion":1,"ok":true,"data":{}}
@@ -212,6 +214,8 @@ Emulators use the same serials again. If somebody chose a device a while ago, ad
 `--transport-id` with its `transportId` from [`adbuddy devices`](#devices). If another device, or
 a new connection of the same one, has the serial by then, the result is `DEVICE_REPLACED` and
 nothing is done. All commands with `--device` take it, except `emulator stop` and `lease check`.
+It needs `--device` too. If two connected devices share a serial, `mirror`, `record` and commands
+that change something may still refuse, as their tools know only the serial.
 
 - `data` has `device` (`{serial, kind}`), `output`, `display`, `width`, `height`, `bytes`,
   `diagnosticBytes`, `original`, `halfSize` and `frame`. The size is that of the image in
@@ -530,6 +534,46 @@ the one that `JAVA_HOME` names, else the one inside Android Studio if it is in `
   before. If it is killed, a hidden `.adbuddy-new-` folder can stay in the AVD folder, which a
   later `create` erases after a day.
 
+## `droidsim`
+
+```sh
+adbuddy droidsim profiles
+adbuddy droidsim open app.apk --profile tablet
+adbuddy droidsim stop adbuddy-com.example-tablet
+```
+
+DroidSim is Google's way to run one app in a window on a Mac, without an emulator. It needs Apple
+silicon, and Google's Android CLI with its DroidSim pack in `~/.android`. `adbuddy` installs
+neither.
+
+| Command | What it does |
+| --- | --- |
+| `profiles` | `data.profiles` has the devices that a window can look like, including your own |
+| `open FILE` | Opens the app and waits until its window closes. `--profile` is `phone` unless you choose another |
+| `stop INSTANCE` | Closes a window, whoever opened it. `data.wasOpen` is `false` if there was none |
+
+```json
+{"protocolVersion":1,"event":"started","data":{"instance":"adbuddy-com.example-tablet","profile":"tablet","serial":"emulator-5584"}}
+{"protocolVersion":1,"ok":true,"data":{"ended":"closed","instance":"adbuddy-com.example-tablet"}}
+```
+
+- **The window outlives the command.** When `open` is interrupted, or its input closes, `ended` is
+  `detached` and the window stays. `stop` closes it. After that, or if `open` was killed, a window
+  that somebody closes by hand stays in `adb`'s list until `stop`.
+- `started` comes when DroidSim runs. The app may need a moment more, and can still fail to start.
+- An app with the same profile is open only once. Its data is kept for the next time.
+- `serial` is how the window is listed by [`adbuddy devices`](#devices), which takes a moment.
+  It is `null` if DroidSim had to choose a port itself.
+- A `warning` line has an `error`. With the step `adbd`, `adb` does not list the window, which still
+  works. Otherwise the window is closed, but `adb` may still list it; `stop` tries again.
+- `stop` answers when the window is gone, so the app can be opened again at once.
+- The package's name comes from `aapt2` in the Android SDK's build tools. Without it, the window
+  is named after the file, and has other data than a window named after the package.
+- [`screenshot`](#screenshot) and [`device show`](#device) work with these windows. Most other
+  commands refuse them, because DroidSim lacks what they need.
+
+There are no leases for DroidSim windows. Close only those that you opened.
+
 ## `head-unit`
 
 ```sh
@@ -736,8 +780,8 @@ get no answer.
 
 - `version`: `version`, `commit` (`null` unless it was set when building) and
   `platform` (`{os, arch}`).
-- `capabilities`: `platform`, `commands`, and `leases`, `framing`, `mirroring` and `recording`
-  (`{available, reason}`).
+- `capabilities`: `platform`, `commands`, and `leases`, `framing`, `mirroring`, `recording` and
+  `droidsim` (`{available, reason}`).
 
 ## `guard`
 
@@ -828,6 +872,9 @@ device.
 | `RECORDER_MISSING` | This `adbuddy` is not the one inside ADBuddy.app, which has the program for this |
 | `RECORDING_FAILED` | Nothing was recorded. `details.recorderOutput` has the reason, if scrcpy gave one |
 | `MIRROR_FAILED` | The screen could not be shown. `details.recorderOutput` has the reason, if scrcpy gave one |
+| `DROIDSIM_NOT_SET_UP` | DroidSim cannot run here, or is not installed |
+| `DROIDSIM_ALREADY_OPEN` | The app is open with this profile. `details.instance` names the window |
+| `DROIDSIM_FAILED` | `details.step` did not work: `profiles`, `ping`, `look` (at the running programs), `app`, `adbd` (listing the window in `adb`), `leftover` (ending what lists a closed window) or `quit`. For `app`, `details.reason` is `crashed`, `notResponding` or `null`, and `details.droidsimOutput` has what DroidSim said about it |
 | `HEAD_UNIT_FAILED` | The head unit ended with an error, and `details.output` has what it said. Or `details.step` did not work: `tunnel` (the port to the phone) or `open`, for which `details.adbOutput` has the reason |
 | `HEAD_UNIT_NOT_INSTALLED` | The head unit is not in the SDK. `details.license` is `true` if `install` needs `--accept-licenses`, and `false` if installing failed. `details.hasSdk` is `false` if there is no SDK to install it into |
 | `HEAD_UNIT_PROTECTION_MISSING` | macOS has no `sandbox-exec`, so the head unit was not started, or refused it, as where `adbuddy` runs in a sandbox itself. That is known only after `started` |

@@ -211,20 +211,11 @@ final class CommandLineToolTests: XCTestCase {
         other.arguments = ["60"]
         try other.run()
         defer { other.terminate() }
-        let launched = folder.appendingPathComponent("launched")
-        try ApplicationProcessLauncher().launch(
-            executablePath: "/bin/sh", arguments: ["-c", "echo $$ >'\(launched.path)'; exec sleep 60"],
-            environment: nil, onExit: nil
-        )
-        try await wait(for: "launched")
-        let pid = try XCTUnwrap(Int32(text("launched").trimmingCharacters(in: .newlines)))
-        defer { kill(pid, SIGTERM) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("ended").path))
 
         reading.cancel()
         try await wait(for: "ended")
         XCTAssertTrue(other.isRunning)
-        XCTAssertEqual(kill(pid, 0), 0)
     }
 
     // MARK: Mirroring
@@ -619,6 +610,94 @@ final class CommandLineToolTests: XCTestCase {
         try write(#"head -n 1 "$contract/head-unit.jsonl"; exit 3"#)
         let died = await tool.runHeadUnit(device: Self.device("S"), sdk: sdk, despiteLease: false) {}
         XCTAssertEqual(died, .failure(.headUnitStopped))
+    }
+
+    // MARK: DroidSim
+
+    func testKnowsWhetherDroidSimIsThere() async throws {
+        for (answer, expected) in [
+            (#"{"protocolVersion":1,"ok":true,"data":{"droidsim":{"available":true,"reason":null}}}"#, true),
+            (#"{"protocolVersion":1,"ok":true,"data":{"droidsim":{"available":false,"reason":"No."}}}"#, false),
+            (#"{"protocolVersion":1,"ok":true,"data":{}}"#, false),
+        ] {
+            try write(#"printf '%s\n' "$@" >"$folder/arguments"; echo '\#(answer)'"#)
+            let isAvailable = await tool.isDroidSimAvailable()
+            XCTAssertEqual(isAvailable, expected, answer)
+            XCTAssertEqual(try text("arguments"), "capabilities\n")
+        }
+    }
+
+    func testListsDroidSimProfiles() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/droidsim-profiles.json""#)
+        let profiles = try await tool.droidSimProfiles().get()
+        XCTAssertEqual(profiles, ["phone", "tablet", "my own"])
+        XCTAssertEqual(try text("arguments"), "droidsim\nprofiles\n")
+        try write("exit 3")
+        let failed = await tool.droidSimProfiles()
+        XCTAssertEqual(failed, .failure(.noDroidSimProfiles))
+    }
+
+    @MainActor
+    private static func open(
+        _ tool: CommandLineTool, _ sdk: AndroidSDK?, profile: String = "my own"
+    ) async -> (events: [DroidSimEvent], result: Result<Void, CommandLineToolError>) {
+        var events: [DroidSimEvent] = []
+        let archive = AndroidPackageArchive(fileURL: URL(fileURLWithPath: "/tmp/My App.apk"))
+        let result = await tool.openInDroidSim(archive, profile: profile, sdk: sdk) { events.append($0) }
+        return (events, result)
+    }
+
+    func testFollowsADroidSimWindowUntilItCloses() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/droidsim.jsonl""#)
+        let closed = await Self.open(tool, sdk)
+        XCTAssertEqual(closed.events, [.opened(instance: "adbuddy-com.example-tablet")])
+        XCTAssertNoThrow(try closed.result.get())
+        XCTAssertEqual(try text("arguments"), "droidsim\nopen\n--profile=my own\n--sdk=/my sdk\n--\n/tmp/My App.apk\n")
+        _ = await Self.open(tool, nil)
+        XCTAssertEqual(try text("arguments"), "droidsim\nopen\n--profile=my own\n--\n/tmp/My App.apk\n")
+    }
+
+    func testAWindowThatIsNotListedIsStillFollowed() async throws {
+        try write(#"""
+        head -n 1 "$contract/droidsim.jsonl"
+        echo '{"protocolVersion":1,"event":"warning","error":{"code":"DROIDSIM_FAILED","message":"Port taken.","details":{"step":"adbd"}}}'
+        echo '{"protocolVersion":1,"event":"warning","error":{"code":"DROIDSIM_FAILED","message":"Still there.","details":{"step":"leftover"}}}'
+        echo '{"protocolVersion":1,"ok":false,"error":{"code":"DROIDSIM_FAILED","message":"The app crashed.","details":{"step":"app","reason":"crashed"}}}'
+        exit 1
+        """#)
+        let crashed = await Self.open(tool, sdk)
+        XCTAssertEqual(crashed.events, [
+            .opened(instance: "adbuddy-com.example-tablet"),
+            .unlisted(.init(code: "DROIDSIM_FAILED", message: "Port taken.")),
+            .leftover(.init(code: "DROIDSIM_FAILED", message: "Still there.")),
+        ])
+        XCTAssertThrowsError(try crashed.result.get()) {
+            XCTAssertEqual($0 as? CommandLineToolError, .init(code: "DROIDSIM_FAILED", message: "The app crashed."))
+        }
+    }
+
+    func testSaysWhyDroidSimOpenedNothing() async throws {
+        for (script, message) in [
+            (#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"DROIDSIM_ALREADY_OPEN","message":"It is open.","details":{"instance":"i"}}}'"#,
+             "It is open.\n\nStop the open window first, or choose another device profile."),
+            (#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"DROIDSIM_NOT_SET_UP","message":"Not here."}}'"#,
+             "Not here.\n\nSet up DroidSim with ~/.android/bin/android-cli, then try again."),
+            ("exit 3", CommandLineToolError.droidSimWindowLost.message),
+        ] {
+            try write(script)
+            let (events, result) = await Self.open(tool, sdk)
+            XCTAssertEqual(events, [])
+            XCTAssertThrowsError(try result.get()) { XCTAssertEqual($0.localizedDescription, message) }
+        }
+    }
+
+    func testStopsADroidSimWindow() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/droidsim-stop.json""#)
+        try await tool.stopDroidSim(instance: "-x").get()
+        XCTAssertEqual(try text("arguments"), "droidsim\nstop\n--\n-x\n")
+        try write("exit 3")
+        let failed = await tool.stopDroidSim(instance: "x")
+        XCTAssertThrowsError(try failed.get()) { XCTAssertEqual($0 as? CommandLineToolError, .droidSimNotStopped) }
     }
 
     // MARK: Device control

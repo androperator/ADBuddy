@@ -51,6 +51,9 @@ pub enum Command {
     /// Start, stop, create and delete emulators
     #[command(subcommand)]
     Emulator(Emulator),
+    /// Show one app in a window of its own, on a Mac with Apple silicon
+    #[command(subcommand, name = "droidsim")]
+    DroidSim(DroidSimCommand),
     /// Show Android Auto as a car does, on a Mac
     #[command(subcommand)]
     HeadUnit(HeadUnit),
@@ -411,6 +414,46 @@ pub enum Emulator {
         #[command(flatten)]
         tools: ToolOptions,
     },
+}
+
+#[derive(Subcommand)]
+pub enum DroidSimCommand {
+    /// List the devices that a window can look like
+    Profiles,
+    /// Open an APK in a window, and wait until that closes
+    Open {
+        /// The .apk file
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+        /// The device to look like, as `profiles` lists it
+        #[arg(long, value_name = "NAME", default_value = "phone", value_parser = parse_droidsim_profile)]
+        profile: String,
+        /// Read the APK with the build tools of this Android SDK
+        #[arg(long, value_name = "FOLDER")]
+        sdk: Option<PathBuf>,
+    },
+    /// Close a window
+    Stop {
+        /// Its name, as `open` prints it and `adbuddy devices` lists it
+        #[arg(value_name = "INSTANCE", value_parser = parse_instance)]
+        instance: String,
+    },
+}
+
+/// Neither may look like an option to DroidSim.
+fn parse_droidsim_profile(text: &str) -> Result<String, String> {
+    let text = parse_text(text)?;
+    if text.starts_with('-') {
+        return Err("a profile's name does not start with a dash".into());
+    }
+    Ok(text)
+}
+
+fn parse_instance(text: &str) -> Result<String, String> {
+    if !adbuddy_core::droidsim::is_instance(text) {
+        return Err("take the name from `adbuddy devices`".into());
+    }
+    Ok(text.to_owned())
 }
 
 #[derive(Subcommand)]

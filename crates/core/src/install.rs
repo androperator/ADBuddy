@@ -44,31 +44,44 @@ pub fn target(file: &Path, adb: &Adb, choice: &Choice, host: &Host, s: Session) 
         adb: Some(adb.path.clone()),
         sdk: choice.sdk.clone(),
     };
-    let aapt2 = sdk::build_tool("aapt2", &choice, host)?;
-    let session = Session {
-        deadline: s.deadline.min(Instant::now() + READING),
-        ..s
-    };
-    let mut command = Command::new(aapt2);
-    let output = catalog::run(command.args(["dump", "badging"]).arg(file), None, session)?;
-    let said = String::from_utf8_lossy(&output.stdout);
-    let package = name_in(&said, "package:").filter(|it| apps::is_package(it));
-    let Some(package) = package.filter(|_| output.succeeded()) else {
-        let shown = file.to_string_lossy();
-        let error = Error::new(Code::ApkInvalid, format!("aapt2 could not read {shown}."));
-        return Err(error.with("file", shown));
-    };
+    let (package, said) = read(file, &choice, host, s)?;
     let activity = name_in(&said, "launchable-activity:")
         .filter(|it| !it.contains(|it: char| it.is_whitespace() || it.is_control()));
     match activity {
         Some(activity) => Ok(Target {
-            package: package.into(),
+            package,
             activity: activity.into(),
         }),
         None => Err(Error::new(
             Code::ApkNotLaunchable,
             "This APK does not declare a launchable activity.",
         )),
+    }
+}
+
+/// The package in an APK, and all that `aapt2` says about it.
+pub(crate) fn read(
+    file: &Path,
+    choice: &Choice,
+    host: &Host,
+    s: Session,
+) -> Result<(String, String)> {
+    let aapt2 = sdk::build_tool("aapt2", choice, host)?;
+    let session = Session {
+        deadline: s.deadline.min(Instant::now() + READING),
+        ..s
+    };
+    let mut command = Command::new(aapt2);
+    let output = catalog::run(command.args(["dump", "badging"]).arg(file), None, session)?;
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    let package = name_in(&said, "package:").filter(|it| apps::is_package(it));
+    match package.filter(|_| output.succeeded()) {
+        Some(package) => Ok((package.into(), said)),
+        None => {
+            let shown = file.to_string_lossy();
+            let error = Error::new(Code::ApkInvalid, format!("aapt2 could not read {shown}."));
+            Err(error.with("file", shown))
+        }
     }
 }
 

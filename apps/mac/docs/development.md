@@ -172,8 +172,8 @@ unrelated running devices intact.
 
 ## DroidSim verification
 
-Run `scripts/test.sh ADBuddyTests.DroidSimServiceTests`. The tests use fake
-runners and do not start DroidSim. Follow the live checks in
+Run `scripts/test.sh ADBuddyTests.DroidSimStoreTests`, and `cargo test -p adbuddy droidsim`
+for the command. Neither starts the real DroidSim. Follow the live checks in
 [product scope](product-scope.md#droidsim) on an Apple silicon Mac where
 `ANDROID_CLI_APKSIM=1 ~/.android/bin/android-cli apksim -- profiles` works.
 List units with `… apksim -- instances`. Send only SIGTERM to `android-cli`: a
