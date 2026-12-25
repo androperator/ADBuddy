@@ -160,13 +160,16 @@ public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
     static let noDeviceDetails = Self(message: "ADBuddy could not read what the device is.")
     static let noForegroundApp = Self(message: "ADBuddy could not find out which app is in front.")
     static let deviceCommandStopped = Self(message: "ADBuddy stopped unexpectedly, so the device may or may not have done it.")
+    static let noDroidSimProfiles = Self(message: "ADBuddy could not read the DroidSim profiles.")
+    static let droidSimWindowLost = Self(message: "ADBuddy lost track of the app. Its window may still be open.")
+    static let droidSimNotStopped = Self(message: "ADBuddy stopped unexpectedly, so the app may or may not be closed.")
     static let headUnitStopped = Self(message: "The Desktop Head Unit stopped unexpectedly.")
     static let noScreenshot = Self(message: "The screenshot stopped unexpectedly.")
 }
 
 /// The `adbuddy` command inside the app. See `docs/cli.md` in the repository for what it answers.
 public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording, DeviceMirroring, CaptureSettingsKeeping,
-    EmulatorControlling, EmulatorCreating, AndroidAutoRunning, DeviceControlling {
+    EmulatorControlling, EmulatorCreating, AndroidAutoRunning, DeviceControlling, DroidSimRunning {
     private let executablePath: String
     private let runner = ProcessRunner()
 
@@ -389,6 +392,32 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
                 + ["--", archive.fileURL.path],
             orElse: .deviceCommandStopped
         ).flatMap { $0.installedPackage ?? .failure(.deviceCommandStopped) }
+    }
+
+    public func isDroidSimAvailable() async -> Bool {
+        guard case let .success(reply) = await reply(to: ["capabilities"], orElse: .stopped) else { return false }
+        return reply.isDroidSimAvailable
+    }
+
+    public func droidSimProfiles() async -> Result<[String], CommandLineToolError> {
+        await reply(to: ["droidsim", "profiles"], orElse: .noDroidSimProfiles)
+            .flatMap { $0.droidSimProfiles ?? .failure(.noDroidSimProfiles) }
+    }
+
+    public func openInDroidSim(
+        _ archive: AndroidPackageArchive,
+        profile: String,
+        sdk: AndroidSDK?,
+        onEvent: @escaping @MainActor @Sendable (DroidSimEvent) -> Void
+    ) async -> Result<Void, CommandLineToolError> {
+        let arguments = ["droidsim", "open", "--profile=\(profile)"] + (sdk.map { ["--sdk=\($0.rootPath)"] } ?? [])
+        return await lastReply(to: arguments + ["--", archive.fileURL.path], orElse: .droidSimWindowLost) { reply in
+            if let event = reply.droidSimEvent { onEvent(event) }
+        }.flatMap(\.success)
+    }
+
+    public func stopDroidSim(instance: String) async -> Result<Void, CommandLineToolError> {
+        await reply(to: ["droidsim", "stop", "--", instance], orElse: .droidSimNotStopped).flatMap(\.success)
     }
 
     /// The only place that names a device. The command refuses if another one has its serial by now.
@@ -631,6 +660,8 @@ struct CommandLineReply: Sendable {
             // The command's own hints are for those who type commands.
             let advice = switch (error.code, details?.step) {
             case ("DEVICE_REPLACED", _): "Choose the device again."
+            case ("DROIDSIM_ALREADY_OPEN", _): "Stop the open window first, or choose another device profile."
+            case ("DROIDSIM_NOT_SET_UP", _): "Set up DroidSim with ~/.android/bin/android-cli, then try again."
             case ("NO_FOREGROUND_APP", _): "Bring the app forward on the device and try again."
             case ("DEVICE_SETTING_FAILED", "read"), ("DEVICE_SETTING_FAILED", "verify"):
                 "Try changing it in Android Settings."
@@ -729,6 +760,25 @@ struct CommandLineReply: Sendable {
         if open.opened == true { return .success(.opened) }
         let texts = [open.message.map(Self.plain), open.adbOutput.map { String($0.suffix(4_000)) }].compactMap(\.self)
         return .success(.notOpened(texts.isEmpty ? "Installed, but not opened." : texts.joined(separator: "\n\n")))
+    }
+
+    var isDroidSimAvailable: Bool {
+        decoded(Capabilities.self)?.droidsim.available == true
+    }
+
+    /// Nil if the line is not about profiles.
+    var droidSimProfiles: Result<[String], CommandLineToolError>? {
+        if let failure { return .failure(failure) }
+        return decoded(DroidSimProfiles.self).map { .success($0.profiles) }
+    }
+
+    /// Nil if the line is about something else.
+    var droidSimEvent: DroidSimEvent? {
+        switch event {
+        case "started": decoded(DroidSimWindow.self).map { .opened(instance: $0.instance) }
+        case "warning": failure.map { .unlisted($0) }
+        default: nil
+        }
     }
 
     /// Nil if the line is not about a screenshot.
@@ -861,6 +911,15 @@ struct CommandLineReply: Sendable {
     private struct ProfileList: Decodable { let profiles: [EmulatorHardwareProfile] }
 
     private struct ImageList: Decodable { let images: [EmulatorSystemImage] }
+
+    private struct Capabilities: Decodable {
+        struct Availability: Decodable { let available: Bool }
+        let droidsim: Availability
+    }
+
+    private struct DroidSimProfiles: Decodable { let profiles: [String] }
+
+    private struct DroidSimWindow: Decodable { let instance: String }
 
     private struct NamedApp: Decodable { let package: String }
 

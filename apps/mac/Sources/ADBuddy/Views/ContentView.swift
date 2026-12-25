@@ -93,7 +93,7 @@ struct ContentView: View {
 
         return contentWithFeedback
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            droidSimStore.refreshAvailability()
+            Task { await droidSimStore.refreshAvailability() }
         }
         .sheet(item: $deviceStore.screenRecordingOptionsDevice) { device in
             ScreenRecordingOptionsView(
@@ -143,11 +143,7 @@ struct ContentView: View {
                     dismiss: apkInstallationStore.dismissInstaller,
                     install: { devices, droidSimProfile, openAfterInstall in
                         if let droidSimProfile {
-                            Task {
-                                await droidSimStore.open(
-                                    archive, profile: droidSimProfile, sdk: deviceStore.resolvedSDK
-                                )
-                            }
+                            droidSimStore.open(archive, profile: droidSimProfile, sdk: deviceStore.resolvedSDK)
                         }
                         guard !devices.isEmpty else {
                             // Only DroidSim was chosen. Its window and banner report the outcome.

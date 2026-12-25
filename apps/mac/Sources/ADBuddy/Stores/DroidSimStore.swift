@@ -1,104 +1,96 @@
+import ADBuddyCore
 import Foundation
 import Observation
 
+/// Apps in DroidSim windows. `adbuddy` opens them, follows them until they close and stops them.
 @MainActor
 @Observable
 final class DroidSimStore {
-    private let locator: DroidSimLocator
-    private let buildToolsLocator: AndroidBuildToolsLocator
-    private let makeService: (String) -> DroidSimService
-    /// Instances opened here, until their app and ADB endpoint are both gone.
-    private var openInstances = Set<String>()
+    private let droidSim: any DroidSimRunning
+    /// The person closed these, so what their app says at the end is no news.
+    @ObservationIgnored private var closedInstances = Set<String>()
+    @ObservationIgnored private var feedbackTimer: Task<Void, Never>?
     private var stoppingInstances = Set<String>()
 
     private(set) var isAvailable = false
-    private(set) var profiles = [DroidSimService.defaultProfile]
+    private(set) var profiles = [DroidSimOpening.defaultProfile]
     private(set) var isOpening = false
     /// The app most recently opened from the install sheet.
     private(set) var opening: DroidSimOpening?
     private(set) var feedback: DroidSimFeedback?
 
-    init(
-        locator: DroidSimLocator = DroidSimLocator(),
-        buildToolsLocator: AndroidBuildToolsLocator = AndroidBuildToolsLocator(),
-        makeService: @escaping (String) -> DroidSimService = { DroidSimService(commandLinePath: $0) }
-    ) {
-        self.locator = locator
-        self.buildToolsLocator = buildToolsLocator
-        self.makeService = makeService
-        refreshAvailability()
+    init(droidSim: any DroidSimRunning = CommandLineTool()) {
+        self.droidSim = droidSim
     }
 
-    func refreshAvailability() {
-        let isAvailable = locator.commandLinePath() != nil
+    func refreshAvailability() async {
+        let isAvailable = await droidSim.isDroidSimAvailable()
         if self.isAvailable != isAvailable {
             self.isAvailable = isAvailable
         }
     }
 
+    /// Keeps the ones it has if there is no answer.
     func loadProfiles() async {
-        guard let commandLinePath = locator.commandLinePath() else {
-            return
+        if case let .success(profiles) = await droidSim.droidSimProfiles(), !profiles.isEmpty {
+            self.profiles = profiles
         }
-        profiles = await makeService(commandLinePath).profiles()
     }
 
-    func open(_ archive: AndroidPackageArchive, profile: String, sdk: AndroidSDK?) async {
+    func open(_ archive: AndroidPackageArchive, profile: String, sdk: AndroidSDK?) {
         guard !isOpening else {
             return
         }
-        opening = DroidSimOpening(profile: profile)
-        guard let service = service() else {
-            opening?.state = .failed(DroidSimFailure.unavailable.detail)
-            return
-        }
-
         isOpening = true
         feedback = nil
+        let opening = DroidSimOpening(profile: profile)
+        self.opening = opening
         AppLogger.droidSim.info("Open App in DroidSim requested")
-        let instance = await service.instanceName(
-            for: archive,
-            profile: profile,
-            aapt2Path: sdk.flatMap(buildToolsLocator.aapt2Path)
-        )
-        opening?.instance = instance
-
-        let result: DroidSimResult
-        if openInstances.insert(instance).inserted {
-            result = await service.open(
-                archive,
-                profile: profile,
-                instance: instance,
-                onAppExit: { [weak self] failure in
-                    Task { await self?.finish(instance, failure: failure, service: service) }
-                },
-                onEndpointFailure: { [weak self] failure in
-                    Task { await self?.reportEndpointFailure(failure, instance: instance) }
-                }
-            )
-            switch result {
-            case .success, .failure(.notListed):
-                // The app is starting, so its exit releases the instance.
-                break
-            case .failure:
-                openInstances.remove(instance)
-            }
-        } else {
-            result = .failure(.alreadyOpen)
+        Task {
+            await follow(opening.id, of: archive, profile: profile, sdk: sdk)
         }
+    }
 
-        isOpening = false
-        switch result {
-        case .success:
-            // The app can already have exited with a failure of its own.
-            if opening?.state == .opening {
-                opening?.state = .opened
+    /// Until the window closes, so several of these can run at once.
+    private func follow(
+        _ id: DroidSimOpening.ID, of archive: AndroidPackageArchive, profile: String, sdk: AndroidSDK?
+    ) async {
+        var instance: String?
+        let result = await droidSim.openInDroidSim(archive, profile: profile, sdk: sdk) { [self] event in
+            switch event {
+            case .opened(let opened):
+                instance = opened
+                closedInstances.remove(opened)
+                update(id, .opened)
                 showFeedback(.openRequested(archive.displayName))
+            case .unlisted(let error):
+                guard !isClosed(instance) else { return }
+                AppLogger.droidSim.error("DroidSim app is not listed: \(error.message, privacy: .public)")
+                showFeedback(.notListed(error))
             }
-        case .failure(let failure):
-            opening?.state = .failed(failure.detail)
-            showFeedback(.failure(failure))
         }
+        let wasClosed = isClosed(instance)
+        if let instance { closedInstances.remove(instance) }
+        if instance == nil, opening?.id == id { isOpening = false }
+        guard case let .failure(error) = result, !wasClosed else {
+            return
+        }
+        AppLogger.droidSim.error("DroidSim app ended: \(error.message, privacy: .public)")
+        update(id, .failed(error.message))
+        showFeedback(.notOpened(error))
+    }
+
+    private func isClosed(_ instance: String?) -> Bool {
+        instance.map(closedInstances.contains) ?? false
+    }
+
+    /// A later opening has the sheet by then.
+    private func update(_ id: DroidSimOpening.ID, _ state: DroidSimOpening.State) {
+        guard opening?.id == id else {
+            return
+        }
+        isOpening = false
+        opening?.state = state
     }
 
     func canStop(_ device: AndroidDevice) -> Bool {
@@ -109,20 +101,21 @@ final class DroidSimStore {
     }
 
     func stop(_ device: AndroidDevice) async {
-        guard let instance = device.droidSimInstance,
-              let service = service(),
-              stoppingInstances.insert(instance).inserted else {
+        guard let instance = device.droidSimInstance, stoppingInstances.insert(instance).inserted else {
             return
         }
 
         AppLogger.droidSim.info("Stop DroidSim app requested")
-        let result = await service.stop(instance: instance)
+        closedInstances.insert(instance)
+        let result = await droidSim.stopDroidSim(instance: instance)
         stoppingInstances.remove(instance)
         switch result {
         case .success:
             showFeedback(.stopped(device.displayName))
-        case .failure(let failure):
-            showFeedback(.failure(failure))
+        case .failure(let error):
+            closedInstances.remove(instance)
+            AppLogger.droidSim.error("Could not stop DroidSim app: \(error.message, privacy: .public)")
+            showFeedback(.notStopped(error))
         }
     }
 
@@ -133,40 +126,13 @@ final class DroidSimStore {
         self.feedback = nil
     }
 
-    private func finish(_ instance: String, failure: DroidSimFailure?, service: DroidSimService) async {
-        await service.stopEndpoint(of: instance)
-        openInstances.remove(instance)
-        if let failure, !stoppingInstances.contains(instance) {
-            AppLogger.droidSim.error("DroidSim app exited: \(failure.detail, privacy: .public)")
-            if opening?.instance == instance {
-                opening?.state = .failed(failure.detail)
-            }
-            showFeedback(.failure(failure))
-        }
-    }
-
-    private func reportEndpointFailure(_ failure: DroidSimFailure, instance: String) {
-        guard openInstances.contains(instance), !stoppingInstances.contains(instance) else {
-            return
-        }
-        showFeedback(.failure(failure))
-    }
-
-    private func service() -> DroidSimService? {
-        refreshAvailability()
-        guard let commandLinePath = locator.commandLinePath() else {
-            showFeedback(.failure(.unavailable))
-            return nil
-        }
-        return makeService(commandLinePath)
-    }
-
     private func showFeedback(_ feedback: DroidSimFeedback) {
         self.feedback = feedback
-        let timeout: Duration = feedback.isSuccess ? .seconds(4) : .seconds(8)
+        let timeout: Duration = feedback.isSuccess ? .seconds(4) : .seconds(30)
 
-        Task { [weak self] in
-            try? await Task.sleep(for: timeout)
+        feedbackTimer?.cancel()
+        feedbackTimer = Task { [weak self] in
+            guard (try? await Task.sleep(for: timeout)) != nil else { return }
             self?.clearFeedback(ifMatching: feedback)
         }
     }
