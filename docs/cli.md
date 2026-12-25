@@ -920,7 +920,7 @@ device.
 | `CANCELED` | It was interrupted |
 | `NO_DEVICE` | No device is ready |
 | `DEVICE_NOT_FOUND` | The device you named is not connected |
-| `DEVICE_REPLACED` | The serial you named has another connection than `--transport-id`. `details.transportIds` has the present ones |
+| `DEVICE_REPLACED` | The serial you named has another connection than `--transport-id`; `details.transportIds` has the present ones. From `logcat`: another device has the serial now |
 | `DEVICE_AMBIGUOUS` | Several devices are ready, or share the serial you named |
 | `DEVICE_NOT_READY` | The device is connected but cannot be used, or disconnected |
 | `UNSUPPORTED_DEVICE` | The device cannot do this |

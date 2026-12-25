@@ -195,7 +195,7 @@ impl<'a> Reader<'a> {
         let session = self.session(ASKING);
         self.find(session);
         let about = super::about(self.adb, &self.device, session)?;
-        self.clock = about.clock.map(|it| (it, about.asked));
+        self.clock = about.clock.map(|it| (it, about.answered));
         super::refuse_old(&about, &self.device, filter)?;
         let known = super::known(self.adb, &self.device, &about, filter, session)?;
         let mut connection = Connection { about, known };
@@ -248,11 +248,12 @@ impl<'a> Reader<'a> {
     /// Whether the device's clock was set back since it was last asked.
     fn went_back(&mut self, about: &About) -> bool {
         let before = self.clock;
-        self.clock = about.clock.map(|it| (it, about.asked));
+        self.clock = about.clock.map(|it| (it, about.answered));
         let (Some(clock), Some((before, then))) = (about.clock, before) else {
             return false;
         };
         // While this computer sleeps, its time stands still, so the device can only seem ahead.
+        // The device read its clock before it answered.
         let passed = about.asked.saturating_duration_since(then).as_secs();
         let now = u64::from(clock) + u64::from(super::OUT_OF_ORDER);
         let is_before_last = self.last.is_some_and(|it| now < u64::from(it.seconds));
@@ -261,7 +262,6 @@ impl<'a> Reader<'a> {
 
     /// `went_back` says that the device's clock did.
     fn stream(&mut self, connection: &mut Connection, went_back: bool) -> Stop {
-        let began = Instant::now();
         self.skipping = None;
         let (from, missing) = match self.last {
             None => (String::new(), Gap::NotInLog),
@@ -305,8 +305,9 @@ impl<'a> Reader<'a> {
                 search.take_if(|it| it.until.is_some() && ended.is_some() || it.is_over())
             {
                 self.queue.tell(Update::Gap(missing));
-                let waited = u32::try_from(began.elapsed().as_secs()).unwrap_or(0);
-                let clock = connection.about.clock;
+                let about = &connection.about;
+                let waited = u32::try_from(about.asked.elapsed().as_secs()).unwrap_or(0);
+                let clock = about.clock;
                 if missing == Gap::NotInLog {
                     self.skipping = self.last.map(|it| it.micros());
                 }

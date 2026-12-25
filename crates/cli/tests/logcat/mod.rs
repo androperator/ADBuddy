@@ -14,7 +14,7 @@ fi
 case "$*" in
 *"emu avd "*) cat "$folder/$(last "$@")" 2>/dev/null || { echo KO; exit 1; }; echo OK; exit;;
 *"echo api="*) . "$folder/slow"; . "$folder/about"; exit;;
-*"list packages -U"*) cat "$folder/packages"; exit;;
+*"list packages -U"*) . "$folder/listing"; cat "$folder/packages"; exit;;
 *" shell -T exec logcat -B"*) ;;
 *) echo "unexpected: $*" >&2; exit 9;;
 esac
@@ -71,7 +71,7 @@ fn log(devices: &str) -> Fixture {
     let fixture = Fixture::new(ADB);
     fixture.write("devices", format!("{devices}\n"));
     fixture.write("packages", PACKAGES);
-    for name in ["log", "index", "before", "after", "slow"] {
+    for name in ["log", "index", "before", "after", "slow", "listing"] {
         fixture.write(name, "");
     }
     fixture.is("36", NOW + 1, "first");
@@ -1192,6 +1192,63 @@ fn reads_all_again_after_the_clock_was_set_back() {
         ),
     ]);
     assert_eq!(it.stop().short(), expected);
+}
+
+#[test]
+fn a_slow_answer_is_no_changed_clock() {
+    let fixture = log(PHONE);
+    fixture.counts(0..5);
+    fixture.write("slow", "sleep 6");
+    let mut it = Following::new(fixture, &["--follow"]);
+    it.until("4");
+    it.cut(|it| {
+        it.write("slow", "");
+        it.clear();
+        it.counts(3..4);
+        it.counts(20..21);
+    });
+    it.until("20");
+    let start = numbers(0..5, &["[disconnected]", "[connected]", "[notInLog]", "20"]);
+    assert_eq!(it.short()[1..], start);
+}
+
+#[test]
+fn a_slow_list_of_apps_costs_no_new_entries() {
+    let fixture = log(PHONE);
+    fixture.counts(0..5);
+    let mut it = Following::new(fixture, &["--follow"]);
+    it.until("4");
+    it.cut(|it| {
+        it.clear();
+        it.is("36", NOW - 5000, "first");
+        it.write("listing", "sleep 6");
+    });
+    // The clock went on while the list was made, and does while the last entry is searched.
+    it.fixture.logs(&Entry {
+        time: (NOW - 5000 + 15, 0),
+        message: "new",
+        ..ONE
+    });
+    it.until("new");
+    let start = numbers(
+        0..5,
+        &["[disconnected]", "[connected]", "[clockChanged]", "new"],
+    );
+    assert_eq!(it.short()[1..], start);
+}
+
+#[test]
+fn never_asks_android_7_for_its_apps() {
+    let fixture = log(PHONE);
+    fixture.is("25", NOW + 1, "first");
+    fixture.counts(0..5);
+    let mut it = Following::new(fixture, &["--follow"]);
+    it.until("4");
+    std::thread::sleep(Duration::from_millis(3500));
+    it.fixture.counts(5..6);
+    it.until("5");
+    let calls = it.fixture.lines("calls");
+    assert!(!calls.iter().any(|it| it.contains("packages")), "{calls:?}");
 }
 
 #[test]
