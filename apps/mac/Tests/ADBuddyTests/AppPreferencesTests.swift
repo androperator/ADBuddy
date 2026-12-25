@@ -20,33 +20,6 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertEqual(restored.emulatorHelperConfiguration.javaHome, "/java")
     }
 
-    func testPersistsConfiguredScreenshotDirectory() {
-        let suiteName = "AppPreferencesTests.\(UUID().uuidString)"
-        guard let userDefaults = UserDefaults(suiteName: suiteName) else {
-            return XCTFail("Could not create isolated user defaults")
-        }
-        defer {
-            userDefaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let fallbackDirectory = URL(fileURLWithPath: "/tmp/default-screenshots", isDirectory: true)
-        let configuredDirectory = URL(fileURLWithPath: "/tmp/configured-screenshots", isDirectory: true)
-        let preferences = AppPreferences(
-            userDefaults: userDefaults,
-            defaultScreenshotDirectory: fallbackDirectory
-        )
-
-        XCTAssertEqual(preferences.screenshotDirectory, fallbackDirectory)
-
-        preferences.screenshotDirectory = configuredDirectory
-
-        let reloadedPreferences = AppPreferences(
-            userDefaults: userDefaults,
-            defaultScreenshotDirectory: fallbackDirectory
-        )
-        XCTAssertEqual(reloadedPreferences.screenshotDirectory, configuredDirectory)
-    }
-
     func testAutomaticallyCopyMediaDefaultsToTrueAndPersistsChanges() {
         let suiteName = "AppPreferencesTests.\(UUID().uuidString)"
         guard let userDefaults = UserDefaults(suiteName: suiteName) else {
@@ -171,116 +144,6 @@ final class AppPreferencesTests: XCTestCase {
         )
 
         XCTAssertTrue(reloadedPreferences.showSuccessFeedbackBanners)
-    }
-
-    func testScreenshotFramingPreferencesDefaultToFalseAndPersistChanges() {
-        let suiteName = "AppPreferencesTests.\(UUID().uuidString)"
-        guard let userDefaults = UserDefaults(suiteName: suiteName) else {
-            return XCTFail("Could not create isolated user defaults")
-        }
-        defer {
-            userDefaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let preferences = AppPreferences(
-            userDefaults: userDefaults,
-            defaultScreenshotDirectory: URL(fileURLWithPath: "/tmp/default-screenshots", isDirectory: true)
-        )
-
-        XCTAssertFalse(preferences.screenshotAddsFrame)
-        XCTAssertFalse(preferences.screenshotAlsoSavesOriginal)
-        XCTAssertFalse(preferences.screenshotOverlaysDeviceDetails)
-
-        preferences.screenshotAddsFrame = true
-        preferences.screenshotAlsoSavesOriginal = true
-        preferences.screenshotOverlaysDeviceDetails = true
-
-        let reloadedPreferences = AppPreferences(
-            userDefaults: userDefaults,
-            defaultScreenshotDirectory: URL(fileURLWithPath: "/tmp/default-screenshots", isDirectory: true)
-        )
-        XCTAssertTrue(reloadedPreferences.screenshotAddsFrame)
-        XCTAssertTrue(reloadedPreferences.screenshotAlsoSavesOriginal)
-        XCTAssertTrue(reloadedPreferences.screenshotOverlaysDeviceDetails)
-    }
-
-    func testScreenshotFiftyPercentCopyDefaultsToDisabledAndPersistsChanges() {
-        let suiteName = "AppPreferencesTests.\(UUID().uuidString)"
-        guard let userDefaults = UserDefaults(suiteName: suiteName) else {
-            return XCTFail("Could not create isolated user defaults")
-        }
-        defer {
-            userDefaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let preferences = AppPreferences(
-            userDefaults: userDefaults,
-            defaultScreenshotDirectory: URL(fileURLWithPath: "/tmp/default-screenshots", isDirectory: true)
-        )
-        XCTAssertFalse(preferences.screenshotAlsoSavesFiftyPercentCopy)
-
-        preferences.screenshotAlsoSavesFiftyPercentCopy = true
-
-        let reloadedPreferences = AppPreferences(
-            userDefaults: userDefaults,
-            defaultScreenshotDirectory: URL(fileURLWithPath: "/tmp/default-screenshots", isDirectory: true)
-        )
-        XCTAssertTrue(reloadedPreferences.screenshotAlsoSavesFiftyPercentCopy)
-    }
-
-    func testScreenRecordingOptionsUseStableDefaultsAndPersistChanges() {
-        let suiteName = "AppPreferencesTests.\(UUID().uuidString)"
-        guard let userDefaults = UserDefaults(suiteName: suiteName) else {
-            return XCTFail("Could not create isolated user defaults")
-        }
-        defer {
-            userDefaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let preferences = AppPreferences(
-            userDefaults: userDefaults,
-            defaultScreenshotDirectory: URL(fileURLWithPath: "/tmp/default-screenshots", isDirectory: true)
-        )
-
-        XCTAssertEqual(preferences.screenRecordingBitRateMegabitsPerSecond, 8)
-        XCTAssertEqual(preferences.screenRecordingResolutionPercentage, 100)
-        XCTAssertFalse(preferences.screenRecordingShowsTaps)
-
-        preferences.screenRecordingBitRateMegabitsPerSecond = 12
-        preferences.screenRecordingResolutionPercentage = 50
-        preferences.screenRecordingShowsTaps = true
-
-        let reloadedPreferences = AppPreferences(
-            userDefaults: userDefaults,
-            defaultScreenshotDirectory: URL(fileURLWithPath: "/tmp/default-screenshots", isDirectory: true)
-        )
-        XCTAssertEqual(reloadedPreferences.screenRecordingBitRateMegabitsPerSecond, 12)
-        XCTAssertEqual(reloadedPreferences.screenRecordingResolutionPercentage, 50)
-        XCTAssertTrue(reloadedPreferences.screenRecordingShowsTaps)
-    }
-
-    func testScreenRecordingFramingDefaultsToDisabledAndPersistsChanges() {
-        let suiteName = "AppPreferencesTests.\(UUID().uuidString)"
-        guard let userDefaults = UserDefaults(suiteName: suiteName) else {
-            return XCTFail("Could not create isolated user defaults")
-        }
-        defer {
-            userDefaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let preferences = AppPreferences(
-            userDefaults: userDefaults,
-            defaultScreenshotDirectory: URL(fileURLWithPath: "/tmp/default-screenshots", isDirectory: true)
-        )
-        XCTAssertFalse(preferences.screenRecordingAddsFrame)
-
-        preferences.screenRecordingAddsFrame = true
-
-        let reloadedPreferences = AppPreferences(
-            userDefaults: userDefaults,
-            defaultScreenshotDirectory: URL(fileURLWithPath: "/tmp/default-screenshots", isDirectory: true)
-        )
-        XCTAssertTrue(reloadedPreferences.screenRecordingAddsFrame)
     }
 
     func testDeepLinkLauncherIsDisabledByDefaultAndPersistsChanges() {
@@ -410,5 +273,198 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertEqual(reloadedPreferences.logcatTablePreferences.orderedColumns, expectedOrder)
         XCTAssertEqual(reloadedPreferences.logcatTablePreferences.width(for: .message), 640)
         XCTAssertEqual(reloadedPreferences.logcatTablePreferences.width(for: .tag), 180)
+    }
+
+    // MARK: Capture settings
+
+    private func makeDefaults() throws -> UserDefaults {
+        let suite = "AppPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        return defaults
+    }
+
+    func testCaptureSettingsAreSavedAndReadByTheCommand() async throws {
+        let file = SettingsFile()
+        let defaults = try makeDefaults()
+        let usual = URL(fileURLWithPath: "/usual", isDirectory: true)
+        let preferences = AppPreferences(userDefaults: defaults, captureSettings: file, defaultScreenshotDirectory: usual)
+        preferences.syncCaptureSettings()
+        await preferences.captureSettingsAreSaved()
+        XCTAssertEqual(preferences.screenshotDirectory, usual)
+        XCTAssertEqual(preferences.screenRecordingOptions, .default)
+
+        preferences.screenshotDirectory = URL(fileURLWithPath: "/shots", isDirectory: true)
+        preferences.screenshotAddsFrame = true
+        preferences.screenshotAddsFrame = true
+        preferences.screenshotAlsoSavesOriginal = true
+        preferences.screenshotAlsoSavesFiftyPercentCopy = true
+        preferences.screenshotOverlaysDeviceDetails = true
+        preferences.screenRecordingAddsFrame = true
+        preferences.screenRecordingOptions = .init(bitRateMegabitsPerSecond: 12, resolution: .fiftyPercent, showsTaps: true)
+        XCTAssertEqual(preferences.screenRecordingOptions.bitRateMegabitsPerSecond, 12, "It counts at once")
+        await preferences.captureSettingsAreSaved()
+
+        let next = AppPreferences(userDefaults: defaults, captureSettings: file, defaultScreenshotDirectory: usual)
+        next.syncCaptureSettings()
+        await next.captureSettingsAreSaved()
+        for it in [preferences, next] {
+            XCTAssertEqual(it.screenshotDirectory.path, "/shots")
+            XCTAssertTrue(it.screenshotAddsFrame && it.screenshotAlsoSavesOriginal && it.screenshotAlsoSavesFiftyPercentCopy)
+            XCTAssertTrue(it.screenshotOverlaysDeviceDetails && it.screenRecordingAddsFrame)
+            XCTAssertEqual(it.screenRecordingOptions, .init(bitRateMegabitsPerSecond: 12, resolution: .fiftyPercent, showsTaps: true))
+        }
+        let taps = await file.changes.filter { $0.contains("--recording-show-taps=on") }
+        XCTAssertEqual(taps.count, 1, "What is saved is not sent again")
+    }
+
+    func testWhatAnAgentChangedIsKeptAndShown() async throws {
+        let file = SettingsFile()
+        let preferences = AppPreferences(userDefaults: try makeDefaults(), captureSettings: file)
+        preferences.syncCaptureSettings()
+        await preferences.captureSettingsAreSaved()
+        await file.set { $0.folder = "/agent" }
+        preferences.screenshotAddsFrame = true
+        await preferences.captureSettingsAreSaved()
+        XCTAssertEqual(preferences.screenshotDirectory.path, "/agent")
+        let settings = await file.settings
+        XCTAssertEqual(settings.folder, "/agent")
+        XCTAssertTrue(settings.screenshot.frame)
+    }
+
+    /// Quitting waits for a save, but not for a command that hangs.
+    func testWaitsForASaveButNotForever() async throws {
+        let file = SettingsFile()
+        let preferences = AppPreferences(userDefaults: try makeDefaults(), captureSettings: file)
+        await file.hold()
+        preferences.screenshotAddsFrame = true
+        await file.waitUntilAsked()
+        await preferences.captureSettingsAreSaved(atMost: .milliseconds(50))
+        XCTAssertTrue(preferences.screenshotAddsFrame)
+        let releasing = Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            await file.release()
+        }
+        await preferences.captureSettingsAreSaved()
+        await releasing.value
+        let saved = await file.settings
+        XCTAssertTrue(saved.screenshot.frame)
+    }
+
+    /// The first answer comes while there is something newer.
+    func testAnAnswerDoesNotUndoWhatWasChangedMeanwhile() async throws {
+        let file = SettingsFile()
+        await file.set { $0.folder = "/agent" }
+        let preferences = AppPreferences(userDefaults: try makeDefaults(), captureSettings: file)
+        await file.hold()
+        preferences.syncCaptureSettings()
+        await file.waitUntilAsked()
+        preferences.screenshotAddsFrame = true
+        await file.release()
+        await preferences.captureSettingsAreSaved()
+        XCTAssertTrue(preferences.screenshotAddsFrame)
+        XCTAssertEqual(preferences.screenshotDirectory.path, "/agent")
+        let settings = await file.settings
+        XCTAssertEqual(settings.folder, "/agent")
+    }
+
+    func testTakesOverWhatAnEarlierVersionSaved() async throws {
+        let defaults = try makeDefaults()
+        let earlier: [String: Any] = [
+            "screenshotDirectoryPath": "/old", "screenshotAddsFrame": true, "screenshotAlsoSavesOriginal": true,
+            "screenshotAlsoSavesFiftyPercentCopy": true, "screenshotOverlaysDeviceDetails": true,
+            "screenRecordingBitRateMegabitsPerSecond": 12, "screenRecordingResolutionPercentage": 50,
+            "screenRecordingShowsTaps": true, "screenRecordingAddsFrame": true,
+        ]
+        for (key, value) in earlier { defaults.set(value, forKey: key) }
+        let file = SettingsFile()
+        await file.fail(true)
+        let preferences = AppPreferences(userDefaults: defaults, captureSettings: file)
+        XCTAssertEqual(preferences.screenshotDirectory.path, "/old", "Before the command has answered")
+        preferences.syncCaptureSettings()
+        await preferences.captureSettingsAreSaved()
+        XCTAssertEqual(preferences.captureSettingsProblem, "The disk is full.")
+        XCTAssertEqual(earlier.keys.filter { defaults.object(forKey: $0) == nil }, [], "Nothing is lost")
+
+        // The next change takes them along.
+        await file.fail(false)
+        preferences.screenshotAlsoSavesOriginal = false
+        await preferences.captureSettingsAreSaved()
+        XCTAssertNil(preferences.captureSettingsProblem)
+        var expected = CaptureSettings()
+        expected.folder = "/old"
+        expected.screenshot = .init(frame: true, keepOriginal: false, halfSize: true, label: true)
+        expected.recording = .init(bitRate: 12, scale: 50, showTaps: true, frame: true)
+        let settings = await file.settings
+        XCTAssertEqual(settings, expected)
+        XCTAssertEqual(preferences.screenshotDirectory.path, "/old")
+        XCTAssertEqual(earlier.keys.filter { defaults.object(forKey: $0) != nil }, [], "They are not taken over twice")
+    }
+
+    func testLeavesOutWhatTheCommandWouldRefuse() async throws {
+        let defaults = try makeDefaults()
+        defaults.set("shots", forKey: "screenshotDirectoryPath")
+        defaults.set(900, forKey: "screenRecordingBitRateMegabitsPerSecond")
+        defaults.set(33, forKey: "screenRecordingResolutionPercentage")
+        defaults.set(true, forKey: "screenRecordingShowsTaps")
+        let file = SettingsFile()
+        let preferences = AppPreferences(userDefaults: defaults, captureSettings: file)
+        preferences.syncCaptureSettings()
+        await preferences.captureSettingsAreSaved()
+        let changes = await file.changes
+        XCTAssertEqual(changes, [["--recording-show-taps=on"]])
+    }
+}
+
+/// What the command does with its file.
+actor SettingsFile: CaptureSettingsKeeping {
+    private(set) var settings = CaptureSettings()
+    private(set) var changes: [[String]] = []
+    private var fails = false
+    private var isHeld = false
+    private var isAsked = false
+
+    func set(_ change: @Sendable (inout CaptureSettings) -> Void) { change(&settings) }
+    func fail(_ fails: Bool) { self.fails = fails }
+    func hold() { isHeld = true }
+    func release() { isHeld = false }
+    func waitUntilAsked() async {
+        while !isAsked { try? await Task.sleep(for: .milliseconds(1)) }
+    }
+
+    func captureSettings() async -> CaptureSettingsResult { await answer() }
+
+    func changeCaptureSettings(_ options: [String]) async -> CaptureSettingsResult {
+        await waitWhileHeld()
+        if !fails {
+            changes.append(options)
+            for option in options {
+                let parts = option.split(separator: "=", maxSplits: 1).map(String.init)
+                let (name, value) = (parts[0], parts[1])
+                switch name {
+                case "--folder": settings.folder = value == "default" ? nil : value
+                case "--screenshot-frame": settings.screenshot.frame = value == "on"
+                case "--screenshot-keep-original": settings.screenshot.keepOriginal = value == "on"
+                case "--screenshot-half-size": settings.screenshot.halfSize = value == "on"
+                case "--screenshot-label": settings.screenshot.label = value == "on"
+                case "--recording-bit-rate": settings.recording.bitRate = Int(value)!
+                case "--recording-scale": settings.recording.scale = Int(value)!
+                case "--recording-show-taps": settings.recording.showTaps = value == "on"
+                case "--recording-frame": settings.recording.frame = value == "on"
+                default: XCTFail("There is no \(name)")
+                }
+            }
+        }
+        return await answer()
+    }
+
+    private func waitWhileHeld() async {
+        isAsked = true
+        while isHeld { try? await Task.sleep(for: .milliseconds(1)) }
+    }
+
+    private func answer() async -> CaptureSettingsResult {
+        await waitWhileHeld()
+        return fails ? .failure(.init(code: "SETTINGS_NOT_SAVED", message: "The disk is full.")) : .success(settings)
     }
 }

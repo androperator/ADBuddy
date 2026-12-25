@@ -301,13 +301,12 @@ final class CommandLineToolTests: XCTestCase {
     private func request(
         taps: Bool = false,
         frame: ScreenRecordingFramingOptions = .disabled,
-        access: DeviceAccess = .control,
-        lease: String? = nil
+        access: DeviceAccess = .control
     ) -> ScreenRecordingRequest {
         ScreenRecordingRequest(
             serial: "-S 1", sdk: sdk, folder: URL(fileURLWithPath: "/my shots"),
             options: .init(bitRateMegabitsPerSecond: 12, resolution: .fiftyPercent, showsTaps: taps),
-            framing: frame, access: access, lease: lease
+            framing: frame, access: access
         )
     }
 
@@ -333,11 +332,11 @@ final class CommandLineToolTests: XCTestCase {
             // There is nothing to write a label on.
             (request(frame: .init(addsFrame: false, overlaysDeviceDetails: true)), ""),
             (request(taps: true), "--show-taps\n"),
-            (request(taps: true, lease: "abc"), "--show-taps\n--lease=abc\n"),
+            (request(taps: true), "--show-taps\n"),
             (request(taps: true, access: .controlDespiteLease), "--show-taps\n--ignore-lease\n"),
             // Neither changes the device, so neither needs it.
             (request(taps: true, access: .viewOnly), ""),
-            (request(access: .controlDespiteLease, lease: "abc"), ""),
+            (request(access: .controlDespiteLease), ""),
         ] {
             let (stages, result) = await Self.record(tool, request)
             XCTAssertEqual(stages, [.started, .saved(warning: Self.endedEarly)])
@@ -390,6 +389,45 @@ final class CommandLineToolTests: XCTestCase {
             let more = hasFrame ? " The device frame could not be finished." : ""
             XCTAssertEqual(saved.warning, Self.endedEarly + more)
         }
+    }
+
+    // MARK: Capture settings
+
+    func testReadsAndChangesTheCaptureSettings() async throws {
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; head -n 1 "$contract/settings.jsonl""#)
+        let usual = try await tool.captureSettings().get()
+        XCTAssertEqual(usual, CaptureSettings())
+        XCTAssertEqual(try text("arguments"), "settings\n")
+
+        try write(#"printf '%s\n' "$@" >"$folder/arguments"; tail -n 1 "$contract/settings.jsonl""#)
+        let changed = try await tool.changeCaptureSettings(["--recording-scale=50"]).get()
+        XCTAssertEqual(try text("arguments"), "settings\nset\n--recording-scale=50\n")
+        XCTAssertEqual(changed.changes(from: usual), ["--folder=/shots", "--screenshot-frame=on", "--recording-scale=50"])
+    }
+
+    func testCaptureSettingsThatCannotBeReadSayWhy() async throws {
+        for (script, message) in [
+            (#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"SETTINGS_UNREADABLE","message":"It is damaged."}}'; exit 1"#, "It is damaged."),
+            ("exit 3", CommandLineToolError.noSettings.message),
+        ] {
+            try write(script)
+            guard case let .failure(error) = await tool.captureSettings() else { return XCTFail(message) }
+            XCTAssertEqual(error.message, message)
+        }
+    }
+
+    func testEveryCaptureSettingHasItsOption() {
+        var settings = CaptureSettings()
+        settings.folder = "/my shots"
+        settings.screenshot = .init(frame: true, keepOriginal: true, halfSize: true, label: true)
+        settings.recording = .init(bitRate: 20, scale: 25, showTaps: true, frame: true)
+        XCTAssertEqual(settings.changes(from: .init()), [
+            "--folder=/my shots", "--screenshot-frame=on", "--screenshot-keep-original=on",
+            "--screenshot-half-size=on", "--screenshot-label=on", "--recording-bit-rate=20",
+            "--recording-scale=25", "--recording-show-taps=on", "--recording-frame=on",
+        ])
+        XCTAssertEqual(CaptureSettings().changes(from: settings).prefix(2), ["--folder=default", "--screenshot-frame=off"])
+        XCTAssertEqual(settings.changes(from: settings), [])
     }
 
     /// Finder does not show the folder it is in.

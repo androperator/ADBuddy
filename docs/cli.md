@@ -15,6 +15,8 @@ It is under development. Its commands can still change between development build
 | `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. Other `emulator` commands stop, create and delete AVDs and download system images |
 | `adbuddy lease …` | Keeps a phone or emulator for you while you use it. Needs a Mac with Apple silicon |
 | `adbuddy guard …` | Makes `adb` refuse devices that you have not leased. Needs a Mac with Apple silicon |
+| `adbuddy settings` | Shows or changes how captures are made for the Mac app and for `mcp` |
+| `adbuddy mcp` | Serves coding agents over the Model Context Protocol |
 | `adbuddy version` | Shows which `adbuddy` this is |
 | `adbuddy capabilities` | Shows what this `adbuddy` can do |
 
@@ -160,7 +162,25 @@ Reads the AVD files directly, so it needs neither `adb` nor the emulator.
 | `abi`, `deviceProfile` | From its settings |
 | `systemImage` | The SDK package of its system image, or `null` if it is not in an SDK's `system-images` folder |
 | `playStore` | Whether its system image includes the Play Store or its settings turn it on. `null` if its settings are missing |
+| `screen` | `width`, `height` and `densityDpi` from its settings, or `null` if one is missing |
 | `problem` | `missingFolder`, `missingConfig` or `unreadable`, else `null` |
+| `lease` | Who has it, as the [lease records](#lease) say, or `null` if nobody has it or there are no leases here |
+| `diskBytes` | Only with `--storage`, which has to look at all its files: the room it takes on the disk, or `null` if that cannot be read |
+
+A `lease` has:
+
+- `state`: `leased`, `stale` (no longer in force, and nobody took over), `reserved` (being
+  started or changed), `stopping` or `corrupt`.
+- `holder`, with `owner`, `purpose`, `expiresAt`, `expiresInSeconds` and `staleReason`, or
+  `null` if the record is not a lease or cannot be read.
+- `recordFiles`.
+- `recoverable`: whether `lease recover --avd NAME` would try to clear a record. It can still
+  refuse, because only it looks at what is running.
+
+It comes from the records alone, so an emulator that somebody started without a lease shows
+only in `devices`, and one that a finished lease left running is nobody's. If the records
+cannot be read, the AVDs are listed all the same, every `lease` is `null`, and
+`data.leaseError` has the `code` and `message`.
 
 To find a running emulator's AVD, match `devices[].avd.path` with `avds[].path`. Two
 AVDs can name the same folder; then compare names too. A running emulator can also use
@@ -350,6 +370,9 @@ after the command, and after the terminal is closed.
 
 - If Android is not up in time, or you cancel, the emulator goes on. `details` has its `avd`,
   its `log`, and its `serial` if it has one.
+- If the emulator ends early (`EMULATOR_START_FAILED` with `details.exited`), `details` also has
+  `emulatorOutput`, the end of its log, and `wasUp`: whether Android had started by then. If so,
+  somebody may have closed the window.
 - `emulator stop NAME`, or `--device SERIAL`, returns once adb no longer lists the
   emulator. `data` has `avd`, `serial` and `stopped`. It stops only emulators that run one of
   this account's AVDs.
@@ -367,11 +390,13 @@ adbuddy emulator create Test_9 --image 'system-images;android-36;google_apis;arm
 adbuddy emulator delete Test_9
 ```
 
-These use `avdmanager` and `sdkmanager` from the Android SDK Command-line Tools.
+These use `avdmanager` and `sdkmanager` from the Android SDK Command-line Tools. Those need Java:
+the one that `JAVA_HOME` names, else the one inside Android Studio if it is in `/Applications` or
+`~/Applications`, else whichever they find themselves.
 
 | Command | What it does |
 | --- | --- |
-| `create NAME` | Makes an AVD. `--storage 12G` sets its internal storage, which is 10G otherwise. `data` is one entry as in [`avds`](#avds) |
+| `create NAME` | Makes an AVD. `--storage 12G` sets its internal storage, which is 10G otherwise. `data` is one entry as in [`avds`](#avds), without `lease` and `diskBytes` |
 | `create NAME --replace` | Also deletes the AVD of this name if there is one. **This erases everything on it** |
 | `delete NAME` | **Erases the AVD and everything on it.** `data` has `avd` and `deleted` |
 | `images` | `data.images` lists system images: `id`, `apiLevel`, `tag`, `abi`, `description` and `installed`. `--installed` leaves out the others and does not ask for them |
@@ -478,6 +503,78 @@ server) and `root` (the folder of the records):
 
 [How leases work](leases.md) has the rules behind this.
 
+## `settings`
+
+How captures are made when nobody says otherwise: by the tools of [`mcp`](#mcp). The commands
+`screenshot` and `record` do not use them; they do what their options say.
+
+```sh
+adbuddy settings
+adbuddy settings set --screenshot-frame on --recording-bit-rate 20
+```
+
+`set` changes what it names and leaves the rest alone.
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `--folder FOLDER` | `default` | Where captures go. `default` is Screenshots in your home folder |
+| `--screenshot-frame on` | `off` | Draws the device around screenshots |
+| `--screenshot-keep-original on` | `off` | Also saves framed screenshots without the frame |
+| `--screenshot-half-size on` | `off` | Also saves a copy of half the width and height |
+| `--screenshot-label on` | `off` | Writes the Android version on screenshots and on framed recordings |
+| `--recording-bit-rate MBPS` | `8` | Megabits per second, from 1 to 200 |
+| `--recording-scale PERCENT` | `100` | 100, 75, 50 or 25 percent of the screen's own size |
+| `--recording-show-taps on` | `off` | Shows a dot where the screen is touched |
+| `--recording-frame on` | `off` | Also saves each clip with the device drawn around it |
+
+Both commands answer with all settings, the `file` they are in, and `exists`, which is `false`
+as long as nobody has changed anything:
+
+```json
+{"protocolVersion":1,"ok":true,"data":{"exists":false,"file":"/Users/you/Library/Application Support/ADBuddy/settings.json","folder":null,"recording":{"bitRate":8,"frame":false,"scale":100,"showTaps":false},"screenshot":{"frame":false,"halfSize":false,"keepOriginal":false,"label":false}}}
+```
+
+A `folder` of `null` is the default one.
+
+## `mcp`
+
+A Model Context Protocol server for coding agents, on stdin and stdout. It opens no network port.
+Your MCP client starts it, with a configuration such as:
+
+```json
+{"mcpServers":{"adbuddy":{"command":"/path/to/adbuddy","args":["mcp"]}}}
+```
+
+Add `--sdk` or `--adb` as for the other commands if it cannot [find `adb`](#finding-adb).
+
+| Tool | Arguments | What it does |
+| --- | --- | --- |
+| `list_devices` | | Lists what `adb` sees |
+| `list_emulators` | | Lists AVDs, and which of them run |
+| `start_emulator` | `name`, `mode` | Starts an AVD, or uses it if it runs. `mode` is `quick_boot` (default) or `cold_boot` |
+| `stop_emulator` | `serial` | Stops an emulator |
+| `take_screenshot` | `serial` | Saves the screen as a PNG |
+| `start_screen_recording` | `serial`, `bitRateMegabitsPerSecond`, `resolutionPercentage`, `showsTaps`, `lease` | Records for up to three minutes. Only in the Mac app's `adbuddy` |
+| `stop_screen_recording` | `recordingId` | Ends a recording, or gets one that has ended by itself, and saves its `clips` |
+
+Files go where the [settings](#settings) say, which also decide about frames, copies and labels,
+and about a recording's arguments that were left out. They are read for each call.
+
+Results are in `structuredContent`, and as text. If `isError` is `true`, they have `error` and
+`code`, which is one of the [error codes](#error-codes) or `RECORDING_ACTIVE`,
+`RECORDING_NOT_FOUND`, `RECORDING_STOPPING` or `COMMAND_FAILED`, and maybe `hint` and `details`.
+A recording can be saved and still have a `warning`.
+
+The tools respect [leases](#lease), and cannot override one. To show taps on a device that you have
+leased yourself, pass your `lease`, or set `ADBUDDY_LEASE` for the server. `start_emulator` and
+`stop_emulator` refuse every leased emulator, also yours: use `adbuddy lease` for it. Nothing here
+can erase an AVD.
+
+A call that the client cancels ends without an answer. A recording whose stop is canceled
+is still saved, and can be asked for again. When the client closes the input, recordings end and
+their clips are saved; frames are finished after that. Emulators go on, and calls that still run
+get no answer.
+
 ## `version` and `capabilities`
 
 - `version`: `version`, `commit` (`null` unless it was set when building) and
@@ -557,6 +654,8 @@ device.
 | `AVD_HOME_UNREADABLE` | The AVD folder is there but cannot be read |
 | `CAPTURE_FAILED` | The device could not capture its screen |
 | `INVALID_IMAGE` | What arrived is not one complete PNG |
+| `SETTINGS_UNREADABLE` | The settings file is damaged or cannot be read. `details.file` names it |
+| `SETTINGS_NOT_SAVED` | The settings could not be saved, and are as they were |
 | `OUTPUT_EXISTS` | The output file is already there |
 | `OUTPUT_FAILED` | The image could not be saved |
 | `IMAGE_PROCESSING_FAILED` | A frame, label or smaller copy could not be made. `details.step` is `frame`, `label`, `halfSize` or `helper` |

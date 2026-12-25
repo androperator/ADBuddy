@@ -1,0 +1,4 @@
+{"devices":[{"kind":"physical","name":"Pixel 9","serial":"PHONE1","state":"device"}]}
+{"recordingId":"recording-1","serial":"PHONE1","state":"recording"}
+{"clips":[{"originalPath":"/shots/Pixel-9_2026-12-25_093005_042.mp4","path":"/shots/Pixel-9_2026-12-25_093005_042_framed.mp4"}],"mediaType":"video/mp4","originalPath":"/shots/Pixel-9_2026-12-25_093005_042.mp4","path":"/shots/Pixel-9_2026-12-25_093005_042_framed.mp4","recordingId":"recording-1"}
+{"code":"RECORDING_NOT_FOUND","error":"No active screen recording has ID recording-1."}

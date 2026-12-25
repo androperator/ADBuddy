@@ -27,7 +27,11 @@ pub enum Command {
         adb: AdbOptions,
     },
     /// List configured Android Virtual Devices
-    Avds,
+    Avds {
+        /// Also say how much room each takes on the disk
+        #[arg(long)]
+        storage: bool,
+    },
     /// Save one screen as a PNG
     Screenshot(ScreenshotArgs),
     /// Show a device in a window, and control it from there
@@ -43,6 +47,13 @@ pub enum Command {
     /// Make `adb` refuse devices that you have not leased
     #[command(subcommand)]
     Guard(Guard),
+    /// Show or change how captures are made for the Mac app and for agents that use `mcp`
+    Settings {
+        #[command(subcommand)]
+        change: Option<SettingsCommand>,
+    },
+    /// Serve coding agents over the Model Context Protocol, on stdin and stdout
+    Mcp(SdkOptions),
     /// Show which adbuddy this is
     Version,
     /// Show what this adbuddy can do
@@ -150,6 +161,45 @@ pub struct RecordArgs {
     pub lease: LeaseUse,
     #[command(flatten)]
     pub sdk: SdkOptions,
+}
+
+#[derive(Subcommand)]
+pub enum SettingsCommand {
+    /// Change the settings that are named, and leave the others alone
+    Set(SettingsArgs),
+}
+
+#[derive(Args)]
+#[command(group = clap::ArgGroup::new("changes").required(true).multiple(true))]
+pub struct SettingsArgs {
+    /// Where captures are saved, or `default` for Screenshots in your home folder
+    #[arg(long, group = "changes", value_name = "FOLDER")]
+    pub folder: Option<PathBuf>,
+    /// Draw the device around screenshots
+    #[arg(long, group = "changes", value_name = "ON|OFF", value_parser = parse_switch)]
+    pub screenshot_frame: Option<bool>,
+    /// Also save framed screenshots without the frame
+    #[arg(long, group = "changes", value_name = "ON|OFF", value_parser = parse_switch)]
+    pub screenshot_keep_original: Option<bool>,
+    /// Also save a copy of half the width and height
+    #[arg(long, group = "changes", value_name = "ON|OFF", value_parser = parse_switch)]
+    pub screenshot_half_size: Option<bool>,
+    /// Write the Android version on screenshots and on framed recordings
+    #[arg(long, group = "changes", value_name = "ON|OFF", value_parser = parse_switch)]
+    pub screenshot_label: Option<bool>,
+    /// Megabits per second, from 1 to 200
+    #[arg(long, group = "changes", value_name = "MBPS",
+        value_parser = clap::value_parser!(u32).range(1..=200))]
+    pub recording_bit_rate: Option<u32>,
+    /// Percent of the screen's own size: 100, 75, 50 or 25
+    #[arg(long, group = "changes", value_name = "PERCENT", value_parser = parse_scale)]
+    pub recording_scale: Option<u32>,
+    /// Show a dot where the screen is touched
+    #[arg(long, group = "changes", value_name = "ON|OFF", value_parser = parse_switch)]
+    pub recording_show_taps: Option<bool>,
+    /// Also save each clip with the device drawn around it
+    #[arg(long, group = "changes", value_name = "ON|OFF", value_parser = parse_switch)]
+    pub recording_frame: Option<bool>,
 }
 
 /// For commands that change a device which somebody else may have leased.
@@ -552,6 +602,14 @@ fn parse_scale(text: &str) -> Result<u32, String> {
     match text.parse() {
         Ok(percent @ (100 | 75 | 50 | 25)) => Ok(percent),
         _ => Err("expected 100, 75, 50 or 25".into()),
+    }
+}
+
+fn parse_switch(text: &str) -> Result<bool, String> {
+    match text {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err("expected on or off".into()),
     }
 }
 

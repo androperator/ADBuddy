@@ -73,6 +73,13 @@ private struct ScreenshotSettingsView: View {
         @Bindable var preferences = preferences
 
         Form {
+            if let problem = preferences.captureSettingsProblem {
+                Section {
+                    Label(problem, systemImage: "exclamationmark.triangle")
+                        .textSelection(.enabled)
+                }
+            }
+
             Section {
                 LabeledContent("Save location") {
                     HStack(spacing: 12) {
@@ -150,6 +157,8 @@ private struct ScreenshotSettingsView: View {
         }
         .formStyle(.grouped)
         .scenePadding()
+        // Others can have changed them.
+        .task { preferences.syncCaptureSettings() }
         .fileImporter(
             isPresented: $isChoosingMediaDirectory,
             allowedContentTypes: [.folder],

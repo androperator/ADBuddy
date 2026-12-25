@@ -18,6 +18,7 @@ mod recording_files;
 pub mod screenshot;
 pub mod screenshot_files;
 pub mod sdk;
+pub mod settings;
 pub mod watch;
 pub mod wire;
 

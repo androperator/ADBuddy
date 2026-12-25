@@ -195,6 +195,11 @@ fn next_step(error: &Error) -> Option<String> {
             "Run adbuddy devices to see its state. If it is unauthorized, accept the prompt on the \
              device."
         }
+        Code::SettingsUnreadable => {
+            "The file is as it was. Ask the user to correct it, or to delete it to begin anew. \
+             ADBuddy uses it too."
+        }
+        Code::SettingsNotSaved => "The settings are as they were. Report the message to the user.",
         Code::OutputExists => "Choose another file, or add --overwrite to replace it.",
         Code::MediaHelperMissing | Code::ImageProcessingFailed => {
             "Leave out the options that draw, such as --frame, to get only what is on the screen."
@@ -404,6 +409,10 @@ fn next_step(error: &Error) -> Option<String> {
                 names.restart(),
                 names.stop()
             ));
+        }
+        Code::EmulatorStartFailed if on("wasUp") => {
+            "Android had started, so somebody may have closed the emulator. Ask the user before \
+             you start it again, or use another AVD."
         }
         Code::EmulatorStartFailed => {
             "Read details.log, the emulator's output, for the cause. Nothing was left behind, so \

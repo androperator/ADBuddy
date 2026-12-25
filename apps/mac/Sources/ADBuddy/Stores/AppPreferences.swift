@@ -6,20 +6,11 @@ import Observation
 @Observable
 final class AppPreferences {
     private enum Key {
-        static let screenshotDirectoryPath = ADBuddySharedPreferences.screenshotDirectoryPathKey
-        static let screenshotAddsFrame = ADBuddySharedPreferences.screenshotAddsFrameKey
-        static let screenshotAlsoSavesOriginal = ADBuddySharedPreferences.screenshotAlsoSavesOriginalKey
-        static let screenshotAlsoSavesFiftyPercentCopy = ADBuddySharedPreferences.screenshotAlsoSavesFiftyPercentCopyKey
-        static let screenshotOverlaysDeviceDetails = ADBuddySharedPreferences.screenshotOverlaysDeviceDetailsKey
         static let automaticallyCopyMedia = "automaticallyCopyMedia"
         static let legacyAutomaticallyCopyScreenshots = "automaticallyCopyScreenshots"
         static let revealMediaInFinder = "revealMediaInFinder"
         static let showInMenuBar = "showInMenuBar"
         static let showSuccessFeedbackBanners = "showSuccessFeedbackBanners"
-        static let screenRecordingBitRateMegabitsPerSecond = ADBuddySharedPreferences.screenRecordingBitRateMegabitsPerSecondKey
-        static let screenRecordingResolutionPercentage = ADBuddySharedPreferences.screenRecordingResolutionPercentageKey
-        static let screenRecordingShowsTaps = ADBuddySharedPreferences.screenRecordingShowsTapsKey
-        static let screenRecordingAddsFrame = ADBuddySharedPreferences.screenRecordingAddsFrameKey
         static let logcatColors = "logcatColors"
         static let logcatTablePreferences = "logcatTablePreferences"
         static let deepLinkLauncherEnabled = "deepLinkLauncherEnabled"
@@ -32,45 +23,70 @@ final class AppPreferences {
         EmulatorHelperConfiguration(helperPath: emulatorHelperPath, nodePath: emulatorNodePath, javaHome: emulatorJavaHome)
     }
 
-    private let userDefaults: UserDefaults
-    private let defaultScreenshotDirectory: URL
+    // MARK: Capture settings, which `adbuddy` keeps
+
+    private var capture: CaptureSettings
+    /// Why they could not be read or saved. What was chosen still counts until the app quits, and
+    /// goes along with the next change.
+    private(set) var captureSettingsProblem: String?
+    @ObservationIgnored private var savedCapture = CaptureSettings()
+    @ObservationIgnored private var unsavedChanges: [(inout CaptureSettings) -> Void] = []
+    @ObservationIgnored private var lastSave: Task<Void, Never>?
+    private let captureSettings: CaptureSettingsKeeping
 
     var screenshotDirectory: URL {
-        didSet {
-            userDefaults.set(screenshotDirectory.path, forKey: Key.screenshotDirectoryPath)
+        get { capture.folder.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? defaultScreenshotDirectory }
+        set { change { $0.folder = newValue.path } }
+    }
+
+    var screenshotAddsFrame: Bool {
+        get { capture.screenshot.frame }
+        set { change { $0.screenshot.frame = newValue } }
+    }
+
+    var screenshotAlsoSavesOriginal: Bool {
+        get { capture.screenshot.keepOriginal }
+        set { change { $0.screenshot.keepOriginal = newValue } }
+    }
+
+    var screenshotAlsoSavesFiftyPercentCopy: Bool {
+        get { capture.screenshot.halfSize }
+        set { change { $0.screenshot.halfSize = newValue } }
+    }
+
+    var screenshotOverlaysDeviceDetails: Bool {
+        get { capture.screenshot.label }
+        set { change { $0.screenshot.label = newValue } }
+    }
+
+    var screenRecordingAddsFrame: Bool {
+        get { capture.recording.frame }
+        set { change { $0.recording.frame = newValue } }
+    }
+
+    var screenRecordingOptions: ScreenRecordingOptions {
+        get {
+            ScreenRecordingOptions(
+                bitRateMegabitsPerSecond: capture.recording.bitRate,
+                resolution: ScreenRecordingResolution(rawValue: capture.recording.scale) ?? .native,
+                showsTaps: capture.recording.showTaps
+            )
+        }
+        set {
+            change {
+                $0.recording.bitRate = newValue.bitRateMegabitsPerSecond
+                $0.recording.scale = newValue.resolution.rawValue
+                $0.recording.showTaps = newValue.showsTaps
+            }
         }
     }
+
+    private let userDefaults: UserDefaults
+    private let defaultScreenshotDirectory: URL
 
     var automaticallyCopyMedia: Bool {
         didSet {
             userDefaults.set(automaticallyCopyMedia, forKey: Key.automaticallyCopyMedia)
-        }
-    }
-
-    var screenshotAddsFrame: Bool {
-        didSet {
-            userDefaults.set(screenshotAddsFrame, forKey: Key.screenshotAddsFrame)
-        }
-    }
-
-    var screenshotAlsoSavesOriginal: Bool {
-        didSet {
-            userDefaults.set(screenshotAlsoSavesOriginal, forKey: Key.screenshotAlsoSavesOriginal)
-        }
-    }
-
-    var screenshotAlsoSavesFiftyPercentCopy: Bool {
-        didSet {
-            userDefaults.set(
-                screenshotAlsoSavesFiftyPercentCopy,
-                forKey: Key.screenshotAlsoSavesFiftyPercentCopy
-            )
-        }
-    }
-
-    var screenshotOverlaysDeviceDetails: Bool {
-        didSet {
-            userDefaults.set(screenshotOverlaysDeviceDetails, forKey: Key.screenshotOverlaysDeviceDetails)
         }
     }
 
@@ -89,30 +105,6 @@ final class AppPreferences {
     var showSuccessFeedbackBanners: Bool {
         didSet {
             userDefaults.set(showSuccessFeedbackBanners, forKey: Key.showSuccessFeedbackBanners)
-        }
-    }
-
-    var screenRecordingBitRateMegabitsPerSecond: Int {
-        didSet {
-            userDefaults.set(screenRecordingBitRateMegabitsPerSecond, forKey: Key.screenRecordingBitRateMegabitsPerSecond)
-        }
-    }
-
-    var screenRecordingResolutionPercentage: Int {
-        didSet {
-            userDefaults.set(screenRecordingResolutionPercentage, forKey: Key.screenRecordingResolutionPercentage)
-        }
-    }
-
-    var screenRecordingShowsTaps: Bool {
-        didSet {
-            userDefaults.set(screenRecordingShowsTaps, forKey: Key.screenRecordingShowsTaps)
-        }
-    }
-
-    var screenRecordingAddsFrame: Bool {
-        didSet {
-            userDefaults.set(screenRecordingAddsFrame, forKey: Key.screenRecordingAddsFrame)
         }
     }
 
@@ -142,17 +134,19 @@ final class AppPreferences {
 
     init(
         userDefaults: UserDefaults = ADBuddySharedPreferences.userDefaults(),
+        captureSettings: CaptureSettingsKeeping = CommandLineTool(),
         defaultScreenshotDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Screenshots", isDirectory: true)
     ) {
         self.userDefaults = userDefaults
         self.defaultScreenshotDirectory = defaultScreenshotDirectory
 
-        if let savedPath = userDefaults.string(forKey: Key.screenshotDirectoryPath), !savedPath.isEmpty {
-            screenshotDirectory = URL(fileURLWithPath: savedPath, isDirectory: true)
-        } else {
-            screenshotDirectory = defaultScreenshotDirectory
-        }
+        self.captureSettings = captureSettings
+        let earlier = EarlierCaptureSettings(userDefaults: userDefaults)
+        var capture = CaptureSettings()
+        earlier.apply(to: &capture)
+        self.capture = capture
+        unsavedChanges = [earlier.apply]
 
         if let savedValue = userDefaults.object(forKey: Key.automaticallyCopyMedia) as? Bool {
             automaticallyCopyMedia = savedValue
@@ -164,22 +158,9 @@ final class AppPreferences {
         } else {
             automaticallyCopyMedia = true
         }
-        screenshotAddsFrame = userDefaults.object(forKey: Key.screenshotAddsFrame) as? Bool ?? false
-        screenshotAlsoSavesOriginal = userDefaults.object(forKey: Key.screenshotAlsoSavesOriginal) as? Bool ?? false
-        screenshotAlsoSavesFiftyPercentCopy = userDefaults.object(
-            forKey: Key.screenshotAlsoSavesFiftyPercentCopy
-        ) as? Bool ?? false
-        screenshotOverlaysDeviceDetails = userDefaults.object(forKey: Key.screenshotOverlaysDeviceDetails) as? Bool ?? false
         revealMediaInFinder = userDefaults.object(forKey: Key.revealMediaInFinder) as? Bool ?? false
         showInMenuBar = userDefaults.object(forKey: Key.showInMenuBar) as? Bool ?? true
         showSuccessFeedbackBanners = userDefaults.object(forKey: Key.showSuccessFeedbackBanners) as? Bool ?? false
-        screenRecordingBitRateMegabitsPerSecond = userDefaults.object(forKey: Key.screenRecordingBitRateMegabitsPerSecond) as? Int
-            ?? ScreenRecordingOptions.default.bitRateMegabitsPerSecond
-        screenRecordingResolutionPercentage = userDefaults.object(forKey: Key.screenRecordingResolutionPercentage) as? Int
-            ?? ScreenRecordingOptions.default.resolution.rawValue
-        screenRecordingShowsTaps = userDefaults.object(forKey: Key.screenRecordingShowsTaps) as? Bool
-            ?? ScreenRecordingOptions.default.showsTaps
-        screenRecordingAddsFrame = userDefaults.object(forKey: Key.screenRecordingAddsFrame) as? Bool ?? false
         emulatorHelperPath = userDefaults.string(forKey: ADBuddySharedPreferences.emulatorHelperPathKey) ?? ""
         emulatorNodePath = userDefaults.string(forKey: ADBuddySharedPreferences.emulatorNodePathKey) ?? ""
         emulatorJavaHome = userDefaults.string(forKey: ADBuddySharedPreferences.emulatorJavaHomeKey) ?? ""
@@ -189,8 +170,49 @@ final class AppPreferences {
             ?? LogcatTablePreferences()
     }
 
-    func resetScreenshotDirectory() {
-        screenshotDirectory = defaultScreenshotDirectory
+    /// Gets the settings, and saves what is not saved yet. For when the app starts.
+    func syncCaptureSettings() {
+        let earlier = lastSave
+        lastSave = Task {
+            await earlier?.value
+            let changes = unsavedChanges.count
+            let options = capture.changes(from: savedCapture)
+            let answer = options.isEmpty
+                ? await captureSettings.captureSettings()
+                : await captureSettings.changeCaptureSettings(options)
+            switch answer {
+            case let .success(settings):
+                savedCapture = settings
+                unsavedChanges.removeFirst(changes)
+                capture = unsavedChanges.reduce(into: settings) { $1(&$0) }
+                captureSettingsProblem = nil
+                EarlierCaptureSettings(userDefaults: userDefaults).remove()
+            case let .failure(error):
+                captureSettingsProblem = error.message
+                AppLogger.settings.error("Capture settings: \(error.code ?? "failed", privacy: .public)")
+            }
+        }
+    }
+
+    /// Returns once everything that was changed is saved, could not be, or takes too long.
+    func captureSettingsAreSaved(atMost limit: Duration = .seconds(5)) async {
+        guard let lastSave else { return }
+        let isDone = Milestone()
+        Task {
+            await lastSave.value
+            isDone.reach()
+        }
+        if await !isDone.wait(atMost: limit) {
+            AppLogger.settings.error("Saving the capture settings took too long")
+        }
+    }
+
+    private func change(_ change: @escaping (inout CaptureSettings) -> Void) {
+        let old = capture
+        change(&capture)
+        guard capture != old else { return }
+        unsavedChanges.append(change)
+        syncCaptureSettings()
     }
 
     func setLogcatColor(_ color: LogcatColorComponents, for priority: LogcatPriority) {
@@ -254,5 +276,42 @@ final class AppPreferences {
             return nil
         }
         return preferences.normalized()
+    }
+}
+
+/// Where the app kept its capture settings before `adbuddy` did. The first save takes them over.
+private struct EarlierCaptureSettings {
+    let userDefaults: UserDefaults
+
+    private static let folder = "screenshotDirectoryPath"
+    private static let switches: [(String, WritableKeyPath<CaptureSettings, Bool> & Sendable)] = [
+        ("screenshotAddsFrame", \.screenshot.frame),
+        ("screenshotAlsoSavesOriginal", \.screenshot.keepOriginal),
+        ("screenshotAlsoSavesFiftyPercentCopy", \.screenshot.halfSize),
+        ("screenshotOverlaysDeviceDetails", \.screenshot.label),
+        ("screenRecordingShowsTaps", \.recording.showTaps),
+        ("screenRecordingAddsFrame", \.recording.frame),
+    ]
+    private static let bitRate = "screenRecordingBitRateMegabitsPerSecond"
+    private static let scale = "screenRecordingResolutionPercentage"
+
+    /// Leaves out what `adbuddy` would refuse.
+    func apply(to settings: inout CaptureSettings) {
+        if let path = userDefaults.string(forKey: Self.folder), path.hasPrefix("/") { settings.folder = path }
+        for (key, place) in Self.switches {
+            if let isOn = userDefaults.object(forKey: key) as? Bool { settings[keyPath: place] = isOn }
+        }
+        if let rate = userDefaults.object(forKey: Self.bitRate) as? Int, (1...200).contains(rate) {
+            settings.recording.bitRate = rate
+        }
+        if let scale = userDefaults.object(forKey: Self.scale) as? Int, ScreenRecordingResolution(rawValue: scale) != nil {
+            settings.recording.scale = scale
+        }
+    }
+
+    func remove() {
+        for key in Self.switches.map(\.0) + [Self.folder, Self.bitRate, Self.scale] {
+            userDefaults.removeObject(forKey: key)
+        }
     }
 }

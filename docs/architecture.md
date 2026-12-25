@@ -9,8 +9,7 @@ which parts exist.
 | Part | Location | Status |
 | --- | --- | --- |
 | ADBuddy for Mac | [`apps/mac`](../apps/mac) | Available |
-| MCP server, `adbuddy-mcp` | [`apps/mac/Sources/ADBuddyMCP`](../apps/mac/Sources/ADBuddyMCP) | Available, bundled with the app |
-| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development. Not released on its own; the Mac app and its MCP server include it and take their device list, screenshots, recordings and mirrors from it. Lists and follows devices, lists AVDs, takes screenshots, shows a device in a window, records screens, starts, stops, creates and deletes emulators, and leases devices |
+| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development. Not released on its own; the Mac app includes it and takes its device list, screenshots, recordings, mirrors and capture settings from it. It is also the MCP server for coding agents. Lists and follows devices, lists AVDs, takes screenshots, shows a device in a window, records screens, starts, stops, creates and deletes emulators, and leases devices |
 | Device frames and labels for images and videos (Swift) | [`helpers/mac-media`](../helpers/mac-media) | Available, in the app. Its program `adbuddy-media` draws for `adbuddy` and nobody else |
 | The screen recorder | `helpers/` | Planned; it is inside `apps/mac` today |
 

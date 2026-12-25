@@ -16,10 +16,6 @@ let package = Package(
             name: "ADBuddy",
             targets: ["ADBuddy"]
         ),
-        .executable(
-            name: "adbuddy-mcp",
-            targets: ["ADBuddyMCP"]
-        ),
     ],
     dependencies: [
         .package(path: "../../helpers/mac-media"),
@@ -34,15 +30,10 @@ let package = Package(
             dependencies: ["ADBuddyCore"],
             path: "Sources/ADBuddy"
         ),
-        .executableTarget(
-            name: "ADBuddyMCP",
-            dependencies: ["ADBuddyCore"],
-            path: "Sources/ADBuddyMCP"
-        ),
         .testTarget(
             name: "ADBuddyTests",
             dependencies: [
-                "ADBuddy", "ADBuddyCore", "ADBuddyMCP",
+                "ADBuddy", "ADBuddyCore",
                 .product(name: "MediaFraming", package: "mac-media"),
             ],
             path: "Tests/ADBuddyTests"

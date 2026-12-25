@@ -16,9 +16,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::containment;
-use crate::engine::{Engine, why_ended};
+use crate::engine::Engine;
 use crate::error::Refusal;
 use crate::launch::{Journal, Outcome};
+use crate::marks;
 use crate::records::{
     Kind, Launch, LaunchProcess, LeaseState, OrdinaryState, Phase, Place, Record, Session, Terms,
     name_key,
@@ -34,9 +35,6 @@ pub(crate) const MARKER: &str = "/data/local/tmp/androperator-lease";
 /// How long to wait for a stopped emulator to be gone.
 pub(crate) const GONE_WAIT: Duration = Duration::from_secs(30);
 const GONE_POLL: Duration = Duration::from_secs(1);
-
-/// After this long, a stop that never finished no longer protects its lease.
-const STUCK: Duration = Duration::from_secs(5 * 60);
 
 pub(crate) struct Fleet<'a> {
     pub(crate) engine: &'a Engine<'a>,
@@ -163,27 +161,13 @@ impl<'a> Fleet<'a> {
         .into())
     }
 
-    /// The IDs of an AVD folder's records, and its corrupt files. A record belongs to a
-    /// folder by its path, or by being filed under one of the folder's names.
+    /// The IDs of an AVD folder's records, and its corrupt files.
     pub(crate) fn records_of(&self, path: &str) -> (Vec<String>, Vec<Corrupt>) {
         let names = self.view.aliases(path);
         let records = self.records();
-        (
-            records
-                .valid
-                .iter()
-                .filter(|stored| {
-                    stored.record.path == path || names.contains(&name_key(&stored.record.avd))
-                })
-                .map(|stored| stored.record.id.clone())
-                .collect(),
-            records
-                .corrupt
-                .iter()
-                .filter(|corrupt| names.contains(&name_key(&corrupt.name)))
-                .cloned()
-                .collect(),
-        )
+        let (valid, corrupt) = records.filed(path, |name| names.contains(&name_key(name)));
+        let ids = valid.iter().map(|stored| stored.record.id.clone());
+        (ids.collect(), corrupt.into_iter().cloned().collect())
     }
 
     /// Every file that [`Fleet::records_of`] finds.
@@ -245,17 +229,7 @@ impl<'a> Fleet<'a> {
 
     /// Why a lease no longer protects its emulator, or `None` while it does.
     pub(crate) fn stale_reason(&self, record: &Record) -> Option<&'static str> {
-        let Kind::Lease { terms, state, .. } = &record.kind else {
-            return None;
-        };
-        match state {
-            LeaseState::Failed { .. } => return Some("failed"),
-            LeaseState::Stopping { since, .. } => {
-                return (self.now() > since.after(STUCK)).then_some("stuck stopping");
-            }
-            LeaseState::Booting { .. } | LeaseState::Ready { .. } => {}
-        }
-        why_ended(self.engine.world, &terms.owner, terms.expires_at)
+        marks::stale_reason(self.engine.world, record)
     }
 
     /// Finishes what earlier operations on this AVD folder left behind, as far as that can

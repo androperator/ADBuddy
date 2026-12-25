@@ -26,13 +26,6 @@ class VersionSurface:
 
 VERSION_SURFACES = (
     VersionSurface(
-        "apps/mac/Sources/ADBuddyMCP/ADBuddyMCPServer.swift",
-        re.compile(
-            r'(?P<prefix>"serverInfo": \["name": "adbuddy", "version": ")'
-            r'(?P<version>[^"]+)(?P<suffix>"\],)'
-        ),
-    ),
-    VersionSurface(
         "apps/mac/docs/release.md",
         re.compile(
             r"(?P<prefix>ADBuddy-macos-universal-)"

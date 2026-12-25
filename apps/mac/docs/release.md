@@ -22,10 +22,9 @@ macOS 14 or newer on Apple silicon and Intel Macs.
 ## Release artifact
 
 The release build creates separate `arm64` and `x86_64` apps, plus a universal
-app containing both slices. Each app includes the `adbuddy-mcp` stdio helper in
-`Contents/MacOS` alongside the GUI executable, and the `adbuddy` command in
-`Contents/Helpers`, which both use, beside `adbuddy-media`, which draws frames for it. The
-command is built from this commit's Rust code,
+app containing both slices. Each app includes the `adbuddy` command in
+`Contents/Helpers`, which the app uses and which has the MCP server, beside
+`adbuddy-media`, which draws frames for it. The command is built from this commit's Rust code,
 with its license texts in `Contents/Resources/CommandLine`. Its version comes from
 `Cargo.toml`, not `VERSION`. Package it in a versioned archive
 such as:
@@ -62,8 +61,7 @@ source ZIP on the same release and keep them available. See [recording-backend.m
 ## Packaging command
 
 `VERSION` at the repository root is the source of truth for the Mac app's release version. Use the repository
-release helper to synchronize the MCP version, document examples, and packaging
-example, then commit the version change before packaging. The current version is
+release helper to synchronize the examples in the documents, then commit the version change before packaging. The current version is
 `1.0.3`.
 
 `scripts/package_release.sh` creates all three application bundles and
