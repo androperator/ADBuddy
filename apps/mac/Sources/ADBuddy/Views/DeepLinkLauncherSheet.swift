@@ -108,7 +108,7 @@ struct DeepLinkLauncherSheet: View {
         }
         .onChange(of: devices) { _, devices in
             let selected = Set([selectedDeviceID].compactMap(\.self))
-            selectedDeviceID = DeviceSelection.updated(selected, preferred: preferredDeviceID, in: devices).first
+            selectedDeviceID = DeviceSelection.updated(selected, in: devices).first
         }
     }
 

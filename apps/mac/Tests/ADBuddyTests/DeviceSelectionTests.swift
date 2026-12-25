@@ -11,18 +11,24 @@ final class DeviceSelectionTests: XCTestCase {
     func testStartsWithThePreferredDevice() {
         XCTAssertEqual(DeviceSelection.initial(preferred: phone.id, in: [one, phone]), phone.id)
         XCTAssertEqual(DeviceSelection.initial(preferred: nil, in: [one, phone]), one.id)
-        XCTAssertEqual(DeviceSelection.initial(preferred: one.id, in: [phone, successor]), phone.id)
-        XCTAssertNil(DeviceSelection.initial(preferred: one.id, in: []))
+        XCTAssertNil(DeviceSelection.initial(preferred: one.id, in: [phone, successor]), "Nobody asked for these")
+        XCTAssertNil(DeviceSelection.initial(preferred: nil, in: []))
     }
 
     func testNothingElseTakesThePlaceOfADeviceThatLeft() {
-        XCTAssertEqual(DeviceSelection.updated([one.id], preferred: one.id, in: [successor, phone]), [])
-        XCTAssertEqual(DeviceSelection.updated([one.id], preferred: nil, in: [phone]), [])
-        XCTAssertEqual(DeviceSelection.updated([one.id, phone.id], preferred: one.id, in: [successor, phone]), [phone.id])
+        XCTAssertEqual(DeviceSelection.updated([one.id], in: [successor, phone]), [])
+        XCTAssertEqual(DeviceSelection.updated([one.id, phone.id], in: [successor, phone]), [phone.id])
+        XCTAssertEqual(DeviceSelection.updated([], in: [one, phone]), [])
     }
 
-    func testThePreferredDeviceIsSelectedAgainOnceItIsBack() {
-        XCTAssertEqual(DeviceSelection.updated([], preferred: one.id, in: [one, phone]), [one.id])
-        XCTAssertEqual(DeviceSelection.updated([phone.id], preferred: one.id, in: [one, phone]), [phone.id])
+    func testOnlyAPhoneIsTheSameAfterItCameBack() {
+        let again = AndroidDevice(
+            serial: phone.serial, displayName: "Again", connectionState: .connected, kind: .physical, model: nil,
+            product: nil, deviceCodeName: nil, transportID: "99"
+        )
+        XCTAssertEqual(DeviceSelection.current(phone, in: [one, again, phone]), phone)
+        XCTAssertEqual(DeviceSelection.current(phone, in: [one, again]), again)
+        XCTAssertNil(DeviceSelection.current(one, in: [successor, phone]))
+        XCTAssertNil(DeviceSelection.current(nil, in: [phone]))
     }
 }

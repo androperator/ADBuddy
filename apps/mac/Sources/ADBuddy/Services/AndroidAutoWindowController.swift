@@ -7,7 +7,7 @@ final class AndroidAutoWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
 
     func show(device: AndroidDevice, preferences: AppPreferences, deviceStore: DeviceStore, desktopHeadUnit: DesktopHeadUnitStore) {
-        desktopHeadUnit.selectDevice(device.serial)
+        desktopHeadUnit.selectDevice(device)
         if let window {
             window.makeKeyAndOrderFront(nil)
             return

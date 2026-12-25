@@ -138,7 +138,7 @@ struct APKInstallationSheet: View {
         .padding(20)
         .frame(width: 520)
         .onChange(of: devices) { _, devices in
-            selectedDeviceIDs = DeviceSelection.updated(selectedDeviceIDs, preferred: preferredDeviceID, in: devices)
+            selectedDeviceIDs = DeviceSelection.updated(selectedDeviceIDs, in: devices)
         }
     }
 

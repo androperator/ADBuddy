@@ -6,7 +6,9 @@ import Observation
 @MainActor
 @Observable
 final class DesktopHeadUnitStore {
-    private(set) var selectedSerial = ""
+    /// What the person chose, whether or not it is still there.
+    private(set) var selected: AndroidDevice?
+    private var available: [AndroidDevice] = []
     /// Whether the SDK has the Desktop Head Unit. Nil until that is known.
     private(set) var isInstalled: Bool?
     /// What the selected device has. Nil until that is known.
@@ -35,9 +37,19 @@ final class DesktopHeadUnitStore {
 
     private static let noSDK = "Locate an Android SDK in Settings before using Android Auto."
 
-    func selectDevice(_ serial: String) {
-        guard activeSerial == nil, selectedSerial != serial else { return }
-        selectedSerial = serial
+    /// The selected device, as it is connected now.
+    var device: AndroidDevice? { DeviceSelection.current(selected, in: available) }
+
+    /// Selects the first device that comes, but never another one for a device that left.
+    func use(_ devices: [AndroidDevice]) {
+        let hadNone = available.isEmpty
+        available = devices
+        if hadNone, selected == nil { selectDevice(devices.first) }
+    }
+
+    func selectDevice(_ device: AndroidDevice?) {
+        guard activeSerial == nil, selected?.id != device?.id else { return }
+        selected = device
         forgetCheck()
         app = nil
         message = nil
@@ -51,7 +63,7 @@ final class DesktopHeadUnitStore {
     }
 
     /// Looks at the SDK and the selected device, if it is there. Unless `clearMessage`, an earlier message stays.
-    func check(_ device: AndroidDevice?, sdk: AndroidSDK?, clearMessage: Bool = true) async {
+    func check(sdk: AndroidSDK?, clearMessage: Bool = true) async {
         guard activeSerial == nil, !isInstalling else { return }
         forgetCheck()
         app = nil
@@ -65,6 +77,7 @@ final class DesktopHeadUnitStore {
             return
         }
         let id = checkID
+        let device = device
         isChecking = true
         defer { if checkID == id { isChecking = false } }
         let result = await backend.headUnitStatus(device: device, sdk: sdk)
@@ -87,7 +100,7 @@ final class DesktopHeadUnitStore {
     }
 
     /// Only once the person has accepted the licenses.
-    func installAcceptingLicenses(checking device: AndroidDevice?, sdk: AndroidSDK?, javaHome: String) {
+    func installAcceptingLicenses(sdk: AndroidSDK?, javaHome: String) {
         guard !isInstalling, activeSerial == nil, !isShuttingDown else { return }
         message = nil
         guard let sdk else { return message = Self.noSDK }
@@ -102,15 +115,15 @@ final class DesktopHeadUnitStore {
             case .success:
                 AppLogger.emulator.info("Installed the Desktop Head Unit")
                 isInstalled = true
-                await check(device, sdk: sdk)
+                await check(sdk: sdk)
             case let .failure(error):
                 message = error.message
             }
         }
     }
 
-    func open(_ page: AndroidAutoPage, on device: AndroidDevice, sdk: AndroidSDK?) {
-        guard let sdk, activeSerial == nil, !isOpening, !isShuttingDown else { return }
+    func open(_ page: AndroidAutoPage, sdk: AndroidSDK?) {
+        guard let device, let sdk, activeSerial == nil, !isOpening, !isShuttingDown else { return }
         isOpening = true
         message = nil
         Task {
@@ -120,14 +133,13 @@ final class DesktopHeadUnitStore {
             ) { [backend] despiteLease in
                 await backend.open(page, on: device, sdk: sdk, despiteLease: despiteLease)
             }
-            guard selectedSerial == device.serial else { return }
+            guard self.device?.id == device.id else { return }
             if case let .failure(error) = result { message = error.message }
         }
     }
 
-    func start(device: AndroidDevice, sdk: AndroidSDK?) {
-        guard !isInstalling, !isOpening, activeSerial == nil, !isShuttingDown else { return }
-        selectDevice(device.serial)
+    func start(sdk: AndroidSDK?) {
+        guard let device, !isInstalling, !isOpening, activeSerial == nil, !isShuttingDown else { return }
         forgetCheck()
         message = nil
         connectionEnded = false
