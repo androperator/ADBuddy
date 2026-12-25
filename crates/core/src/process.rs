@@ -408,6 +408,16 @@ pub fn write_all(
     deadline: Instant,
     cancel: Option<&Cancel>,
 ) -> std::result::Result<(), Stopped> {
+    write_rest(output, &mut bytes, deadline, cancel)
+}
+
+/// As [`write_all`], and leaves in `bytes` what was not written.
+pub fn write_rest(
+    output: BorrowedFd,
+    bytes: &mut &[u8],
+    deadline: Instant,
+    cancel: Option<&Cancel>,
+) -> std::result::Result<(), Stopped> {
     while !bytes.is_empty() {
         wait_until_ready(output, libc::POLLOUT, deadline, cancel)?;
         // A pipe that is ready has room for this much, so the write cannot block. Making
@@ -416,7 +426,7 @@ pub fn write_all(
         // SAFETY: the pointer and length describe the start of `bytes`.
         let written = unsafe { libc::write(output.as_raw_fd(), bytes.as_ptr().cast(), length) };
         if written >= 0 {
-            bytes = &bytes[written as usize..];
+            *bytes = &bytes[written as usize..];
         } else {
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::Interrupted {

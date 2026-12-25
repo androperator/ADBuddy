@@ -945,6 +945,8 @@ fn counts_what_a_slow_reader_misses() {
         .spawn()
         .unwrap();
     fixture.wait_for("sent");
+    // Longer than any other command waits for its reader.
+    std::thread::sleep(Duration::from_secs(12));
     let mut output = BufReader::new(child.stdout.take().unwrap());
     let (mut last, mut arrived, mut missing) = (None, 0, 0);
     while last != Some(COUNT - 1) {
@@ -967,6 +969,39 @@ fn counts_what_a_slow_reader_misses() {
     assert_eq!(arrived + missing, COUNT);
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn ends_after_its_time_even_if_nobody_reads() {
+    let fixture = log(PHONE);
+    let text = "x".repeat(1000);
+    for _ in 0..200 {
+        fixture.logs(&Entry {
+            message: &text,
+            ..ONE
+        });
+    }
+    let (reader, writer) = std::io::pipe().unwrap();
+    let mut child = fixture
+        .command(&["logcat", "--for", "1s"])
+        .stdin(Stdio::piped())
+        .stdout(writer)
+        .spawn()
+        .unwrap();
+    let began = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if began.elapsed() > LONG {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("it still runs");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(1));
+    drop(reader);
 }
 
 #[test]

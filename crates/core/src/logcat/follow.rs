@@ -63,9 +63,10 @@ pub enum Ended {
 }
 
 /// Tells of the past and then of new entries, until the time is over, `cancel` is requested or
-/// `tell` fails. Then it requests `cancel` itself.
+/// `tell` fails.
 ///
-/// Reading has a thread of its own, so that a slow `tell` never holds up the device.
+/// Reading has a thread of its own, so that a slow `tell` never holds up the device. Once that
+/// ends, for whatever reason, `cancel` is requested, so `tell` can wait until then.
 pub fn follow<E>(
     adb: &Adb,
     device: &Device,
@@ -74,16 +75,17 @@ pub fn follow<E>(
     mut tell: impl FnMut(Update) -> std::result::Result<(), E>,
 ) -> std::result::Result<Result<Ended>, E> {
     /// Ends the telling even if the reading ends in a panic.
-    struct Closing<'a>(&'a Queue);
+    struct Closing<'a>(&'a Queue, &'a Cancel);
     impl Drop for Closing<'_> {
         fn drop(&mut self) {
             self.0.close();
+            self.1.request();
         }
     }
     let queue = Queue::default();
     std::thread::scope(|scope| {
         let reading = scope.spawn(|| {
-            let _closing = Closing(&queue);
+            let _closing = Closing(&queue, cancel);
             let mut reader = Reader {
                 adb,
                 what,
