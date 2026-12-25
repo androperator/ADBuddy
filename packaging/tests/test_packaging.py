@@ -82,6 +82,21 @@ class LauncherTests(Temporary):
         self.program("exit 0\n").chmod(0o644)
         self.assert_not_installed()
 
+    def test_says_when_reinstalling_cannot_help(self):
+        # Takes the place of what Node says about itself.
+        preload = self.folder / "other.mjs"
+        for change, code, words in (
+            ('Object.defineProperty(process, "platform", { value: "win32" });', "BINARY_NOT_INSTALLED", "only on macOS"),
+            ("process.execve = undefined;", "NODE_TOO_OLD", "Use Node 22.15"),
+        ):
+            preload.write_text(change)
+            self.program("echo started\n")
+            done = self.launch("devices", env={**os.environ, "NODE_OPTIONS": f"--import={preload.as_uri()}"})
+            error = json.loads(done.stdout)["error"]
+            self.assertEqual((done.returncode, error["code"]), (1, code))
+            self.assertIn(words, error["hint"])
+            self.assertNotIn("Install adbuddy again", error["hint"])
+
     def test_keeps_stdout_for_the_image(self):
         done = self.launch("screenshot", "--stdout")
         self.assertEqual((done.returncode, done.stdout), (1, ""))
@@ -133,8 +148,9 @@ class PackingTests(Temporary):
                     self.assertEqual(archive.extractfile(f"{top}/{program}").read(),
                                      (self.binaries / target / "adbuddy").read_bytes())
                     notices = archive.extractfile(f"{top}/THIRD_PARTY_NOTICES").read().decode()
-                    for name in ("clap ", "serde_json ", "libc ", "musl, ", "LLVM libunwind, "):
+                    for name in ("clap ", "serde_json ", "libc ", "musl, ", "LLVM libunwind, ", "Unicode data, "):
                         self.assertIn("\n" + name, notices)
+                    self.assertIn("UNICODE LICENSE V3", notices)
                     self.assertNotIn("\nserde_derive ", notices)  # Runs while building; nothing of it ships.
                     archive.getmember(f"{top}/THIRD_PARTY_NOTICES_RUST.html")
                     archive.getmember(f"{top}/LICENSE")

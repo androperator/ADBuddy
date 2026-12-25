@@ -36,7 +36,7 @@ repository. The program is `target/release/adbuddy`.
 Development builds, once there are any, are
 [prereleases on GitHub](https://github.com/androperator/ADBuddy/releases) tagged
 `cli-v` and their version. They are not on npm or Homebrew. To install one with npm,
-which needs Node 22.15 or later:
+which needs Node 22.15 or later, but not 23.0 to 23.10:
 
 ```sh
 version=0.1.0-dev.1
@@ -48,7 +48,7 @@ npm install --global --allow-remote=all \
   With `--allow-remote=root` it reports success but leaves the program out.
 - npm installs the program for this computer as an optional package, so it also reports
   success if that download fails. Run `adbuddy version` before relying on an install. The
-  result is `BINARY_NOT_INSTALLED` if the program is missing.
+  result is `BINARY_NOT_INSTALLED` if the program is missing, and `NODE_TOO_OLD` if Node is.
 - In a project, add that URL as a dependency. The lockfile then pins the programs for all
   systems by checksum, whichever system it was made on.
 - In Node, `binaryPath()` from the `adbuddy` package gives the program's path. Running
@@ -828,5 +828,5 @@ device.
 | `PHONE_ON_HOLD` | The phone's owner keeps everyone off it |
 | `PHONE_UNIDENTIFIED` | It cannot be told which phone this is |
 
-The `adbuddy` that npm installs can also report `BINARY_NOT_INSTALLED`; see
+The `adbuddy` that npm installs can also report `BINARY_NOT_INSTALLED` and `NODE_TOO_OLD`; see
 [Installing](#installing).
