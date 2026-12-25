@@ -256,24 +256,8 @@ fn check(
 
 /// Explains a failed capture without repeating text the device wrote.
 fn capture_failure(output: &Output, device: &Device) -> Error {
-    let said = String::from_utf8_lossy(&output.stderr);
-    if matches!(output.ending, Ending::Exited(_)) && output.stdout.is_empty() {
-        let gone = [
-            "error: no device with transport id",
-            "error: device '",
-            "error: device offline",
-        ];
-        if gone
-            .iter()
-            .any(|start| said.trim_start().starts_with(start))
-        {
-            return Error::new(
-                Code::DeviceNotReady,
-                format!("{} disconnected before the capture.", device.serial),
-            );
-        }
-    }
-    adb::failure(output.ending, Code::CaptureFailed)
+    let gone = adb::gone(output, device).filter(|_| output.stdout.is_empty());
+    gone.unwrap_or_else(|| adb::failure(output.ending, Code::CaptureFailed))
 }
 
 /// Checks that `bytes` is one complete PNG and nothing else, and returns its size.

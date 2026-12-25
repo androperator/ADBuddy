@@ -1,5 +1,6 @@
 //! Runs the real program against a stand-in for adb.
 
+mod apps;
 mod mcp;
 
 use std::fs::{self, File, OpenOptions};
@@ -369,6 +370,9 @@ fn describes_itself() {
             "screenshot",
             "mirror",
             "record",
+            "install",
+            "app",
+            "open-link",
             "emulator",
             "head-unit",
             "lease",
@@ -1934,7 +1938,9 @@ fn a_mirror_matches_the_contract() {
 fn car(scenario: &str, tunnel: &str) -> Fixture {
     let fixture = Fixture::listing(
         &[PHONE],
-        &format!("case \"$*\" in\n{tunnel}\n*'forward tcp:0 tcp:5277') echo 5999;;\nesac"),
+        &format!(
+            "case \"$*\" in\n{tunnel}\n*'forward tcp:0 tcp:5277') echo 5999;;\n*'shell am start '*) echo 'Starting: Intent'; echo adbuddy:ended:0;;\nesac"
+        ),
     );
     fixture.write("leases/made-for-tests", "");
     fixture.add_head_unit(scenario);
@@ -2232,21 +2238,27 @@ fn opens_what_gets_a_phone_ready() {
     let start = "-t 7 shell am start -a";
     let app = "com.google.android.projection.gearhead";
     let calls = fixture.lines("calls");
-    let opened: Vec<_> = calls.iter().filter(|call| call.contains(start)).collect();
+    let calls = calls.iter().filter(|call| call.contains(start));
+    let opened: Vec<_> = calls
+        .map(|call| call.strip_suffix("; echo adbuddy:ended:$?").unwrap())
+        .collect();
     assert_eq!(
         opened,
         [
-            &format!("{start} com.android.settings.action.SETTINGS -p {app}"),
-            &format!(
-                "{start} android.intent.action.VIEW -d market://details?id={app} -p com.android.vending"
+            format!("{start} com.android.settings.action.SETTINGS -p {app}"),
+            format!(
+                "{start} android.intent.action.VIEW -d 'market://details?id={app}' -p com.android.vending"
             ),
         ]
     );
     // As older phones say it, with a status of 0.
-    let failing = car("", "*'am start'*) echo 'Error: Activity not started';;");
+    let failing = car(
+        "",
+        "*'am start'*) echo 'Error: Activity not started'; echo adbuddy:ended:0;;",
+    );
     let reply = Reply::from(failing.head_unit(&["open", "store"]).output().unwrap());
     let details = &reply.error("HEAD_UNIT_FAILED")["details"];
-    assert_eq!(details["output"], "Error: Activity not started");
+    assert_eq!(details["adbOutput"], "Error: Activity not started");
 }
 
 #[cfg(target_os = "macos")]

@@ -885,6 +885,41 @@ esac; done\n",
     assert!(refused.contains("\"LEASE_HELD\""), "{refused}");
     assert_eq!(records(), before);
 
+    // And for apps. This adb leaves a line for each change.
+    let log = folder.join("MacOS/scrcpy-arm64.log");
+    write(
+        "adb",
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in
+*dumpsys*) echo ' mFocusedApp=A{{1 u0 com.front/.Main t1}}'; exit;;
+*install*|*shell*) echo changed >>'{}'
+  echo com.a/.A; echo Success; case \"$*\" in *shell*) echo adbuddy:ended:0;; esac; exit;;
+esac
+printf 'List of devices attached\\nPHONE1 device model:M transport_id:1\\n\\n'\n",
+            log.display()
+        ),
+    );
+    write("a.apk", "");
+    let apk = folder.join("a.apk");
+    let changes: [&[&str]; 7] = [
+        &["install", apk.to_str().unwrap()],
+        &["app", "start", "com.a"],
+        &["app", "stop", "com.a"],
+        &["app", "restart", "com.a"],
+        &["app", "clear", "--foreground"],
+        &["app", "uninstall", "com.a"],
+        &["open-link", "app:x"],
+    ];
+    for change in changes {
+        // `run` makes sure that a refused one changed nothing.
+        assert_eq!(run(change, &[])["code"], "LEASE_HELD", "{change:?}");
+        let with = |more: &[&str]| run(&[change, more].concat(), &[]);
+        assert_eq!(with(&["--lease", lease]), Value::Null, "{change:?}");
+        assert_eq!(with(&["--ignore-lease"]), Value::Null, "{change:?}");
+    }
+    let current = command(&["app", "current"]).output().unwrap();
+    assert!(current.status.success() && !log.exists());
+
     fixture.data("hold --phone PHONE1");
     assert_eq!(mirror(&[], None)["code"], "PHONE_ON_HOLD");
     assert_eq!(mirror(&[], Some(lease))["code"], "PHONE_ON_HOLD");

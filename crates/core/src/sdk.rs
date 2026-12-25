@@ -37,6 +37,21 @@ pub fn command_line_tool(name: &str, choice: &Choice, host: &Host) -> Result<Pat
     })
 }
 
+/// A program of the SDK's build tools, from their newest version.
+pub(crate) fn build_tool(name: &str, choice: &Choice, host: &Host) -> Result<PathBuf> {
+    refuse_blank(choice)?;
+    let places = |sdk: &Path| {
+        let folders = tool_folders(&sdk.join("build-tools"));
+        folders.iter().map(|it| it.join(name)).collect()
+    };
+    find(name, choice, host, &places).map_err(|candidates| {
+        let message = format!("Could not find {name} of the Android SDK Build-Tools.");
+        Error::new(Code::AndroidSdkToolMissing, message)
+            .with("tool", name)
+            .with("searched", searched(&candidates))
+    })
+}
+
 /// A program that an SDK has at `place`, outside of its tools.
 #[cfg(target_os = "macos")]
 pub(crate) fn extra(place: &str, choice: &Choice, host: &Host) -> Result<PathBuf> {

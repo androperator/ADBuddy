@@ -38,6 +38,13 @@ pub enum Command {
     Mirror(MirrorArgs),
     /// Record the screen as video, for up to three minutes
     Record(RecordArgs),
+    /// Install an APK, or update the app if an older version is there
+    Install(InstallArgs),
+    /// Start, stop, clear or remove an app
+    #[command(subcommand)]
+    App(App),
+    /// Open a link in the app that takes it
+    OpenLink(OpenLinkArgs),
     /// Start, stop, create and delete emulators
     #[command(subcommand)]
     Emulator(Emulator),
@@ -164,6 +171,86 @@ pub struct RecordArgs {
     pub lease: LeaseUse,
     #[command(flatten)]
     pub sdk: SdkOptions,
+}
+
+#[derive(Args)]
+pub struct InstallArgs {
+    /// The .apk file
+    #[arg(value_name = "FILE")]
+    pub file: PathBuf,
+    /// Open the app afterwards
+    #[arg(long)]
+    pub open: bool,
+    /// Give up after this long, such as 2m. Default: 10m
+    #[arg(long, value_name = "TIME", value_parser = parse_time)]
+    pub timeout: Option<Duration>,
+    #[command(flatten)]
+    pub target: ChangeOptions,
+}
+
+#[derive(Args)]
+pub struct OpenLinkArgs {
+    /// Such as https://example.com or myapp://page, in quotes
+    #[arg(value_name = "URI", value_parser = parse_link)]
+    pub link: String,
+    /// Only in this app
+    #[arg(long, value_name = "PACKAGE", value_parser = parse_package)]
+    pub package: Option<String>,
+    #[command(flatten)]
+    pub target: ChangeOptions,
+}
+
+#[derive(Subcommand)]
+pub enum App {
+    /// Show which app is in front
+    Current {
+        /// The device's serial. Default: ANDROID_SERIAL, or the only device that is ready
+        #[arg(long, value_name = "SERIAL")]
+        device: Option<String>,
+        #[command(flatten)]
+        adb: AdbOptions,
+    },
+    /// Start an app as its icon does
+    Start(AppArgs),
+    /// Stop an app at once
+    Stop(AppArgs),
+    /// Stop an app and start it again
+    Restart(AppArgs),
+    /// Delete all of an app's data on the device
+    Clear {
+        #[command(flatten)]
+        app: AppArgs,
+        /// Start it again afterwards
+        #[arg(long)]
+        restart: bool,
+    },
+    /// Remove an app with its data
+    Uninstall {
+        /// The app's package, such as com.example.app
+        #[arg(value_name = "PACKAGE", value_parser = parse_package)]
+        package: String,
+        #[command(flatten)]
+        target: ChangeOptions,
+    },
+}
+
+#[derive(Args)]
+pub struct AppArgs {
+    #[command(flatten)]
+    pub which: Which,
+    #[command(flatten)]
+    pub target: ChangeOptions,
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+pub struct Which {
+    /// The app's package, such as com.example.app
+    #[arg(value_name = "PACKAGE", value_parser = parse_package)]
+    pub package: Option<String>,
+    /// Whichever app is in front
+    #[arg(long)]
+    pub foreground: bool,
 }
 
 #[derive(Subcommand)]
@@ -668,6 +755,19 @@ fn parse_text(text: &str) -> Result<String, String> {
         return Err("it is blank".into());
     }
     Ok(text.into())
+}
+
+fn parse_package(text: &str) -> Result<String, String> {
+    if !adbuddy_core::apps::is_package(text) {
+        return Err("expected a package such as com.example.app".into());
+    }
+    Ok(text.into())
+}
+
+fn parse_link(text: &str) -> Result<String, String> {
+    let link = adbuddy_core::apps::link(text);
+    let expected = "expected a link such as https://example.com or myapp://page, without spaces";
+    link.map(str::to_owned).ok_or_else(|| expected.into())
 }
 
 fn parse_avd_name(text: &str) -> Result<String, String> {

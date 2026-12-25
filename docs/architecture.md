@@ -9,7 +9,7 @@ which parts exist.
 | Part | Location | Status |
 | --- | --- | --- |
 | ADBuddy for Mac | [`apps/mac`](../apps/mac) | Available |
-| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development. Not released on its own; the Mac app includes it and takes its device list, screenshots, recordings, mirrors and capture settings from it. It is also the MCP server for coding agents. Lists and follows devices, lists AVDs, takes screenshots, shows a device in a window, records screens, starts, stops, creates and deletes emulators, and leases devices |
+| `adbuddy` command and device library (Rust) | [`crates`](../crates) | In development. Not released on its own; the Mac app includes it and takes its device list, screenshots, recordings, mirrors and capture settings from it. It is also the MCP server for coding agents. Lists and follows devices, lists AVDs, takes screenshots, shows a device in a window, records screens, installs and controls apps, opens links, starts, stops, creates and deletes emulators, and leases devices |
 | Device frames and labels for images and videos (Swift) | [`helpers/mac-media`](../helpers/mac-media) | Available, in the app. Its program `adbuddy-media` draws for `adbuddy` and nobody else |
 | The screen recorder | `helpers/` | Planned; it is inside `apps/mac` today |
 
@@ -38,7 +38,7 @@ both against the same files.
 - **`adbuddy`** finds devices, AVDs and `adb`, takes screenshots, and starts, stops, creates
   and deletes emulators, on macOS and Linux. On Macs with Apple silicon it also has leases,
   which keep agents off each other's devices, and a [guard](cli.md#guard) for `adb`. It
-  will own installs and settings too. Frames and labels need macOS. Mirroring and recording
+  installs and controls apps, and will own device settings too. Frames and labels need macOS. Mirroring and recording
   need the scrcpy inside the Mac app.
 - **The Mac app** owns windows, menus, notifications, the clipboard, Finder, and
   anything else a person sees. It takes the device list, screenshots, recordings and
