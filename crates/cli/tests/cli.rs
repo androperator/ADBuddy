@@ -2333,7 +2333,7 @@ fn a_head_unit_needs_a_mac() {
     for command in ["status", "install", "start"] {
         let reply = fixture.run(&["head-unit", command]);
         assert_eq!(reply.exit, Some(2));
-        reply.error("USAGE");
+        assert_eq!(reply.json["error"]["code"], "USAGE");
     }
     assert_eq!(fixture.lines("calls"), Vec::<String>::new());
 }
