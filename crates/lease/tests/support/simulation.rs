@@ -58,6 +58,8 @@ pub struct Simulation {
     pub on_read: RefCell<Option<OnSleep>>,
     /// Called once, while an AVD is being made without the lock.
     pub on_build: RefCell<Option<OnSleep>>,
+    /// Whether this runs an operation that takes no lock, so that someone else may have it.
+    pub needs_no_lock: Cell<bool>,
     /// The scenario's `world`, changed as things happen.
     world: RefCell<Value>,
     start: i64,
@@ -90,6 +92,7 @@ impl Simulation {
             on_id: RefCell::default(),
             on_read: RefCell::default(),
             on_build: RefCell::default(),
+            needs_no_lock: Cell::new(false),
             world: RefCell::new(world.clone()),
             start: clock,
             clock: Cell::new(clock),
@@ -151,7 +154,7 @@ impl Simulation {
     fn check_lock_is_free(&self) {
         // Another test that starts a program shares every open file with it for a moment.
         let give_up = std::time::Instant::now() + Duration::from_secs(5);
-        while self.is_locked() {
+        while !self.needs_no_lock.get() && self.is_locked() {
             assert!(std::time::Instant::now() < give_up, "the lock is held");
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -318,7 +321,8 @@ impl World for Simulation {
         self.step();
         // The wait for a boot also looks without the lock, and then again with it.
         let events = self.events.borrow();
-        if !events.iter().any(|event| event.starts_with("launch")) {
+        let has_launched = events.iter().any(|event| event.starts_with("launch"));
+        if !has_launched && !self.needs_no_lock.get() {
             self.check_lock_is_held();
         }
         self.check("avds")?;

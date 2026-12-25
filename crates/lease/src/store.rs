@@ -43,15 +43,19 @@ pub struct Corrupt {
     pub reason: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Records<T> {
     pub valid: Vec<Stored<T>>,
     pub corrupt: Vec<Corrupt>,
+    /// Whether a file was gone before it could be read. Its record may have moved to one that
+    /// was not there yet when the folder was listed.
+    pub has_gap: bool,
 }
 
 impl<T> Records<T> {
+    /// Whether there was certainly no record. One that was gone may only have moved.
     pub fn is_empty(&self) -> bool {
-        self.valid.is_empty() && self.corrupt.is_empty()
+        self.valid.is_empty() && self.corrupt.is_empty() && !self.has_gap
     }
 }
 
@@ -383,6 +387,7 @@ fn read_records<T>(
     let mut records = Records {
         valid: Vec::new(),
         corrupt: Vec::new(),
+        has_gap: false,
     };
     // Whoever takes the lock first creates it.
     if matches!(folder.try_exists(), Ok(false)) {
@@ -394,7 +399,10 @@ fn read_records<T>(
         match File::open(&file).and_then(|mut open| open.read_to_end(&mut text)) {
             Ok(_) => {}
             // Removed since the folder was read.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                records.has_gap = true;
+                continue;
+            }
             Err(error) => return Err(Error::store(&file, format!("cannot read: {error}"))),
         }
         match parse(&text, &name) {

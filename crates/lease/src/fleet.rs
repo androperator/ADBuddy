@@ -179,34 +179,10 @@ impl<'a> Fleet<'a> {
             .collect()
     }
 
-    fn first_name_of(&self, path: &str) -> Option<String> {
-        let (ids, corrupt) = self.records_of(path);
-        let record = ids.first().and_then(|id| self.hold(id));
-        record
-            .map(|held| held.avd.clone())
-            .or_else(|| Some(corrupt.first()?.name.clone()))
-    }
-
     /// Refuses a folder with a corrupt record, or with more than one.
     pub(crate) fn check_conflict(&self, path: &str) -> Result<()> {
-        let files = self.files_of(path);
-        if files.len() > 1 {
-            return Err(Refusal::new(
-                Code::LeaseConflictingRecords,
-                "There is more than one record for this AVD.",
-            )
-            .with("avd", self.first_name_of(path))
-            .with("files", texts(&files))
-            .into());
-        }
-        if let Some(corrupt) = self.records_of(path).1.first() {
-            return Err(Refusal::new(
-                Code::LeaseCorruptRecord,
-                format!("This AVD's record is corrupt: {}", corrupt.reason),
-            )
-            .with("file", corrupt.file.to_string_lossy())
-            .into());
-        }
+        let names = self.view.aliases(path);
+        self.records().only_one(path, &names)?;
         Ok(())
     }
 
@@ -238,8 +214,7 @@ impl<'a> Fleet<'a> {
         // A replacement is decided when the new record is written. Only removing the old
         // one was left to do.
         for held in self.held_of(path) {
-            let replaceable = matches!(held.kind, Kind::Idle { .. })
-                || (!held.is_stopping() && self.stale_reason(&held).is_some());
+            let replaceable = marks::is_replaceable(self.engine.world, &held);
             let replaced = self.held_of(path).iter().any(|other| {
                 other.stored.file != held.stored.file && other.replaces() == Some(&held.id)
             });

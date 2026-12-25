@@ -1,6 +1,6 @@
 //! What the records alone say about AVDs: enough for a list, without asking adb.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -8,6 +8,8 @@ use adbuddy_core::avds::Avd;
 use serde::Serialize;
 
 use crate::engine::{Engine, Expiry, why_ended};
+use crate::error::Refusal;
+use crate::fleet::texts;
 use crate::records::{Kind, LeaseState, OrdinaryState, Owner, Record, name_key};
 use crate::status::State;
 use crate::store::{Corrupt, Records, Stored};
@@ -100,6 +102,36 @@ impl Records<Record> {
             corrupt.filter(|corrupt| is_name(&corrupt.name)).collect(),
         )
     }
+
+    /// The record of the AVD folder with these names, if any. Refuses a corrupt one, or
+    /// several.
+    pub(crate) fn only_one(
+        &self,
+        path: &str,
+        names: &HashSet<String>,
+    ) -> std::result::Result<Option<&Stored<Record>>, Refusal> {
+        let (valid, corrupt) = self.filed(path, |name| names.contains(&name_key(name)));
+        if valid.len() + corrupt.len() > 1 {
+            let avds = valid.iter().map(|stored| &stored.record.avd);
+            let avd = avds.chain(corrupt.iter().map(|it| &it.name)).next();
+            let files = valid.iter().map(|stored| &stored.file);
+            let files = files.chain(corrupt.iter().map(|it| &it.file));
+            return Err(Refusal::new(
+                Code::LeaseConflictingRecords,
+                "There is more than one record for this AVD.",
+            )
+            .with("avd", avd.cloned())
+            .with("files", texts(&files.cloned().collect::<Vec<_>>())));
+        }
+        if let Some(corrupt) = corrupt.first() {
+            return Err(Refusal::new(
+                Code::LeaseCorruptRecord,
+                format!("This AVD's record is corrupt: {}", corrupt.reason),
+            )
+            .with("file", corrupt.file.to_string_lossy()));
+        }
+        Ok(valid.first().copied())
+    }
 }
 
 /// What an AVD's records say about it. `None` if nobody has it, though it may be running.
@@ -134,6 +166,12 @@ pub(crate) fn stale_reason(world: &dyn World, record: &Record) -> Option<&'stati
         LeaseState::Booting { .. } | LeaseState::Ready { .. } => {}
     }
     why_ended(world, &terms.owner, terms.expires_at)
+}
+
+/// Whether a newer record that says it replaced this one is right.
+pub(crate) fn is_replaceable(world: &dyn World, record: &Record) -> bool {
+    matches!(record.kind, Kind::Idle { .. })
+        || (!record.is_stopping() && stale_reason(world, record).is_some())
 }
 
 /// Why a record is not for `recover` to clear, as far as it says so itself.

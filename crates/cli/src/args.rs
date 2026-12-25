@@ -699,6 +699,14 @@ pub enum Lease {
         #[command(flatten)]
         adb: AdbOptions,
     },
+    /// Show who has leased one device. Waits for nobody else and changes nothing
+    Holder {
+        /// The device's serial, as adb lists it
+        #[arg(long, value_name = "SERIAL", alias = "serial", value_parser = parse_text)]
+        device: String,
+        #[command(flatten)]
+        sdk: SdkOptions,
+    },
     /// Keep everyone off a phone, and end its lease. For the phone's owner
     Hold {
         #[command(flatten)]
@@ -1034,7 +1042,7 @@ mod tests {
         let mut found = [vec![], vec![]];
         look(&Cli::command(), "", &mut found);
         let [without, with] = found;
-        assert_eq!(without, ["emulator stop", "lease check"]);
+        assert_eq!(without, ["emulator stop", "lease check", "lease holder"]);
         let expected = "screenshot|mirror|record|install|app current|app start|app stop|\
                         app restart|app clear|app uninstall|open-link|device show|\
                         device set dark-theme|device set navigation|device set layout-bounds|\

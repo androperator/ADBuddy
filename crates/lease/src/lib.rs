@@ -15,6 +15,7 @@ pub mod endpoint;
 pub mod engine;
 mod error;
 mod fleet;
+mod holder;
 pub mod host;
 pub mod launch;
 mod mac;
@@ -32,5 +33,6 @@ pub mod world;
 
 pub use adbuddy_core::Code;
 pub use error::{Error, Result};
+pub use holder::{DeviceHolder, LeaseOn};
 pub use mac::Mac;
 pub use recover::{Action, Entry};

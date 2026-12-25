@@ -117,6 +117,13 @@ again only changes the note. Both also work during maintenance.
 `status` changes nothing. It fails if it cannot tell what an emulator is, but a phone that
 does not answer is only listed as unidentified, because it says nothing about the others.
 
+`holder` answers for one device without the lock, so it waits for nobody. It reads the records
+until two looks agree, because a record that moves to another name could be missed by one. A
+lease whose recorded process still runs, and a phone's record under the serial asked for, answer
+at once. A phone on USB is free at once if only emulators have records.
+Otherwise it asks only that device what it is, and then reads the records again. It says
+that nobody has a device only if that is certain.
+
 ## Operations
 
 These are for emulators. Each first finishes what an earlier one left undone, except `check` and `renew`. Holders can

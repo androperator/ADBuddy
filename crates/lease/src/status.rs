@@ -12,9 +12,10 @@ use crate::engine::{Engine, Expiry};
 use crate::fleet::{Fleet, Held};
 use crate::marks;
 use crate::phones::{self, Unidentified};
-use crate::records::{Kind, Owner, name_key};
+use crate::records::{self, Kind, Owner, name_key};
 use crate::time::Time;
 use crate::view::emulator_port;
+use crate::world::World;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Status {
@@ -166,7 +167,7 @@ fn avd_status(fleet: &Fleet, avd: &Avd) -> Result<AvdStatus> {
         play_store: avd.play_store,
         serial,
         state,
-        holder: held.map(|held| record(fleet, &held)),
+        holder: held.map(|held| record(fleet.engine.world, &held)),
         record_files: files,
     })
 }
@@ -184,13 +185,13 @@ fn unrecorded(fleet: &Fleet, avd: &Avd) -> Result<State> {
     })
 }
 
-fn record(fleet: &Fleet, held: &Held) -> Record {
+pub(crate) fn record(world: &dyn World, held: &records::Record) -> Record {
     let (kind, record_state) = held.labels();
     let terms = match &held.kind {
         Kind::Lease { terms, .. } => Some(terms),
         _ => None,
     };
-    let expires = terms.map(|terms| Expiry::new(terms.expires_at, fleet.now()));
+    let expires = terms.map(|terms| Expiry::new(terms.expires_at, world.now()));
     Record {
         lease: held.id.clone(),
         kind,
@@ -199,7 +200,7 @@ fn record(fleet: &Fleet, held: &Held) -> Record {
         purpose: terms.map(|terms| terms.purpose.clone()),
         expires_at: expires.map(|expires| expires.at),
         expires_in_seconds: expires.map(|expires| expires.in_seconds),
-        stale_reason: fleet.stale_reason(held),
+        stale_reason: marks::stale_reason(world, held),
         note: held.note.clone(),
         held_as: held.avd.clone(),
     }
@@ -210,7 +211,7 @@ fn orphans(fleet: &Fleet) -> Vec<Orphan> {
     let paths: HashSet<&str> = avds.iter().map(|avd| avd.path.as_str()).collect();
     let names: HashSet<String> = avds.iter().map(|avd| name_key(&avd.name)).collect();
     let records = fleet.records();
-    let is_orphan = |record: &crate::records::Record| {
+    let is_orphan = |record: &records::Record| {
         !paths.contains(record.path.as_str()) && !names.contains(&name_key(&record.avd))
     };
     let valid = records
@@ -220,7 +221,7 @@ fn orphans(fleet: &Fleet) -> Vec<Orphan> {
     let valid = valid.map(|stored| Orphan {
         holder: fleet
             .hold(&stored.record.id)
-            .map(|held| record(fleet, &held)),
+            .map(|held| record(fleet.engine.world, &held)),
         record_files: vec![stored.file.clone()],
     });
     let corrupt = records.corrupt.iter();

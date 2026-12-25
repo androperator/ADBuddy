@@ -94,6 +94,25 @@ fn without_records_adb_is_not_even_asked() {
     assert_eq!(it.world.events(), Vec::<String>::new());
 }
 
+/// A record that moves to another name can be gone from the old file before it is read, while
+/// the new one was not there yet when the folder was listed.
+#[test]
+fn a_record_that_moves_is_not_missed() {
+    let it = emulator(json!({}), "other emulator");
+    let old = it.store.root().join("leases/Q.json");
+    // Listed, but not there.
+    std::os::unix::fs::symlink("/none", &old).unwrap();
+    let new = old.with_file_name("P.json");
+    let move_it = move |_: &simulation::Simulation| {
+        let record = named(situations::records(), "ready lease, adopted");
+        std::fs::write(&new, record.to_string()).unwrap();
+        std::fs::remove_file(&old).unwrap();
+    };
+    it.world.on_step.replace(Some((0, Box::new(move_it))));
+    let answer = it.engine().refuse_if_taken(SERIAL);
+    assert_eq!(answer.unwrap_err().code(), Code::LeaseHeld);
+}
+
 #[test]
 fn an_emulator_that_nobody_has_is_free() {
     // Someone else's record is about another AVD, on a serial that this one has now.
