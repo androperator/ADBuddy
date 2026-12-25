@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "adbuddy"
-version = "0.1.0-dev.1"
+version = "0.1.0-dev.2"
 dependencies = [
  "adbuddy-core",
  "adbuddy-lease",
@@ -17,7 +17,7 @@ dependencies = [
 
 [[package]]
 name = "adbuddy-core"
-version = "0.1.0-dev.1"
+version = "0.1.0-dev.2"
 dependencies = [
  "libc",
  "serde",
@@ -27,7 +27,7 @@ dependencies = [
 
 [[package]]
 name = "adbuddy-lease"
-version = "0.1.0-dev.1"
+version = "0.1.0-dev.2"
 dependencies = [
  "adbuddy-core",
  "base64",

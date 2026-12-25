@@ -253,6 +253,17 @@ fn next_step(error: &Error) -> Option<String> {
         Code::DeviceAmbiguous => {
             "Name one with --device. If they share a serial, add --transport-id."
         }
+        Code::DeviceReplaced if !has("transportIds") => {
+            "Another device has this serial now. Run adbuddy devices, and choose again."
+        }
+        Code::LogcatFailed => {
+            "details.adbOutput has the reason, if the device gave one. If it happens again, run \
+             adbuddy devices to see whether the device is still ready."
+        }
+        Code::AppNotInstalled => {
+            "Check the package. --follow and --for also show the entries of an app that is installed \
+             later."
+        }
         Code::DeviceReplaced => {
             "Nothing was done. Run adbuddy devices, make sure that it is the device you want, and \
              use its new transportId."
@@ -1109,6 +1120,9 @@ mod tests {
             ),
             ("", AppActionFailed, json!({ "step": "start" })),
             ("", OpenFailed, json!({})),
+            ("", LogcatFailed, json!({})),
+            ("", AppNotInstalled, json!({ "package": "com.a" })),
+            ("following", DeviceReplaced, json!({ "serial": "A" })),
             ("", DeviceSettingFailed, json!({ "step": "set" })),
             (
                 "unsupported",

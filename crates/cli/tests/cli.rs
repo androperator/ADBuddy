@@ -3,6 +3,7 @@
 mod apps;
 mod device;
 mod droidsim;
+mod logcat;
 mod mcp;
 
 use std::fs::{self, File, OpenOptions};
@@ -376,6 +377,7 @@ fn describes_itself() {
             "app",
             "open-link",
             "device",
+            "logcat",
             "emulator",
             "droidsim",
             "head-unit",

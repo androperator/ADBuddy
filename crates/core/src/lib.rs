@@ -17,6 +17,7 @@ pub mod error;
 pub mod head_unit;
 pub mod host;
 pub mod install;
+pub mod logcat;
 pub mod media;
 pub mod mirror;
 pub mod process;
@@ -26,6 +27,7 @@ pub mod screenshot;
 pub mod screenshot_files;
 pub mod sdk;
 pub mod settings;
+pub mod time;
 pub mod watch;
 pub mod wire;
 

@@ -131,7 +131,7 @@ struct MenuBarContentView: View {
         Button("Open Logcat") {
             AppLogger.menuBar.info("Logcat selected from menu bar")
             prepareForWindowPresentation()
-            openWindow(value: LogcatWindowID(serial: device.serial))
+            openWindow(value: LogcatWindowID(device))
         }
 
         Menu("Foreground App") {

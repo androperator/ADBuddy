@@ -7,8 +7,6 @@ struct LogcatTableView: NSViewRepresentable {
     let entryCount: Int
     let entryRevision: UInt64
     let entryAt: (Int) -> LogcatEntry?
-    let applicationIDRevision: UInt64
-    let applicationIDForProcessID: (Int) -> String?
     let followsLatest: Bool
     let showsOnlyCrashesAndExceptions: Bool
     let showsProcessID: Bool
@@ -92,8 +90,6 @@ struct LogcatTableView: NSViewRepresentable {
             entryCount: entryCount,
             entryRevision: entryRevision,
             entryAt: entryAt,
-            applicationIDRevision: applicationIDRevision,
-            applicationIDForProcessID: applicationIDForProcessID,
             followsLatest: followsLatest,
             showsOnlyCrashesAndExceptions: showsOnlyCrashesAndExceptions,
             colorScheme: colorScheme,
@@ -130,8 +126,6 @@ struct LogcatTableView: NSViewRepresentable {
         private var entryCount = 0
         private var entryRevision: UInt64?
         private var entryAt: (Int) -> LogcatEntry? = { _ in nil }
-        private var applicationIDRevision: UInt64?
-        private var applicationIDForProcessID: (Int) -> String? = { _ in nil }
         private weak var tableView: CopyableLogcatTableView?
         private weak var scrollView: NSScrollView?
         private var boundsObserver: NSObjectProtocol?
@@ -224,8 +218,6 @@ struct LogcatTableView: NSViewRepresentable {
             entryCount: Int,
             entryRevision: UInt64,
             entryAt: @escaping (Int) -> LogcatEntry?,
-            applicationIDRevision: UInt64,
-            applicationIDForProcessID: @escaping (Int) -> String?,
             followsLatest: Bool,
             showsOnlyCrashesAndExceptions: Bool,
             colorScheme: ColorScheme,
@@ -241,7 +233,6 @@ struct LogcatTableView: NSViewRepresentable {
             }
 
             let entriesChanged = self.entryRevision != entryRevision
-            let applicationIDsChanged = self.applicationIDRevision != applicationIDRevision
             let colorSchemeChanged = self.colorScheme != colorScheme
             let colorsChanged = self.priorityColors != priorityColors
             let wrappingChanged = self.wrapsMessages != wrapsMessages
@@ -249,7 +240,6 @@ struct LogcatTableView: NSViewRepresentable {
                 suppressesScrollEventOnNextReload = true
             }
             let shouldReload = entriesChanged ||
-                applicationIDsChanged ||
                 colorSchemeChanged ||
                 colorsChanged ||
                 wrappingChanged
@@ -268,8 +258,6 @@ struct LogcatTableView: NSViewRepresentable {
             self.entryCount = entryCount
             self.entryRevision = entryRevision
             self.entryAt = entryAt
-            self.applicationIDRevision = applicationIDRevision
-            self.applicationIDForProcessID = applicationIDForProcessID
             self.showsOnlyCrashesAndExceptions = showsOnlyCrashesAndExceptions
             self.colorScheme = colorScheme
             self.priorityColors = priorityColors
@@ -421,7 +409,7 @@ struct LogcatTableView: NSViewRepresentable {
 
             let identifier = tableColumn.identifier
 
-            if identifier.rawValue == "level" {
+            if identifier.rawValue == "level", !entry.isGap {
                 let badge = (tableView.makeView(withIdentifier: identifier, owner: nil) as? LogcatLevelBadgeView)
                     ?? LogcatLevelBadgeView(identifier: identifier)
                 badge.configure(
@@ -432,6 +420,7 @@ struct LogcatTableView: NSViewRepresentable {
                 return badge
             }
 
+            // A badge and an empty level are different views, so they are not reused for each other.
             let textField = (tableView.makeView(withIdentifier: identifier, owner: nil) as? NSTextField)
                 ?? makeTextField(identifier: identifier)
             let definition = LogcatTableColumn.allCases.first { $0.identifier == identifier.rawValue }
@@ -443,28 +432,10 @@ struct LogcatTableView: NSViewRepresentable {
                 textField.usesSingleLineMode = wrapsMessages != true
             }
 
-            switch identifier.rawValue {
-            case "time":
-                textField.stringValue = LogcatTimestampFormatter.string(from: entry.timestamp)
-                textField.alignment = .left
-            case "processID":
-                textField.stringValue = String(entry.processID)
-                textField.alignment = .right
-            case "threadID":
-                textField.stringValue = String(entry.threadID)
-                textField.alignment = .right
-            case "applicationID":
-                textField.stringValue = applicationIDForProcessID(entry.processID) ?? ""
-                textField.alignment = .left
-            case "tag":
-                textField.stringValue = entry.tag
-                textField.alignment = .left
-            default:
-                textField.stringValue = entry.message
-                textField.alignment = .left
-                if !tableView.isRowSelected(row) {
-                    textField.textColor = messageColor(for: entry.priority)
-                }
+            textField.stringValue = definition.map { value(for: $0, in: entry) } ?? ""
+            textField.alignment = [.processID, .threadID].contains(definition) ? .right : .left
+            if definition == .message, !tableView.isRowSelected(row) {
+                textField.textColor = entry.isGap ? .secondaryLabelColor : messageColor(for: entry.priority)
             }
             textField.setAccessibilityValue(textField.stringValue)
 
@@ -499,7 +470,8 @@ struct LogcatTableView: NSViewRepresentable {
         }
 
         private func value(for column: LogcatTableColumn, in entry: LogcatEntry) -> String {
-            switch column {
+            guard !entry.isGap else { return column == .message ? entry.message : "" }
+            return switch column {
             case .time:
                 LogcatTimestampFormatter.string(from: entry.timestamp)
             case .processID:
@@ -507,7 +479,7 @@ struct LogcatTableView: NSViewRepresentable {
             case .threadID:
                 String(entry.threadID)
             case .applicationID:
-                applicationIDForProcessID(entry.processID) ?? ""
+                entry.applicationID ?? ""
             case .level:
                 entry.priority.rawValue
             case .tag:

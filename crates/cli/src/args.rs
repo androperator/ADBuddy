@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use adbuddy_core::logcat::Since;
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
@@ -48,6 +49,8 @@ pub enum Command {
     /// Show a device's Android version and screen, or change its settings
     #[command(subcommand)]
     Device(DeviceCommand),
+    /// Read a device's log
+    Logcat(LogcatArgs),
     /// Start, stop, create and delete emulators
     #[command(subcommand)]
     Emulator(Emulator),
@@ -506,6 +509,48 @@ pub struct ChangeOptions {
 }
 
 #[derive(Args)]
+pub struct LogcatArgs {
+    #[command(flatten)]
+    pub device: DeviceChoice,
+    /// At most this many past entries, the newest. 0 only shows new ones
+    #[arg(long, value_name = "N", default_value_t = 500, value_parser = parse_lines)]
+    pub lines: usize,
+    /// Only past entries since then: 30s or 5m ago, or a time from an earlier answer
+    #[arg(long, value_name = "TIME", value_parser = parse_since)]
+    pub since: Option<Since>,
+    /// Only entries of this app
+    #[arg(long, value_parser = parse_package)]
+    pub package: Option<String>,
+    /// Only entries of this level and above
+    #[arg(
+        long,
+        value_enum,
+        value_name = "LEVEL",
+        ignore_case = true,
+        default_value = "v"
+    )]
+    pub level: LogLevel,
+    /// Go on with new entries until it is stopped or stdin closes
+    #[arg(long)]
+    pub follow: bool,
+    /// Go on for this long, such as 20s
+    #[arg(long = "for", value_name = "TIME", value_parser = parse_time)]
+    pub time: Option<Duration>,
+    #[command(flatten)]
+    pub sdk: SdkOptions,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum LogLevel {
+    V,
+    D,
+    I,
+    W,
+    E,
+    F,
+}
+
+#[derive(Args)]
 pub struct CreateArgs {
     /// A name for the AVD: letters, numbers, dots, underscores and hyphens
     #[arg(value_name = "NAME", value_parser = parse_avd_name)]
@@ -884,6 +929,20 @@ fn parse_package(text: &str) -> Result<String, String> {
     Ok(text.into())
 }
 
+fn parse_lines(text: &str) -> Result<usize, String> {
+    let lines = text.parse().ok().filter(|lines| *lines <= 50_000);
+    lines.ok_or_else(|| "expected a number up to 50000".into())
+}
+
+fn parse_since(text: &str) -> Result<Since, String> {
+    if let Some(micros) = adbuddy_core::time::parse(text) {
+        return Ok(Since::Time(micros));
+    }
+    parse_long_time(text).map(Since::Ago).map_err(|_| {
+        "expected a time such as 30s, 5m or 2h, or one such as 2026-12-24T06:03:00.123456Z".into()
+    })
+}
+
 fn parse_link(text: &str) -> Result<String, String> {
     let link = adbuddy_core::apps::link(text);
     let expected = "expected a link such as https://example.com or myapp://page, without spaces";
@@ -979,7 +1038,7 @@ mod tests {
         let expected = "screenshot|mirror|record|install|app current|app start|app stop|\
                         app restart|app clear|app uninstall|open-link|device show|\
                         device set dark-theme|device set navigation|device set layout-bounds|\
-                        device set gpu-bars|device open-settings|head-unit status|\
+                        device set gpu-bars|device open-settings|logcat|head-unit status|\
                         head-unit open|head-unit start";
         assert_eq!(with.join("|"), expected);
     }

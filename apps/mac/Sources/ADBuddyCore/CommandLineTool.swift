@@ -164,12 +164,13 @@ public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
     static let droidSimWindowLost = Self(message: "ADBuddy lost track of the app. Its window may still be open.")
     static let droidSimNotStopped = Self(message: "ADBuddy stopped unexpectedly, so the app may or may not be closed.")
     static let headUnitStopped = Self(message: "The Desktop Head Unit stopped unexpectedly.")
+    static let logcatStopped = Self(message: "Logcat stopped unexpectedly.")
     static let noScreenshot = Self(message: "The screenshot stopped unexpectedly.")
 }
 
 /// The `adbuddy` command inside the app. See `docs/cli.md` in the repository for what it answers.
 public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording, DeviceMirroring, CaptureSettingsKeeping,
-    EmulatorControlling, EmulatorCreating, AndroidAutoRunning, DeviceControlling, DroidSimRunning {
+    EmulatorControlling, EmulatorCreating, AndroidAutoRunning, DeviceControlling, DroidSimRunning, LogcatFollowing {
     private let executablePath: String
     private let runner = ProcessRunner()
 
@@ -420,6 +421,45 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         await reply(to: ["droidsim", "stop", "--", instance], orElse: .droidSimNotStopped).flatMap(\.success)
     }
 
+    public func followLogcat(
+        of device: AndroidDevice,
+        sdk: AndroidSDK,
+        package: String?,
+        onEvent: @escaping @MainActor @Sendable (LogcatEvent) -> Void
+    ) async -> CommandLineToolError {
+        let (failures, continuation) = AsyncStream.makeStream(of: CommandLineToolError.self)
+        let arguments = ["logcat", "--follow", "--lines=5000"] + Self.target(device, sdk)
+            + (package.map { ["--package=\($0)"] } ?? [])
+        let end = follow(arguments) { line in
+            let event: LogcatEvent
+            var isLast = false
+            if let line = try? JSONDecoder().decode(LogcatEntriesLine.self, from: line), line.protocolVersion == 1 {
+                event = .entries(line.entries)
+            } else if let reply = CommandLineReply(line: line) {
+                isLast = reply.isLast
+                if isLast, case let .failure(error) = reply.success { continuation.yield(error) }
+                guard let other = reply.logcatEvent else { return isLast }
+                event = other
+            } else {
+                // It could have the text of an entry, so it is not logged.
+                AppLogger.devices.error("The adbuddy command printed a line that is not a reply")
+                return false
+            }
+            DispatchQueue.main.sync { MainActor.assumeIsolated { onEvent(event) } }
+            return isLast
+        } onEnd: { failure in
+            continuation.yield(failure.flatMap { $0 == .stopped ? nil : $0 } ?? .logcatStopped)
+            continuation.finish()
+        }
+        return await withTaskCancellationHandler {
+            // Only the first says why.
+            for await failure in failures { return failure }
+            return .logcatStopped
+        } onCancel: {
+            end()
+        }
+    }
+
     /// The only place that names a device. The command refuses if another one has its serial by now.
     private static func target(_ device: AndroidDevice, _ sdk: AndroidSDK, despiteLease: Bool = false) -> [String] {
         let connection = device.transportID.map { ["--transport-id=\($0)"] } ?? []
@@ -554,6 +594,22 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         onReply: @escaping @Sendable (CommandLineReply) -> Void,
         onEnd: @escaping @Sendable (CommandLineToolError?) -> Void
     ) -> @Sendable () -> Void {
+        follow(arguments, onLine: { line in
+            guard let reply = CommandLineReply(line: line) else {
+                AppLogger.devices.error("The adbuddy command printed a line that is not a reply")
+                return false
+            }
+            onReply(reply)
+            return reply.isLast
+        }, onEnd: onEnd)
+    }
+
+    /// The same, for whoever reads the lines in another way. `onLine` says whether it was the last.
+    private func follow(
+        _ arguments: [String],
+        onLine: @escaping @Sendable (Data) -> Bool,
+        onEnd: @escaping @Sendable (CommandLineToolError?) -> Void
+    ) -> @Sendable () -> Void {
         guard FileManager.default.isExecutableFile(atPath: executablePath) else {
             onEnd(.missing)
             return {}
@@ -577,12 +633,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
             var hasEnded = false
             Self.forEachLine(from: output.fileHandleForReading.fileDescriptor) { line in
                 guard !hasEnded else { return }
-                guard let reply = CommandLineReply(line: line) else {
-                    AppLogger.devices.error("The adbuddy command printed a line that is not a reply")
-                    return
-                }
-                onReply(reply)
-                if reply.isLast {
+                if onLine(line) {
                     hasEnded = true
                     try? input.fileHandleForWriting.close()
                 }
@@ -785,6 +836,16 @@ struct CommandLineReply: Sendable {
         }
     }
 
+    /// Nil if the line is about something else. Lines with entries are read in another way.
+    var logcatEvent: LogcatEvent? {
+        switch event {
+        case "connected": .connected(isInstalled: decoded(LogcatConnection.self)?.packageInstalled)
+        case "disconnected": .disconnected
+        case "gap": .entries([LogcatEntry(gap: decoded(LogcatGap.self)?.message ?? LogcatGap.unknown)])
+        default: nil
+        }
+    }
+
     /// Nil if the line is not about a screenshot.
     var screenshot: ScreenshotResult? {
         if let failure { return .failure(failure) }
@@ -924,6 +985,25 @@ struct CommandLineReply: Sendable {
     private struct DroidSimProfiles: Decodable { let profiles: [String] }
 
     private struct DroidSimWindow: Decodable { let instance: String }
+
+    private struct LogcatConnection: Decodable { let packageInstalled: Bool? }
+
+    private struct LogcatGap: Decodable {
+        static let unknown = "Entries may be missing here."
+        let count: Int?
+        let reason: String
+
+        var message: String {
+            switch reason {
+            case "slowReader":
+                "\(count.map { $0 == 1 ? "1 entry is" : "\($0.formatted()) entries are" } ?? "Entries are") missing here. This Mac was too busy."
+            case "notInLog": "Entries may be missing here. The device no longer has them."
+            case "clockChanged": "Entries may be missing here. The device's clock was set back."
+            case "restarted": "Android was restarted. The end of its earlier log is missing."
+            default: Self.unknown
+            }
+        }
+    }
 
     private struct NamedApp: Decodable { let package: String }
 

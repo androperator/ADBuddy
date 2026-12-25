@@ -30,7 +30,7 @@ Settings window
   Finder reveal, screenshot and recording framing, additional PNG output,
   device-details overlays, and Logcat colors
 
-Logcat WindowGroup (one window per device serial)
+Logcat WindowGroup (one window per device: its serial, and the AVD of an emulator)
   Dedicated streaming viewer with window-scoped filters, follow state, and retention
 ```
 
@@ -84,14 +84,14 @@ AppPreferences -> Finder reveal preference -> MediaFinderRevealService
 DeviceStore -> MediaNotificationService -> macOS notification center
 AppPreferences -> recording destination and options -> CommandLineTool -> bundled adbuddy record -> scrcpy and adbuddy-media
 DeviceStore -> DeviceMirrorStore -> CommandLineTool -> bundled adbuddy mirror -> standalone scrcpy window
-DeviceStore discovery by serial -> LogcatWindowView -> LogcatStore
+DeviceStore discovery -> LogcatWindowView -> LogcatStore
 DeviceStore changes -> EmulatorStore -> which emulators run
 EmulatorStore -> CommandLineTool -> bundled adbuddy avds -> AVDs, their leases and disk use
 EmulatorStore -> CommandLineTool -> bundled adbuddy emulator and lease recover -> standalone Emulator window
 DroidSimStore -> CommandLineTool -> bundled adbuddy droidsim and capabilities -> app window and ADB endpoint
 DeviceStore -> CommandLineTool -> bundled adbuddy app, open-link and device -> app actions, links, settings and details
 APKInstallationStore -> CommandLineTool -> bundled adbuddy install -> one run for each device
-LogcatStore -> LogcatService -> StreamingProcessRunner -> adb logcat
+LogcatStore -> CommandLineTool -> bundled adbuddy logcat --follow
 ```
 
 `ADBuddyCore` contains the typed SDK discovery, ADB device, emulator, screenshot,
@@ -171,15 +171,14 @@ name for an emulator that gave one. The serial remains the ADB target.
 
 `LogcatStore` owns only one Logcat window's retained entries, application,
 minimum-level, crash-and-exception, and text-search filters, pause/follow
-state, and reconnect lifecycle. Table layout and wrapping are shared persisted
-preferences in `AppPreferences`. The store observes the shared `DeviceStore` result by serial,
-cancels its stream when that device is unavailable, and resumes it when the
-same serial is usable again. It keeps at most 50,000 typed entries and derives
-the visible list incrementally
-for ordinary batches. Text search and the crash and exception toggle narrow the
-retained visible result without restarting the ADB stream. `LogcatService`
-parses `adb logcat -v threadtime` off the main actor and delivers modest
-batches. The `NSTableView` bridge
+state, and its one running `adbuddy logcat`. Table layout and wrapping are shared persisted
+preferences in `AppPreferences`. `adbuddy` waits for a device that is away and goes on after the
+last entry. The store only starts it: when the device first appears, for another
+application, and again after a failure. It keeps at most 50,000 typed entries and derives
+the visible list incrementally. Text search and the crash and exception toggle narrow the
+retained visible result without another command. `CommandLineTool` decodes each batch
+off the main actor and reads no more until the store has taken it. If the app is too
+busy, `adbuddy` drops entries and says how many. The `NSTableView` bridge
 virtualizes visible row views and reads rows by count/revision so it does not
 retain a second 50,000-entry array.
 
@@ -372,8 +371,8 @@ Test pure behavior without a device:
 - process result to user-facing error mapping.
 - display-size parsing, the options and stages of a recording, stopping and quitting,
   frame geometry, and video-composition transforms.
-- incremental Logcat parsing, filtering, retention, process cancellation,
-  reconnect policy, preferences, and window-scoped inspection controls.
+- reading Logcat batches, filtering, retention, gaps, process cancellation,
+  starting again after a failure, preferences, and window-scoped inspection controls.
 - installed-AVD parsing, emulator launch and lifecycle argument construction,
   and running-AVD serial mapping.
 

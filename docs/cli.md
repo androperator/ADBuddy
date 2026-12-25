@@ -16,6 +16,7 @@ It is under development. Its commands can still change between development build
 | `adbuddy app` | Starts, stops, clears and removes apps |
 | `adbuddy open-link` | Opens a link on a device |
 | `adbuddy device show` | Shows a device's Android version, language and screens. Other `device` commands change its theme, navigation or drawing aids, and open Android's Settings |
+| `adbuddy logcat` | Reads a device's log, and can follow it |
 | `adbuddy emulator start NAME` | Starts an AVD, and waits until Android on it is up. Other `emulator` commands stop, create and delete AVDs and download system images |
 | `adbuddy droidsim open FILE` | Opens an APK in a window of its own, without an emulator. Needs a Mac with Apple silicon and Google's DroidSim |
 | `adbuddy head-unit start` | Shows Android Auto in a window, as a car does. Only on macOS |
@@ -35,13 +36,13 @@ Only `app`, `device`, `emulator`, `head-unit`, `install`, `lease`, `mirror`, `op
 To build it, install [Rust](https://rustup.rs) and run `cargo build --release` in this
 repository. The program is `target/release/adbuddy`.
 
-Development builds, once there are any, are
+Development builds are
 [prereleases on GitHub](https://github.com/androperator/ADBuddy/releases) tagged
 `cli-v` and their version. They are not on npm or Homebrew. To install one with npm,
 which needs Node 22.15 or later, but not 23.0 to 23.10:
 
 ```sh
-version=0.1.0-dev.1
+version=0.1.0-dev.2
 npm install --global --allow-remote=all \
   "https://github.com/androperator/ADBuddy/releases/download/cli-v$version/adbuddy-$version.tgz"
 ```
@@ -63,8 +64,8 @@ with `curl`: macOS blocks a copy that a browser downloaded.
 ## Results
 
 Every command prints one JSON object on one line. Only [`devices --watch`](#devices---watch),
-[`mirror`](#mirror), [`record`](#record), [`droidsim open`](#droidsim) and
-[`head-unit start`](#head-unit) print lines before that.
+[`mirror`](#mirror), [`record`](#record), [`logcat --follow`](#following),
+[`droidsim open`](#droidsim) and [`head-unit start`](#head-unit) print lines before that.
 
 ```json
 {"protocolVersion":1,"ok":true,"data":{}}
@@ -464,6 +465,78 @@ If a setting fails with `DEVICE_SETTING_FAILED`, `details.step` says where: `rea
 `refresh` the setting is on the device, but apps that were running may not show it yet. An
 interrupted change has both details too.
 
+## `logcat`
+
+```sh
+adbuddy logcat
+adbuddy logcat --package com.example.app --level w
+adbuddy logcat --since 2m
+adbuddy logcat --for 20s --package com.example.app
+adbuddy logcat --follow
+```
+
+Prints the newest entries of a device's log, and ends. With `--follow` or `--for` it
+[goes on](#following).
+
+```json
+{"protocolVersion":1,"ok":true,"data":{"device":{"kind":"physical","serial":"PHONE1"},"entries":[{"level":"E","message":"FATAL EXCEPTION: main\nProcess: com.example, PID: 4711","package":"com.example","pid":4711,"tag":"AndroidRuntime","tid":4730,"time":"2026-12-24T06:03:07.045123Z","uid":10234}],"hasOlder":false}}
+```
+
+| Option | Effect |
+| --- | --- |
+| `--lines N` | At most this many past entries, up to 50000. Default: 500. With `--package` or `--level`, only those that match count |
+| `--since TIME` | Only past entries since then: such as `30s`, `5m` or `2h` ago by the device's clock, or a `time` from an earlier answer |
+| `--package PACKAGE` | Only entries of this app |
+| `--level LEVEL` | Only entries of this level and above: `v`, `d`, `i`, `w`, `e` or `f`, for fatal |
+| `--follow` | Goes on with new entries until it is stopped |
+| `--for TIME` | As `--follow`, but only for this long, up to `1h` |
+
+- `entries` are in the order in which Android keeps them, the oldest first. `hasOlder` says that
+  more matched, so a larger `--lines` shows them, up to 32 MiB of text.
+- `time` is in UTC, from the device's clock. One entry can have several lines in `message`.
+- `package` is found by the account (`uid`) that Android gives each app, so it is also there for an
+  app that has crashed. Some apps share an account, as Google Play services does with others. For
+  these `package` is null, and `--package` shows the entries of all of them. What an app runs in an
+  isolated process, as browsers do, has another account.
+- `--package` fails with `APP_NOT_INSTALLED` if the app is not there, unless it goes on.
+- It only reads. No lease is needed, and the device's log is never cleared.
+- It needs Android 7, and `--package` needs Android 8. DroidSim has no log.
+- The device is chosen as [`mirror`](#mirror) does.
+
+### Following
+
+```json
+{"protocolVersion":1,"event":"connected","data":{"device":{"kind":"physical","serial":"PHONE1"},"packageInstalled":null}}
+{"protocolVersion":1,"event":"entries","data":{"entries":[]}}
+{"protocolVersion":1,"event":"gap","data":{"count":1840,"reason":"slowReader"}}
+{"protocolVersion":1,"event":"disconnected","error":{"code":"DEVICE_NOT_READY","message":"The connection to PHONE1 broke off.","details":{"serial":"PHONE1"}}}
+{"protocolVersion":1,"ok":true,"data":{"device":{"kind":"physical","serial":"PHONE1"},"ended":"requested"}}
+```
+
+- `connected` comes first, and again after each lost connection. `packageInstalled` says whether the
+  app of `--package` is there. Its entries also appear if it is installed later. All that is logged
+  after the first `connected` is shown, so wait for it before you do what you want to see.
+- `entries` has up to 500 of them: first past ones, as many as `--lines` says, and then new ones,
+  mostly within a tenth of a second. `--lines 0` leaves out the past.
+- If the connection is lost, it waits for the device and goes on after the last entry, so nothing is
+  missing or there twice. If another device has the serial by then, it ends with `DEVICE_REPLACED`.
+  It also ends if the connection is lost while it still reads the past entries.
+- `gap` says that entries are missing between those before and after it:
+
+| `reason` | Meaning |
+| --- | --- |
+| `slowReader` | Whoever reads this output was too slow, so `count` entries were dropped |
+| `notInLog` | The last entry is no longer in the device's log, so others may be gone too |
+| `clockChanged` | The same, and the device's clock was set back |
+| `restarted` | Android was restarted. The end of its earlier log is gone |
+
+  Only `slowReader` has a `count`. Some losses cannot be seen: Android limits how much it keeps for
+  each part of the system, and skips entries if its connection to the computer is too slow.
+- While nobody reads its output, it goes on and waits, for as long as the output is open. After it
+  has ended, it waits 10 seconds at most, and then gives up without a last line, with exit code 1.
+- It ends after `--for`, when it is interrupted, or when a pipe that is its input closes. `ended`
+  is `timeLimit` or `requested`. The time of `--for` begins after the past entries.
+
 ## `emulator`
 
 ```sh
@@ -849,7 +922,7 @@ device.
 | `CANCELED` | It was interrupted |
 | `NO_DEVICE` | No device is ready |
 | `DEVICE_NOT_FOUND` | The device you named is not connected |
-| `DEVICE_REPLACED` | The serial you named has another connection than `--transport-id`. `details.transportIds` has the present ones |
+| `DEVICE_REPLACED` | The serial you named has another connection than `--transport-id`; `details.transportIds` has the present ones. From `logcat`: another device has the serial now |
 | `DEVICE_AMBIGUOUS` | Several devices are ready, or share the serial you named |
 | `DEVICE_NOT_READY` | The device is connected but cannot be used, or disconnected |
 | `UNSUPPORTED_DEVICE` | The device cannot do this |
@@ -860,6 +933,8 @@ device.
 | `NO_FOREGROUND_APP` | It cannot be told which app is in front |
 | `APP_ACTION_FAILED` | `details.step` did not work: `start`, `stop`, `clear` or `uninstall`. `details.done` lists those that did |
 | `DEVICE_SETTING_FAILED` | A setting could not be changed or confirmed. `details.changed` says what is left of it |
+| `APP_NOT_INSTALLED` | The app is not on the device. `details.package` names it |
+| `LOGCAT_FAILED` | The log could not be read. `details.adbOutput` has what the device said about it |
 | `OPEN_FAILED` | Android opened nothing. `details.adbOutput` has the reason |
 | `CAPTURE_FAILED` | The device could not capture its screen |
 | `INVALID_IMAGE` | What arrived is not one complete PNG |

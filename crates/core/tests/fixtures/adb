@@ -3,12 +3,17 @@
 folder=$(cd "$(dirname "$0")" && pwd)
 echo "$*" >>"$folder/calls"
 running=$(cat "$folder/running" 2>/dev/null)
+# Each AVD has its own connection, though all of them have the same serial.
+case "$running" in Other) id=9 ;; *) id=8 ;; esac
+phone=7
+# A server that starts again numbers anew, so the phone gets the number the emulator had.
+[ ! -e "$folder/restarted" ] || { id=7 && phone=8; }
 case "$*" in
 devices*)
     echo "List of devices attached"
-    echo "PHONE1 device usb:1-1 product:p model:Pixel_9 device:tokay transport_id:7"
+    echo "PHONE1 device usb:1-1 product:p model:Pixel_9 device:tokay transport_id:$phone"
     if [ -n "$running" ]; then
-        echo "emulator-5554 device product:s model:sdk device:emu transport_id:8"
+        echo "emulator-5554 device product:s model:sdk device:emu transport_id:$id"
     fi
     ;;
 "-s emulator-5554 emu avd name") [ ! -e "$folder/mute" ] || exit 1; printf '%s\r\nOK\r\n' "$running" ;;
@@ -16,7 +21,24 @@ devices*)
     printf '%s/avd/%s.avd\r\nOK\r\n' "$folder" "$(cat "$folder/runs-from" 2>/dev/null || echo "$running")"
     ;;
 "-s emulator-5554 emu kill") [ -e "$folder/stuck" ] || rm "$folder/running" ;;
-"-s emulator-5554 shell getprop sys.boot_completed") [ -e "$folder/slow" ] || echo 1 ;;
-"-s emulator-5554 shell settings"*) [ ! -e "$folder/locked" ] ;;
+"-t $id shell getprop sys.boot_completed" | "-s emulator-5554 shell getprop sys.boot_completed")
+    if [ -e "$folder/restarts" ]; then
+        mv "$folder/restarts" "$folder/restarted"
+    else
+        [ "$running" = "$(cat "$folder/slow" 2>/dev/null)" ] || echo 1
+    fi
+    # Another emulator takes the serial right after this.
+    [ ! -e "$folder/next" ] || mv "$folder/next" "$folder/running"
+    ;;
+"-t $id shell settings"* | "-s emulator-5554 shell settings"*)
+    [ ! -e "$folder/locked" ] || exit 1
+    echo "$running" >>"$folder/changed"
+    ;;
+"-t $phone shell getprop sys.boot_completed") echo 1 ;;
+"-t $phone shell settings"*) echo PHONE1 >>"$folder/changed" ;;
+-t*)
+    echo "error: no device with transport id '$2'" >&2
+    exit 1
+    ;;
 *) exit 1 ;;
 esac
