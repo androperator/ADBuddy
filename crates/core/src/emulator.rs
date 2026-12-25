@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::adb::{Adb, Session};
+use crate::adb::{Adb, Session, target};
 use crate::avd_files::{self, Deleted, NewAvd};
 use crate::avds::{self, Avd, AvdList};
 use crate::catalog::Tools;
@@ -119,7 +119,7 @@ pub fn start(
         .with("avd", avd.name.clone())
         .with("problem", serde_json::to_value(problem).unwrap_or_default()));
     }
-    let running = serial_of(&devices::list_identified(adb, session)?, avd);
+    let running = connection_of(&devices::list_identified(adb, session)?, avd);
     let mut wait = Wait {
         adb,
         avd,
@@ -127,16 +127,16 @@ pub fn start(
         child: None,
         log: None,
     };
-    let serial = match running {
-        Some(serial) if !request.reuse => {
+    let running = match running {
+        Some(device) if !request.reuse => {
             return Err(Error::new(
                 Code::EmulatorAlreadyRunning,
                 format!("{} is running already.", avd.name),
             )
             .with("avd", avd.name.clone())
-            .with("serial", serial));
+            .with("serial", device.serial));
         }
-        Some(serial) => Some(serial),
+        Some(device) => Some(device.serial),
         None => {
             let (child, log) = launch(&emulator()?, &list, avd, request)?;
             wait.child = Some(child);
@@ -144,20 +144,21 @@ pub fn start(
             None
         }
     };
-    let serial = wait.until_up(serial)?;
+    let device = wait.until_up(running)?;
 
     let running = Running {
         avd: avd.name.clone(),
-        serial,
+        serial: device.serial.clone(),
         started: wait.child.is_some(),
         log: wait.log,
     };
     if request.developer_options {
-        let args = ["-s", &running.serial, "shell", DEVELOPER_OPTIONS];
         let session = Session {
             deadline: Instant::now() + SETUP,
             ..session
         };
+        let [how, whom] = target(device.transport_id.as_deref(), &device.serial);
+        let args = [how, whom, "shell", DEVELOPER_OPTIONS];
         adb.text(&args, session).map_err(|error| {
             let said = error.details.get("adbOutput").and_then(|it| it.as_str());
             let mut failed = setup_failed(&running, said.unwrap_or(&error.message));
@@ -199,7 +200,7 @@ pub fn stop(adb: &Adb, host: &Host, which: &Which, session: Session) -> Result<S
     let (avd, serial) = match which {
         Which::Avd(name) => {
             let avd = find(&list, name)?;
-            let serial = serial_of(&listed, avd).ok_or_else(|| {
+            let device = connection_of(&listed, avd).ok_or_else(|| {
                 let unknown = listed.iter().find(|device| {
                     device.kind == Kind::Emulator && device.identity_error.is_some()
                 });
@@ -215,7 +216,7 @@ pub fn stop(adb: &Adb, host: &Host, which: &Which, session: Session) -> Result<S
                 );
                 error.with("avd", avd.name.clone())
             })?;
-            (avd, serial)
+            (avd, device.serial)
         }
         Which::Serial(serial) => {
             let device = listed.iter().find(|device| device.serial == *serial);
@@ -397,9 +398,8 @@ fn runs(device: &Device, avd: &Avd) -> bool {
     running.is_some_and(|running| running.path == avd.path)
 }
 
-fn serial_of(listed: &[Device], avd: &Avd) -> Option<String> {
-    let device = listed.iter().find(|device| runs(device, avd));
-    device.map(|device| device.serial.clone())
+fn connection_of(listed: &[Device], avd: &Avd) -> Option<Device> {
+    listed.iter().find(|device| runs(device, avd)).cloned()
 }
 
 fn pause(session: Session) -> Result<()> {
@@ -451,8 +451,11 @@ struct Wait<'a> {
 }
 
 impl Wait<'_> {
-    /// Returns the serial once Android is up.
-    fn until_up(&mut self, mut serial: Option<String>) -> Result<String> {
+    /// Returns the emulator's connection once Android is up.
+    ///
+    /// Finds the emulator anew each time. Another one can get its serial at any time, and its
+    /// connection's number once adb's server starts again. The serial is for the errors.
+    fn until_up(&mut self, mut serial: Option<String>) -> Result<Device> {
         loop {
             // Looked at first, so that what adb lists afterwards cannot be a leftover of it.
             let status = match &mut self.child {
@@ -465,15 +468,20 @@ impl Wait<'_> {
                 let error = start_failed(self.avd, message).with("exited", true);
                 return Err(self.about(error, serial));
             }
-            if serial.is_none() {
-                let listed = devices::list_identified(self.adb, self.question());
-                serial = listed.ok().and_then(|listed| serial_of(&listed, self.avd));
-            }
-            if let Some(serial) = &serial {
-                let args = ["-s", serial, "shell", "getprop sys.boot_completed"];
-                let reply = self.adb.text(&args, self.question());
-                if reply.is_ok_and(|reply| reply.trim() == "1") {
-                    return Ok(serial.clone());
+            if let Ok(listed) = devices::list_identified(self.adb, self.question()) {
+                if let Some(device) = connection_of(&listed, self.avd) {
+                    let command = "getprop sys.boot_completed";
+                    let reply = self.adb.ask(&device, command, self.question());
+                    if reply.is_ok_and(|reply| reply.trim() == "1") {
+                        return Ok(device);
+                    }
+                    serial = Some(device.serial);
+                } else {
+                    // One that does not say what it runs may still be the one.
+                    serial = serial.filter(|serial| {
+                        let mut unknown = listed.iter().filter(|it| it.identity_error.is_some());
+                        unknown.any(|device| device.serial == *serial)
+                    });
                 }
             }
             if self.session.cancel.is_requested() {

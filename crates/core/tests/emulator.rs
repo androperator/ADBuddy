@@ -135,6 +135,7 @@ fn starts_an_emulator_that_goes_on_by_itself() {
                    -no-window -no-audio";
     assert_eq!(it.lines("launches"), [options]);
     assert!(it.lines("calls").last().unwrap().contains("adb_enabled 1"));
+    assert_eq!(it.lines("changed"), ["Pixel"]);
     // Ctrl-C in the terminal that started it must not reach it.
     assert_eq!(it.lines("group"), it.lines("pid"));
 
@@ -169,7 +170,7 @@ fn uses_a_running_emulator_only_if_asked() {
     assert!(!it.lines("calls").iter().any(|it| it.contains("settings")));
 
     // One that is still starting is waited for, but not forever.
-    it.set("slow");
+    fs::write(it.path("slow"), "Pixel").unwrap();
     let slow = fails(it.start_within(&reuse, 2), Code::EmulatorBootTimeout);
     assert_eq!(slow.details["serial"], "emulator-5554");
     assert!(!slow.details.contains_key("log"));
@@ -211,7 +212,7 @@ fn says_where_to_find_out_why_an_emulator_ended() {
 #[test]
 fn an_emulator_that_was_not_waited_for_is_named() {
     let it = Fixture::new();
-    it.set("slow");
+    fs::write(it.path("slow"), "Pixel").unwrap();
     let slow = fails(
         it.start_within(&asked("Pixel"), 4),
         Code::EmulatorBootTimeout,
@@ -221,7 +222,7 @@ fn an_emulator_that_was_not_waited_for_is_named() {
     assert!(it.path("running").exists(), "it is left as it is");
 
     let it = Fixture::new();
-    it.set("slow");
+    fs::write(it.path("slow"), "Pixel").unwrap();
     let canceled = std::thread::scope(|scope| {
         scope.spawn(|| {
             while !it.path("pid").exists() {
@@ -249,6 +250,43 @@ fn an_emulator_without_the_settings_is_still_up() {
     let failed = fails(it.start(&request), Code::EmulatorSetupFailed);
     assert_eq!(failed.details["serial"], "emulator-5554");
     assert_eq!(failed.details["started"], false);
+}
+
+#[test]
+fn another_emulator_that_gets_the_serial_is_not_the_one() {
+    let it = Fixture::new();
+    it.runs("Pixel");
+    fs::write(it.path("next"), "Other").unwrap();
+    let request = Start {
+        reuse: true,
+        developer_options: true,
+        ..asked("Pixel")
+    };
+    let failed = fails(it.start(&request), Code::EmulatorSetupFailed);
+    assert_eq!(failed.details["avd"], "Pixel");
+    assert_eq!(it.lines("changed"), [""; 0]);
+
+    // While Android on the right one is still starting.
+    it.runs("Pixel");
+    fs::write(it.path("slow"), "Pixel").unwrap();
+    fs::write(it.path("next"), "Other").unwrap();
+    let slow = fails(it.start_within(&request, 3), Code::EmulatorBootTimeout);
+    assert!(!slow.details.contains_key("serial"), "{slow:?}");
+    assert_eq!(it.lines("changed"), [""; 0]);
+}
+
+#[test]
+fn finds_the_emulator_again_after_adb_numbers_anew() {
+    let it = Fixture::new();
+    it.runs("Pixel");
+    it.set("restarts");
+    let request = Start {
+        reuse: true,
+        developer_options: true,
+        ..asked("Pixel")
+    };
+    assert_eq!(it.start(&request).unwrap().serial, "emulator-5554");
+    assert_eq!(it.lines("changed"), ["Pixel"]);
 }
 
 #[test]
