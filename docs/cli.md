@@ -42,7 +42,7 @@ Development builds are
 which needs Node 22.15 or later, but not 23.0 to 23.10:
 
 ```sh
-version=0.1.0-dev.2
+version=0.1.0-dev.3
 npm install --global --allow-remote=all \
   "https://github.com/androperator/ADBuddy/releases/download/cli-v$version/adbuddy-$version.tgz"
 ```
