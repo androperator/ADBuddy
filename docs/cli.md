@@ -564,7 +564,8 @@ neither.
 - An app with the same profile is open only once. Its data is kept for the next time.
 - `serial` is how the window is listed by [`adbuddy devices`](#devices), which takes a moment.
   It is `null` if DroidSim had to choose a port itself.
-- A `warning` line, with an `error`, says that `adb` does not list the window. The window still works.
+- A `warning` line has an `error`. With the step `adbd`, `adb` does not list the window, which still
+  works. Otherwise the window is closed, but `adb` may still list it; `stop` tries again.
 - `stop` answers when the window is gone, so the app can be opened again at once.
 - The package's name comes from `aapt2` in the Android SDK's build tools. Without it, the window
   is named after the file, and has other data than a window named after the package.
@@ -873,7 +874,7 @@ device.
 | `MIRROR_FAILED` | The screen could not be shown. `details.recorderOutput` has the reason, if scrcpy gave one |
 | `DROIDSIM_NOT_SET_UP` | DroidSim cannot run here, or is not installed |
 | `DROIDSIM_ALREADY_OPEN` | The app is open with this profile. `details.instance` names the window |
-| `DROIDSIM_FAILED` | `details.step` did not work: `profiles`, `ping`, `look` (at the running programs), `app`, `adbd` (listing the window in `adb`) or `quit`. For `app`, `details.reason` is `crashed`, `notResponding` or `null`, and `details.droidsimOutput` has what DroidSim said about it |
+| `DROIDSIM_FAILED` | `details.step` did not work: `profiles`, `ping`, `look` (at the running programs), `app`, `adbd` (listing the window in `adb`), `leftover` (ending what lists a closed window) or `quit`. For `app`, `details.reason` is `crashed`, `notResponding` or `null`, and `details.droidsimOutput` has what DroidSim said about it |
 | `HEAD_UNIT_FAILED` | The head unit ended with an error, and `details.output` has what it said. Or `details.step` did not work: `tunnel` (the port to the phone) or `open`, for which `details.adbOutput` has the reason |
 | `HEAD_UNIT_NOT_INSTALLED` | The head unit is not in the SDK. `details.license` is `true` if `install` needs `--accept-licenses`, and `false` if installing failed. `details.hasSdk` is `false` if there is no SDK to install it into |
 | `HEAD_UNIT_PROTECTION_MISSING` | macOS has no `sandbox-exec`, so the head unit was not started, or refused it, as where `adbuddy` runs in a sandbox itself. That is known only after `started` |

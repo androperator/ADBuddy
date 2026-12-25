@@ -9,6 +9,10 @@ final class DesktopHeadUnitStore {
     /// What the person chose, whether or not it is still there.
     private(set) var selected: AndroidDevice?
     private var available: [AndroidDevice] = []
+    /// Whether anybody or anything has selected one yet, or none.
+    @ObservationIgnored private var hasSelected = false
+    /// What the last check could not do. The next one that can takes it away.
+    @ObservationIgnored private var checkProblem: String?
     /// Whether the SDK has the Desktop Head Unit. Nil until that is known.
     private(set) var isInstalled: Bool?
     /// What the selected device has. Nil until that is known.
@@ -42,14 +46,16 @@ final class DesktopHeadUnitStore {
 
     /// Selects the first device that comes, but never another one for a device that left.
     func use(_ devices: [AndroidDevice]) {
-        let hadNone = available.isEmpty
         available = devices
-        if hadNone, selected == nil { selectDevice(devices.first) }
+        if !hasSelected, let first = devices.first { selectDevice(first) }
     }
 
     func selectDevice(_ device: AndroidDevice?) {
-        guard activeSerial == nil, selected?.id != device?.id else { return }
+        guard activeSerial == nil else { return }
+        hasSelected = true
+        let isSame = self.device?.id == device?.id && (selected == nil) == (device == nil)
         selected = device
+        guard !isSame else { return }
         forgetCheck()
         app = nil
         message = nil
@@ -83,8 +89,12 @@ final class DesktopHeadUnitStore {
         let result = await backend.headUnitStatus(device: device, sdk: sdk)
         guard checkID == id, !Task.isCancelled else { return }
         switch result {
-        case let .success(status): use(status)
+        case let .success(status):
+            use(status)
+            if let checkProblem, message == checkProblem { message = nil }
+            checkProblem = nil
         case let .failure(error):
+            if message == nil { checkProblem = error.message }
             message = message ?? error.message
             guard device != nil else { return }
             // The device may be the problem, and the SDK can be asked about without it.

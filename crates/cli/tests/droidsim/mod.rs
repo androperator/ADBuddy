@@ -296,11 +296,15 @@ esac
 
     #[test]
     fn a_closing_window_may_answer_anything() {
-        for (says, exit) in [
-            ("echo 'droidsim ctl: connection reset' >&2", "exit 1"),
-            ("sleep 60", "exit 0"),
+        let reset = "echo 'droidsim ctl: connection reset' >&2";
+        for (says, exit, by_hand) in [
+            (reset, "exit 1", false),
+            ("sleep 60", "exit 0", false),
+            // Somebody closed it just before.
+            (reset, "exit 1", true),
+            ("sleep 60", "exit 0", true),
         ] {
-            let slow = UNTIL_QUIT.replace("done; }", "done; sleep 1.5; }");
+            let slow = UNTIL_QUIT.replace("done; }", "done; sleep 1.2; }");
             let again = format!(
                 "case \"$*\" in *' quit') if [ -e \"$folder/quit\" ]; then {says}; {exit}; fi;; esac"
             );
@@ -309,10 +313,46 @@ esac
             // Nobody else cleans up.
             child.kill().unwrap();
             child.wait().unwrap();
+            if by_hand {
+                sim.fixture.write("quit", "");
+            }
             let instance = sim.instance("phone");
             assert_eq!(sim.does(&["stop", &instance]).data()["wasOpen"], true);
             assert!(!runs(&app) && !runs(&endpoint), "{says}");
         }
+    }
+
+    #[test]
+    fn an_endpoint_that_ends_well_before_its_window_is_no_news() {
+        let leaves =
+            "while [ -e \"$folder/droidsim\" ] && [ ! -e \"$folder/leave\" ]; do sleep 0.05; done";
+        let sim = Sim::new(UNTIL_QUIT, leaves);
+        let (child, _, endpoint) = sim.open();
+        sim.fixture.write("leave", "");
+        std::thread::sleep(Duration::from_millis(2800));
+        assert!(!runs(&endpoint));
+        sim.fixture.write("quit", "");
+        let (_, lines) = said(end(child));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+    }
+
+    #[test]
+    fn says_what_is_left_of_a_closed_window() {
+        let stays = format!("trap '' TERM\n{LISTS}");
+        let sim = Sim::new(UNTIL_QUIT, &stays);
+        let (mut child, app, endpoint) = sim.open();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let instance = sim.instance("phone");
+        for args in [&["stop", instance.as_str()][..], &["open", "a.apk"]] {
+            let reply = sim.does(args);
+            let error = reply.error("DROIDSIM_FAILED");
+            assert_eq!(error["details"]["step"], "leftover");
+            assert_eq!(error["details"]["instance"], instance);
+            let hint = error["hint"].as_str().unwrap();
+            assert!(!hint.contains("droidsim stop"), "{hint}");
+        }
+        assert!(!runs(&app) && runs(&endpoint));
     }
 
     #[test]

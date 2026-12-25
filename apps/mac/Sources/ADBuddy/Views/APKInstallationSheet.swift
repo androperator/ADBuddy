@@ -48,7 +48,7 @@ struct APKInstallationSheet: View {
 
         let selected = DeviceSelection.initial(preferred: preferredDeviceID, in: devices)
         _selectedDeviceIDs = State(initialValue: selected.map { [$0] } ?? [])
-        _isDroidSimSelected = State(initialValue: selected == nil && !droidSimProfiles.isEmpty)
+        _isDroidSimSelected = State(initialValue: devices.isEmpty && !droidSimProfiles.isEmpty)
     }
 
     var body: some View {
@@ -142,7 +142,7 @@ struct APKInstallationSheet: View {
         }
         // Right after a launch, this is not known at once.
         .onChange(of: droidSimProfiles.isEmpty) { _, isUnavailable in
-            if !isUnavailable, selectedDeviceIDs.isEmpty { isDroidSimSelected = true }
+            if !isUnavailable, devices.isEmpty { isDroidSimSelected = true }
         }
     }
 

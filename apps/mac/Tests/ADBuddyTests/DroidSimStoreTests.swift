@@ -41,6 +41,8 @@ final class DroidSimStoreTests: XCTestCase {
         droidSim.windows[0].tell(.unlisted(unlisted))
         XCTAssertEqual(store.feedback, .notListed(unlisted))
         XCTAssertEqual(store.opening?.state, .opened)
+        droidSim.windows[0].tell(.leftover(unlisted))
+        XCTAssertEqual(store.feedback, .notStopped(unlisted))
 
         droidSim.windows[0].end(.failure(crash))
         try await wait { self.store.feedback == .notOpened(self.crash) }

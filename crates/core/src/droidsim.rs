@@ -204,13 +204,7 @@ impl DroidSim {
         }
         // It can outlive its app, and a second one would get a serial of its own.
         self.end_endpoints(&instance, session)
-            .map_err(|error| match error.code {
-                // Not the step of a window that is open.
-                Code::DroidsimFailed => error
-                    .with("step", "leftover")
-                    .with("instance", instance.clone()),
-                _ => error,
-            })?;
+            .map_err(|error| error.with("instance", instance.clone()))?;
         let running = self.running(session)?;
         if session.cancel.is_requested() {
             return Err(Error::new(Code::Canceled, "Canceled."));
@@ -304,10 +298,12 @@ impl DroidSim {
             // Again if it is just opening and does not listen yet. One that is closing already may
             // answer anything.
             if !was_told {
+                let was_running = self.is_running(instance, session)?;
                 let output = self.ask("quit", instance, session)?;
                 match output.ending {
                     Ending::Exited(0) => (was_told, was_open) = (true, true),
                     Ending::Exited(NOT_RUNNING) => {}
+                    _ if was_running && self.is_closing(instance, session)? => was_open = true,
                     _ => return Err(named(failure("quit", &output))),
                 }
             }
@@ -348,6 +344,20 @@ impl DroidSim {
         Ok(())
     }
 
+    /// Whether it goes within a moment.
+    fn is_closing(&self, instance: &str, session: Session) -> Result<bool> {
+        let settled = session.deadline.min(Instant::now() + SETTLING);
+        while self.is_running(instance, session)? {
+            if settled <= Instant::now() {
+                return Ok(false);
+            }
+            if session.cancel.wait(POLL) {
+                return Err(Error::new(Code::Canceled, "Canceled."));
+            }
+        }
+        Ok(true)
+    }
+
     fn is_running(&self, instance: &str, session: Session) -> Result<bool> {
         let running = self.running(session)?;
         Ok(running.iter().any(|it| it.is_app_of(instance)))
@@ -372,7 +382,7 @@ impl DroidSim {
                 let error = std::io::Error::last_os_error();
                 if !sent && error.raw_os_error() != Some(libc::ESRCH) {
                     let message = format!("adb still lists the closed window: {error}");
-                    return Err(failed("adbd", message));
+                    return Err(failed("leftover", message));
                 }
             }
             if session.cancel.wait(POLL) {
@@ -380,7 +390,7 @@ impl DroidSim {
             }
             if give_up <= Instant::now() {
                 let message = "adb still lists the closed window. Its endpoint does not end.";
-                return Err(failed("adbd", message));
+                return Err(failed("leftover", message));
             }
         }
     }
