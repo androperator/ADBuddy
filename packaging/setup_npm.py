@@ -20,7 +20,7 @@ import sys
 import tempfile
 import time
 
-from publish_npm import PACKAGES, npm_view
+from publish_npm import PACKAGES, npm_view, use_npm_registry
 
 REPOSITORY = "androperator/ADBuddy"  # npm compares capitals too.
 WORKFLOW = "cli-release.yml"
@@ -91,6 +91,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dry-run", action="store_true")
     dry_run = parser.parse_args().dry_run
+    use_npm_registry()
     if not dry_run:
         check_npm()
     missing = [package for package in PACKAGES if npm_view(package, "version") is None]

@@ -301,6 +301,8 @@ import base64, hashlib, json, os, pathlib, sys, tarfile
 state = pathlib.Path(__file__).with_name("npm.json")
 npm = json.loads(state.read_text())
 words = sys.argv[1:]
+if any(os.environ.get(f"npm_config_{of}registry") != "https://registry.npmjs.org" for of in ("", "@androperator:")):
+    sys.exit("npm error: another registry")
 def fail(code):
     if "--json" in words:
         print(json.dumps({"error": {"code": code}}))
@@ -372,7 +374,9 @@ class NpmTests(Temporary):
         return npm
 
     def run_script(self, name, *arguments, **options):
-        environment = {**os.environ, "PATH": f"{self.folder}/bin:{os.environ['PATH']}"}
+        elsewhere = "http://127.0.0.1:9"  # A computer whose settings name another registry.
+        environment = {**os.environ, "PATH": f"{self.folder}/bin:{os.environ['PATH']}",
+                       "npm_config_registry": elsewhere, "npm_config_@androperator:registry": elsewhere}
         return subprocess.run([self.folder / "packaging" / name, *arguments], env=environment, cwd=self.folder,
                               capture_output=True, text=True, timeout=60, **options)
 

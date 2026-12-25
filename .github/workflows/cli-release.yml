@@ -53,15 +53,22 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      - name: Get the packages for npm that were tested
+        if: needs.check.outputs.kind == 'stable'
+        uses: actions/download-artifact@v8
+        with:
+          name: packed-npm
+          path: packed
+      # A development build is packed here, because its packages contain the prerelease's address.
       - name: Get the tested programs
+        if: needs.check.outputs.kind == 'development'
         uses: actions/download-artifact@v8
         with:
           pattern: "*-{apple,unknown}-*"
           path: programs
       - name: Pack
-        env:
-          FOR: ${{ needs.check.outputs.kind == 'stable' && '--registry' || '' }}
-        run: packaging/package_cli.py --binaries programs --output packed $FOR
+        if: needs.check.outputs.kind == 'development'
+        run: packaging/package_cli.py --binaries programs --output packed
       - uses: actions/upload-artifact@v7
         with:
           name: release

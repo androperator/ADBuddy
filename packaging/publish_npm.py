@@ -9,15 +9,21 @@ and stops everything if it is not. --dry-run checks the files and practices, wha
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import tarfile
 
-from check_install import integrity
+from check_install import REGISTRY, integrity
 from check_tag import release_kind
 from package_cli import PROGRAMS, cargo_version, check_program_start, packed_manifest, tarball_name
 
 PACKAGES = (*PROGRAMS, "adbuddy")  # In the order of publishing.
+
+
+def use_npm_registry():
+    """Makes every npm started from here use npm's own registry, whatever this computer's settings say."""
+    os.environ.update({"npm_config_registry": REGISTRY, "npm_config_@androperator:registry": REGISTRY})
 
 
 def npm_view(package, field):
@@ -81,6 +87,7 @@ def main():
     parser.add_argument("folder", type=Path)
     parser.add_argument("--dry-run", action="store_true")
     options = parser.parse_args()
+    use_npm_registry()
     version = cargo_version()
     if not options.dry_run and release_kind(version) != "stable":
         raise SystemExit(f"{version} is a development version. Only stable versions go to npm.")
