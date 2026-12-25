@@ -82,6 +82,9 @@ def notices(metadata, targets=tuple(TARGETS)):
                 ("LLVM libunwind, in the Linux programs", "libunwind.txt"))
     for name, file in in_linux if any("linux" in target for target in targets) else ():
         users.setdefault((PACKAGING / "licenses" / file).read_text().strip(), []).append(name)
+    # Rust's own notices name this license but leave out its text.
+    unicode = (PACKAGING / "licenses/unicode.txt").read_text().strip()
+    users.setdefault(unicode, []).append("Unicode data, in Rust's standard library")
     rule = "=" * 80
     parts = ["adbuddy includes the software below. Rust's standard library is covered by\n"
              "THIRD_PARTY_NOTICES_RUST.html."]
@@ -174,7 +177,7 @@ def main():
             "type": "module",
             "exports": {".": {"types": "./index.d.ts", "default": "./index.js"}, "./package.json": "./package.json"},
             "bin": {"adbuddy": "cli.js"},
-            "engines": {"node": ">=22.15"},
+            "engines": {"node": "^22.15 || >=23.11"},
             "optionalDependencies": downloads,
         }, output)
 

@@ -81,6 +81,8 @@ class Check:
         self.package = f"{url}/adbuddy-{version}.tgz"
         self.npm = ["npx", "--yes", f"npm@{npm}"] if npm else ["npm"]
         self.environment = {**os.environ, "npm_config_update_notifier": "false"}
+        # Set if this runs inside `npx --package`, and then npx would not run npm.
+        self.environment.pop("npm_config_package", None)
 
     def run_npm(self, folder, *arguments, cache="cache"):
         done = subprocess.run([*self.npm, *arguments, "--cache", self.work / cache], cwd=folder,
