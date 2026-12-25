@@ -23,7 +23,8 @@ PACKAGES = (*PROGRAMS, "adbuddy")  # In the order of publishing.
 
 def use_npm_registry():
     """Makes every npm started from here use npm's own registry, whatever this computer's settings say."""
-    os.environ.update({"npm_config_registry": REGISTRY, "npm_config_@androperator:registry": REGISTRY})
+    registry = f"{REGISTRY}/"  # As npm writes it. `npm trust` warns about any other spelling.
+    os.environ.update({"npm_config_registry": registry, "npm_config_@androperator:registry": registry})
 
 
 def npm_view(package, field):

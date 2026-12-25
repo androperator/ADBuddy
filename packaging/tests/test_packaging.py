@@ -301,7 +301,7 @@ import base64, hashlib, json, os, pathlib, sys, tarfile
 state = pathlib.Path(__file__).with_name("npm.json")
 npm = json.loads(state.read_text())
 words = sys.argv[1:]
-if any(os.environ.get(f"npm_config_{of}registry") != "https://registry.npmjs.org" for of in ("", "@androperator:")):
+if any(os.environ.get(f"npm_config_{of}registry") != "https://registry.npmjs.org/" for of in ("", "@androperator:")):
     sys.exit("npm error: another registry")
 def fail(code):
     if "--json" in words:
