@@ -42,11 +42,10 @@ both against the same files.
 - **`adbuddy`** finds devices, AVDs and `adb`, takes screenshots, and starts, stops, creates
   and deletes emulators, on macOS and Linux. On Macs with Apple silicon it also has leases,
   which keep agents off each other's devices, and a [guard](cli.md#guard) for `adb`. It
-  installs and controls apps, shows what a device is and changes its settings. Frames and
+  installs and controls apps, shows what a device is, changes its settings and follows its log. Frames and
   labels need macOS. Mirroring and recording need the scrcpy inside the Mac app.
 - **The Mac app** owns windows, menus, notifications, the clipboard, Finder, and
-  anything else a person sees. It works with devices through `adbuddy`. Only
-  Logcat still uses its own code.
+  anything else a person sees. It works with devices through `adbuddy`.
 - **UI automation** is out of scope. Tools that read screens and tap controls can use
   `adbuddy` to find, reserve and capture devices.
 

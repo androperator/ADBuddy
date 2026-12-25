@@ -333,7 +333,7 @@ struct ContentView: View {
 
     private func openLogcat(for device: AndroidDevice) {
         AppLogger.devices.info("Logcat requested from the main window")
-        openWindow(value: LogcatWindowID(serial: device.serial))
+        openWindow(value: LogcatWindowID(device))
     }
 
     private func chooseAPK() {
