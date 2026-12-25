@@ -10,6 +10,7 @@ mod head_unit;
 mod hints;
 mod input;
 mod lease;
+mod logcat;
 mod mcp;
 mod mirror;
 mod record;
@@ -84,6 +85,7 @@ fn main() -> ExitCode {
         Command::App(command) => answer(apps::run(&command)),
         Command::Device(command) => answer(device::run(&command)),
         Command::OpenLink(args) => answer(apps::open_link(&args)),
+        Command::Logcat(args) => logcat::run(&args),
         Command::Emulator(command) => answer(emulator::run(&command)),
         Command::DroidSim(command) => answer(droidsim::run(&command)),
         Command::HeadUnit(command) => answer(head_unit::run(&command)),

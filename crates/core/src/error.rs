@@ -29,6 +29,7 @@ pub enum Code {
     /// Only inside the answer of an installation that worked.
     ApkNotLaunchable,
     InstallFailed,
+    AppNotInstalled,
     NoForegroundApp,
     /// `details.step` did not work, and those in `details.done` did.
     AppActionFailed,
@@ -47,6 +48,7 @@ pub enum Code {
     /// The program that shows and records screens is not a part of this app.
     RecorderMissing,
     MirrorFailed,
+    LogcatFailed,
     DroidsimNotSetUp,
     /// The same app is open with the same profile.
     DroidsimAlreadyOpen,

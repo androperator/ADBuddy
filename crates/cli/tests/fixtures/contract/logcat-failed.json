@@ -1,0 +1,1 @@
+{"protocolVersion":1,"ok":false,"error":{"code":"LOGCAT_FAILED","message":"adb exited with status 1.","hint":"details.adbOutput has the reason, if the device gave one. If it happens again, run adbuddy devices to see whether the device is still ready.","details":{"adbOutput":"read: unexpected EOF!","exitCode":1,"serial":"PHONE1"}}}
