@@ -1,0 +1,7 @@
+{"protocolVersion":1,"event":"connected","data":{"device":{"kind":"physical","serial":"PHONE1"},"packageInstalled":true}}
+{"protocolVersion":1,"event":"entries","data":{"entries":[{"level":"I","message":"0","package":"com.example","pid":4711,"tag":"Tag","tid":4730,"time":"2026-12-24T06:03:07.000000Z","uid":10234}]}}
+{"protocolVersion":1,"event":"disconnected","error":{"code":"DEVICE_NOT_READY","message":"The connection to PHONE1 broke off.","details":{"serial":"PHONE1"}}}
+{"protocolVersion":1,"event":"connected","data":{"device":{"kind":"physical","serial":"PHONE1"},"packageInstalled":true}}
+{"protocolVersion":1,"event":"gap","data":{"count":null,"reason":"notInLog"}}
+{"protocolVersion":1,"event":"entries","data":{"entries":[{"level":"I","message":"2","package":"com.example","pid":4711,"tag":"Tag","tid":4730,"time":"2026-12-24T06:03:07.002000Z","uid":10234}]}}
+{"protocolVersion":1,"ok":true,"data":{"device":{"kind":"physical","serial":"PHONE1"},"ended":"requested"}}

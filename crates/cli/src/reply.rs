@@ -90,6 +90,15 @@ pub fn tell_error(event: &str, error: &Error) -> Result<(), Unread> {
     tell_event(event, None, Some(ReplyError::from(error)))
 }
 
+/// For an error that the command gets over by itself, so there is nothing to do about it.
+pub fn tell_passing_error(event: &str, error: &Error) -> Result<(), Unread> {
+    let error = ReplyError {
+        hint: None,
+        ..ReplyError::from(error)
+    };
+    tell_event(event, None, Some(error))
+}
+
 fn tell_event(event: &str, data: Option<Value>, error: Option<ReplyError>) -> Result<(), Unread> {
     let event = Event {
         protocol_version: PROTOCOL_VERSION,
