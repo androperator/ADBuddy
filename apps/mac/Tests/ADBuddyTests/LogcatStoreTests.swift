@@ -210,12 +210,6 @@ final class LogcatStoreTests: XCTestCase {
         store.stop()
     }
 
-
-
-
-
-
-
     func testCapsRetainedEntriesAtFiftyThousand() async throws {
         let service = LogcatStandIn()
         let store = makeStore(service: service)
@@ -250,11 +244,6 @@ final class LogcatStoreTests: XCTestCase {
         XCTAssertEqual(store.visibleEntries.count, LogcatStore.retentionLimit)
         store.stop()
     }
-
-
-
-
-
 
     func testPauseFreezesDisplayedEntriesWhileIngestionContinuesAndRestoresFollowState() async throws {
         let service = LogcatStandIn()
@@ -389,7 +378,7 @@ final class LogcatStoreTests: XCTestCase {
 
     func testADeviceThatLeavesAfterAFailureIsFollowedOnceItIsBack() async throws {
         let service = LogcatStandIn()
-        let store = makeStore(service: service, retryDelay: .milliseconds(100))
+        let store = makeStore(service: service, retryDelay: .seconds(1))
         defer { store.stop() }
         store.updateDeviceAvailability(Self.usable())
         try await waitForCommands(service, expectedCount: 1)
@@ -397,7 +386,7 @@ final class LogcatStoreTests: XCTestCase {
         try await wait("the failure") { store.streamState == .failed("It failed.") }
 
         store.updateDeviceAvailability(.unavailable)
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(1200))
         XCTAssertEqual(service.requests.count, 1)
         XCTAssertEqual(store.streamState, .disconnected)
 
@@ -407,13 +396,13 @@ final class LogcatStoreTests: XCTestCase {
 
     func testClosingTheWindowEndsTheWaitAfterAFailure() async throws {
         let service = LogcatStandIn()
-        let store = makeStore(service: service, retryDelay: .milliseconds(50))
+        let store = makeStore(service: service, retryDelay: .seconds(1))
         store.updateDeviceAvailability(Self.usable())
         try await waitForCommands(service, expectedCount: 1)
         service.fail("LOGCAT_FAILED")
         try await wait("the failure") { store.streamState == .failed("It failed.") }
         store.stop()
-        try await Task.sleep(for: .milliseconds(150))
+        try await Task.sleep(for: .milliseconds(1200))
         XCTAssertEqual(service.requests.count, 1)
         XCTAssertEqual(store.streamState, .stopped)
     }
@@ -449,7 +438,8 @@ final class LogcatStoreTests: XCTestCase {
         }
         XCTAssertEqual(availability([]), .unavailable)
         XCTAssertEqual(LogcatDeviceAvailability(window, among: [Self.device()], sdk: nil), .unavailable)
-        XCTAssertEqual(availability([Self.device()]), .usable(Self.device(), Self.sdk))
+        // Nobody knows yet whether it is another one.
+        XCTAssertEqual(availability([Self.device()]), .unavailable)
         let own = availability([Self.device(avd: "Pixel_9")])
         XCTAssertEqual(own, .usable(Self.device(avd: "Pixel_9"), Self.sdk))
         let other = availability([Self.device(avd: "Tablet")])
