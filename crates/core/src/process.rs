@@ -609,6 +609,33 @@ mod tests {
         assert_eq!(output.ending, Ending::Signaled(9));
     }
 
+    /// Reads as somebody does who is busy after the first output, and returns all of it.
+    fn read_late(script: &str) -> (Vec<u8>, Vec<u8>) {
+        let cancel = Cancel::new().unwrap();
+        let mut running = Running::start(&mut shell(script), Stdio::null()).unwrap();
+        let mut received = Vec::new();
+        loop {
+            match running.next(None, &cancel, EXIT_CHECK).unwrap() {
+                Next::Output(bytes) => {
+                    received.extend(bytes);
+                    std::thread::sleep(DRAIN_LIMIT * 3);
+                }
+                Next::OutputClosed => {}
+                Next::Ended => return (received, std::mem::take(&mut running.stderr)),
+                _ => panic!("nobody asked for that"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_busy_reader_still_gets_the_last_output() {
+        let script = "echo first; sleep 0.05; head -c 65000 /dev/zero; echo last; echo why >&2";
+        let (output, errors) = read_late(script);
+        assert_eq!(output.len(), 6 + 65_000 + 5);
+        assert!(output.ends_with(b"last\n"));
+        assert_eq!(text(&errors), "why\n");
+    }
+
     #[test]
     fn a_program_that_is_asked_to_end_can_still_finish() {
         let cancel = Cancel::new().unwrap();
