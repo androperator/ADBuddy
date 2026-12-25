@@ -1,5 +1,5 @@
 import Foundation
-@testable import ADBuddyCore
+@testable import ADBuddy
 
 /// Records nothing. Each recording goes through its stages as the test says, and gives the next answer.
 @MainActor

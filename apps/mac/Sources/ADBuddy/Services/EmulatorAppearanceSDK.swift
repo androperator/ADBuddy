@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import ADBuddyCore
 
 /// Owns the private SDK copy used by ADBuddy's optional windowed appearance.
 struct EmulatorAppearanceSDK {

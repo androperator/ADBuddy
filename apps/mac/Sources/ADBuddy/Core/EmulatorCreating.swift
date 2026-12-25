@@ -1,14 +1,14 @@
 import Foundation
 
 /// A device to create an emulator like, as the SDK defines it.
-public struct EmulatorHardwareProfile: Decodable, Identifiable, Equatable, Sendable {
-    public let id: String
-    public let name: String
-    public let manufacturer: String?
+struct EmulatorHardwareProfile: Decodable, Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let manufacturer: String?
     /// The kind of system image that it needs, if that is a special one.
-    public let tag: String?
+    let tag: String?
 
-    public init(id: String, name: String, manufacturer: String? = nil, tag: String? = nil) {
+    init(id: String, name: String, manufacturer: String? = nil, tag: String? = nil) {
         self.id = id
         self.name = name
         self.manufacturer = manufacturer
@@ -16,17 +16,17 @@ public struct EmulatorHardwareProfile: Decodable, Identifiable, Equatable, Senda
     }
 }
 
-public struct EmulatorSystemImage: Decodable, Identifiable, Equatable, Sendable {
+struct EmulatorSystemImage: Decodable, Identifiable, Equatable, Sendable {
     /// Its SDK package, such as `system-images;android-36;google_apis;arm64-v8a`.
-    public let id: String
+    let id: String
     /// Text, because previews and minor versions are not whole numbers.
-    public let apiLevel: String
-    public let tag: String
-    public let abi: String
-    public let description: String
-    public var installed: Bool
+    let apiLevel: String
+    let tag: String
+    let abi: String
+    let description: String
+    var installed: Bool
 
-    public init(id: String, apiLevel: String, tag: String, abi: String, description: String, installed: Bool) {
+    init(id: String, apiLevel: String, tag: String, abi: String, description: String, installed: Bool) {
         self.id = id
         self.apiLevel = apiLevel
         self.tag = tag
@@ -38,23 +38,23 @@ public struct EmulatorSystemImage: Decodable, Identifiable, Equatable, Sendable 
 
 /// The SDK whose tools are used, and the Java to run them with. Blank means that the command
 /// looks for one.
-public struct EmulatorToolchain: Sendable {
-    public let sdk: AndroidSDK
-    public let javaHome: String
+struct EmulatorToolchain: Sendable {
+    let sdk: AndroidSDK
+    let javaHome: String
 
-    public init(sdk: AndroidSDK, javaHome: String) {
+    init(sdk: AndroidSDK, javaHome: String) {
         self.sdk = sdk
         self.javaHome = (javaHome.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
     }
 }
 
-public struct EmulatorCreationRequest: Equatable, Sendable {
-    public let name: String
-    public let profileID: String
-    public let imageID: String
-    public let storageGB: Int
+struct EmulatorCreationRequest: Equatable, Sendable {
+    let name: String
+    let profileID: String
+    let imageID: String
+    let storageGB: Int
 
-    public init(name: String, profileID: String, imageID: String, storageGB: Int) {
+    init(name: String, profileID: String, imageID: String, storageGB: Int) {
         self.name = name
         self.profileID = profileID
         self.imageID = imageID
@@ -62,7 +62,7 @@ public struct EmulatorCreationRequest: Equatable, Sendable {
     }
 }
 
-public protocol EmulatorCreating: Sendable {
+protocol EmulatorCreating: Sendable {
     func hardwareProfiles(with tools: EmulatorToolchain) async -> Result<[EmulatorHardwareProfile], CommandLineToolError>
     func systemImages(
         includingDownloads: Bool, with tools: EmulatorToolchain

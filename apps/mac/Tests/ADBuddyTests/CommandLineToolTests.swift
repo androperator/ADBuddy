@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import ADBuddyCore
+@testable import ADBuddy
 
 /// The saved answers are the ones that the command's own tests check.
 final class CommandLineToolTests: XCTestCase {

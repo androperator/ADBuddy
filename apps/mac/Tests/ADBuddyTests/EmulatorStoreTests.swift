@@ -1,7 +1,6 @@
 import Observation
 import XCTest
 @testable import ADBuddy
-@testable import ADBuddyCore
 
 @MainActor
 final class EmulatorStoreTests: XCTestCase {

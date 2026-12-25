@@ -1,13 +1,13 @@
 import Foundation
 
-public enum ADBuddySharedPreferences {
+enum ADBuddySharedPreferences {
     // Keep the original preferences domain so upgrades retain settings.
-    public static let suiteName = "com.clawperator.adbuddy"
+    static let suiteName = "com.clawperator.adbuddy"
 
-    public static let emulatorNodePathKey = "emulatorNodePath"
-    public static let emulatorJavaHomeKey = "emulatorJavaHome"
+    static let emulatorNodePathKey = "emulatorNodePath"
+    static let emulatorJavaHomeKey = "emulatorJavaHome"
 
-    public static func userDefaults(
+    static func userDefaults(
         bundleIdentifier: String? = Bundle.main.bundleIdentifier,
         suiteName: String = ADBuddySharedPreferences.suiteName
     ) -> UserDefaults {

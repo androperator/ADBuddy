@@ -1,6 +1,6 @@
 import Foundation
 
-public enum LogcatPriority: String, CaseIterable, Codable, Sendable {
+enum LogcatPriority: String, CaseIterable, Codable, Sendable {
     case verbose = "V"
     case debug = "D"
     case info = "I"
@@ -8,7 +8,7 @@ public enum LogcatPriority: String, CaseIterable, Codable, Sendable {
     case error = "E"
     case assert = "A"
 
-    public var severity: Int {
+    var severity: Int {
         switch self {
         case .verbose: 0
         case .debug: 1
@@ -21,20 +21,20 @@ public enum LogcatPriority: String, CaseIterable, Codable, Sendable {
 }
 
 /// One row of a log. A message with several lines has a row for each.
-public struct LogcatEntry: Equatable, Identifiable, Sendable {
+struct LogcatEntry: Equatable, Identifiable, Sendable {
     /// Whoever keeps the entries numbers them.
-    public var id: UInt64
-    public let timestamp: Date
-    public let priority: LogcatPriority
-    public let processID: Int
-    public let threadID: Int
-    public let applicationID: String?
-    public let tag: String
-    public let message: String
+    var id: UInt64
+    let timestamp: Date
+    let priority: LogcatPriority
+    let processID: Int
+    let threadID: Int
+    let applicationID: String?
+    let tag: String
+    let message: String
     /// It stands for entries that are missing, and only its message means anything.
-    public let isGap: Bool
+    let isGap: Bool
 
-    public init(
+    init(
         id: UInt64 = 0,
         timestamp: Date,
         priority: LogcatPriority,
@@ -55,7 +55,7 @@ public struct LogcatEntry: Equatable, Identifiable, Sendable {
         isGap = false
     }
 
-    public init(gap message: String) {
+    init(gap message: String) {
         id = 0
         timestamp = .distantPast
         priority = .warn
@@ -68,7 +68,7 @@ public struct LogcatEntry: Equatable, Identifiable, Sendable {
     }
 }
 
-public enum LogcatEvent: Equatable, Sendable {
+enum LogcatEvent: Equatable, Sendable {
     /// `isInstalled` is about the chosen app, and nil if there is none or the device does not say.
     case connected(isInstalled: Bool?)
     case entries([LogcatEntry])
@@ -76,7 +76,7 @@ public enum LogcatEvent: Equatable, Sendable {
     case disconnected
 }
 
-public protocol LogcatFollowing: Sendable {
+protocol LogcatFollowing: Sendable {
     /// Shows the newest entries and goes on with new ones, also after the device was away. Returns
     /// only if it cannot go on. Cancel the task to end it.
     ///

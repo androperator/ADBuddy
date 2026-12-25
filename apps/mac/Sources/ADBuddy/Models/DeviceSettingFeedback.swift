@@ -1,4 +1,3 @@
-import ADBuddyCore
 
 enum DeviceSettingFeedback: Equatable {
     case success(AndroidDeviceSettingAction, deviceName: String)

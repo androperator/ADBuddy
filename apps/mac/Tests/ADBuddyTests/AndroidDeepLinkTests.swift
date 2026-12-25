@@ -1,5 +1,5 @@
 import XCTest
-@testable import ADBuddyCore
+@testable import ADBuddy
 
 final class AndroidDeepLinkTests: XCTestCase {
     func testRejectsIncompleteAndWhitespaceContainingURIs() {

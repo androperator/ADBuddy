@@ -2,7 +2,6 @@ import CryptoKit
 import Foundation
 import XCTest
 @testable import ADBuddy
-@testable import ADBuddyCore
 
 final class EmulatorTweaksTests: XCTestCase {
     func testApplyRequiresConsentBeforeRunningAnyProcess() async throws {

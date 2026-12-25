@@ -1,17 +1,17 @@
 import Foundation
 
-public struct AndroidVirtualDevice: Identifiable, Equatable, Sendable {
-    public let name: String
-    public var status: AndroidVirtualDeviceStatus
-    public var deviceDetails: AndroidDeviceDetails?
+struct AndroidVirtualDevice: Identifiable, Equatable, Sendable {
+    let name: String
+    var status: AndroidVirtualDeviceStatus
+    var deviceDetails: AndroidDeviceDetails?
     /// Its folder. Nil until the list has it.
-    public var path: String?
+    var path: String?
     /// Nil if nobody has it.
-    public var lease: EmulatorLease?
+    var lease: EmulatorLease?
     /// The room it takes on the disk, once that was measured.
-    public var diskBytes: UInt64?
+    var diskBytes: UInt64?
 
-    public init(
+    init(
         name: String,
         status: AndroidVirtualDeviceStatus = .stopped,
         deviceDetails: AndroidDeviceDetails? = nil,
@@ -27,18 +27,18 @@ public struct AndroidVirtualDevice: Identifiable, Equatable, Sendable {
         self.diskBytes = diskBytes
     }
 
-    public var id: String {
+    var id: String {
         name
     }
 }
 
-public enum AndroidVirtualDeviceStatus: Equatable, Sendable {
+enum AndroidVirtualDeviceStatus: Equatable, Sendable {
     case stopped
     case starting
     case running(AndroidDevice)
     case stopping(AndroidDevice)
 
-    public var runningDevice: AndroidDevice? {
+    var runningDevice: AndroidDevice? {
         switch self {
         case .running(let device), .stopping(let device):
             device
@@ -48,12 +48,12 @@ public enum AndroidVirtualDeviceStatus: Equatable, Sendable {
     }
 }
 
-public enum AndroidEmulatorStartMode: Equatable, Sendable {
+enum AndroidEmulatorStartMode: Equatable, Sendable {
     case quickBoot
     case coldBoot
     case wipeData
 
-    public var displayName: String {
+    var displayName: String {
         switch self {
         case .quickBoot:
             "Start"
@@ -65,11 +65,11 @@ public enum AndroidEmulatorStartMode: Equatable, Sendable {
     }
 }
 
-public typealias VirtualDeviceListResult = Result<[AndroidVirtualDevice], CommandLineToolError>
+typealias VirtualDeviceListResult = Result<[AndroidVirtualDevice], CommandLineToolError>
 
 /// How the app lists, starts, stops and deletes emulators. `adbuddy` makes every decision about
 /// leases, under their lock.
-public protocol EmulatorControlling: Sendable {
+protocol EmulatorControlling: Sendable {
     /// Every AVD, as if it were stopped. Measuring the disk has to look at all their files.
     func virtualDevices(measuresDisk: Bool) async -> VirtualDeviceListResult
     /// Returns once Android is up, with the emulator's serial. `customized` has another copy of the

@@ -1,4 +1,3 @@
-import ADBuddyCore
 
 enum DroidSimFeedback: Equatable {
     case openRequested(String)

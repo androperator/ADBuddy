@@ -55,11 +55,10 @@ remains isolated from the shared device-discovery store.
 
 ```text
 Sources/
-  ADBuddyCore/
-    typed Android models, SDK discovery, process execution, emulator,
-    screenshot, recording, logging, and shared preferences
   ADBuddy/
-    App/, Stores/, Views/, and GUI-only services
+    Core/: running the adbuddy command, its typed answers, SDK discovery,
+    logging, and preferences shared with the MCP server
+    App/, Models/, Services/, Stores/, Support/, and Views/
 Tests/
   ADBuddyTests/
 ```
@@ -94,10 +93,9 @@ APKInstallationStore -> CommandLineTool -> bundled adbuddy install -> one run fo
 LogcatStore -> CommandLineTool -> bundled adbuddy logcat --follow
 ```
 
-`ADBuddyCore` contains the typed SDK discovery, ADB device, emulator, screenshot,
-recording, process, logging, and preferences behavior of the app that needs no
-user interface. Coding agents do not use it: the MCP server is `adbuddy mcp`
-in [the command](../../../docs/cli.md#mcp).
+`Core/` holds what needs no user interface: running the command, its typed
+answers, SDK discovery, logging, and preferences. Coding agents do not use it: the
+MCP server is `adbuddy mcp` in [the command](../../../docs/cli.md#mcp).
 
 `CommandLineTool` runs the `adbuddy` command in `Contents/Helpers` and turns its
 [JSON answers](../../../docs/cli.md) into typed values. `DeviceStore` keeps one

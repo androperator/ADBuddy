@@ -1,5 +1,4 @@
 import AppKit
-import ADBuddyCore
 import Foundation
 
 enum EmulatorWindowPresentation: Equatable, Sendable {

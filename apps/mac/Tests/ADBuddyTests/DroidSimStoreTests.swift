@@ -1,6 +1,5 @@
 import XCTest
 @testable import ADBuddy
-@testable import ADBuddyCore
 
 @MainActor
 final class DroidSimStoreTests: XCTestCase {

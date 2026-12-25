@@ -1,6 +1,5 @@
 import XCTest
 @testable import ADBuddy
-@testable import ADBuddyCore
 
 final class LogcatTableColumnTests: XCTestCase {
     func testColumnWidthFitsTheWidestCell() {

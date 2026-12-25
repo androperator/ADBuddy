@@ -1,6 +1,5 @@
 import XCTest
 @testable import ADBuddy
-@testable import ADBuddyCore
 
 final class LogcatTableSelectionRestorerTests: XCTestCase {
     func testRestoresSelectionAtTheSameRowsWhenEntriesAreAppended() {

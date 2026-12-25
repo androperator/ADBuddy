@@ -1,6 +1,5 @@
 import Foundation
 @testable import ADBuddy
-@testable import ADBuddyCore
 
 /// Does nothing to any device. It notes what it was asked, and gives the answers of the test.
 @MainActor

@@ -1,5 +1,4 @@
 import Foundation
-import ADBuddyCore
 
 enum AppActionFeedback: Equatable {
     case success(AndroidAppAction, AndroidForegroundApplication)

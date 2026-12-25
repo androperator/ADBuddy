@@ -1,5 +1,5 @@
 import Foundation
-@testable import ADBuddyCore
+@testable import ADBuddy
 
 /// Answers as the test says, and keeps what was asked for.
 final class TestEmulators: EmulatorControlling, @unchecked Sendable {

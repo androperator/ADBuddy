@@ -3,12 +3,12 @@ import Foundation
 /// Who holds an emulator, from its lease or a refusal's details.
 ///
 /// Purposes and labels are written by other programs, so they are shortened to one line and shown as plain text.
-public struct EmulatorLeaseHolder: Decodable, Equatable, Sendable {
-    public let purpose: String?
-    public let owner: String?
-    public let expiresAt: Date?
+struct EmulatorLeaseHolder: Decodable, Equatable, Sendable {
+    let purpose: String?
+    let owner: String?
+    let expiresAt: Date?
 
-    public init(purpose: String?, owner: String?, expiresAt: Date?) {
+    init(purpose: String?, owner: String?, expiresAt: Date?) {
         self.purpose = purpose.flatMap(Self.singleLine)
         self.owner = owner.flatMap(Self.singleLine)
         self.expiresAt = expiresAt
@@ -17,7 +17,7 @@ public struct EmulatorLeaseHolder: Decodable, Equatable, Sendable {
     private enum Key: String, CodingKey { case purpose, owner, expiresAt }
     private struct Owner: Decodable { let label: String? }
 
-    public init(from decoder: Decoder) throws {
+    init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: Key.self)
         let expiry = try? values.decode(String.self, forKey: .expiresAt)
         self.init(
@@ -55,23 +55,23 @@ public struct EmulatorLeaseHolder: Decodable, Equatable, Sendable {
         expiresAt?.formatted(date: Calendar.current.isDate(expiresAt ?? now, inSameDayAs: now) ? .omitted : .abbreviated, time: .shortened)
     }
 
-    public func description(now: Date = Date()) -> String {
+    func description(now: Date = Date()) -> String {
         guard let expiresAt, let time = expiry(now: now) else { return task }
         return expiresAt > now ? "\(task) until \(time)" : "\(task), expired \(time)"
     }
 }
 
 /// Who has an emulator, as the lease records say.
-public struct EmulatorLease: Decodable, Equatable, Sendable {
-    public enum State: String, Decodable, Sendable { case leased, stale, reserved, stopping, corrupt }
-    public let state: State
+struct EmulatorLease: Decodable, Equatable, Sendable {
+    enum State: String, Decodable, Sendable { case leased, stale, reserved, stopping, corrupt }
+    let state: State
     /// Nil if the record is not a lease or cannot be read.
-    public let holder: EmulatorLeaseHolder?
+    let holder: EmulatorLeaseHolder?
     /// Whether clearing it can work. It is still refused if the emulator turns out to be in use.
-    public let recoverable: Bool
-    public let recordFiles: [String]
+    let recoverable: Bool
+    let recordFiles: [String]
 
-    public init(state: State, holder: EmulatorLeaseHolder? = nil, recoverable: Bool = false, recordFiles: [String] = []) {
+    init(state: State, holder: EmulatorLeaseHolder? = nil, recoverable: Bool = false, recordFiles: [String] = []) {
         self.state = state
         self.holder = holder
         self.recoverable = recoverable
@@ -79,10 +79,10 @@ public struct EmulatorLease: Decodable, Equatable, Sendable {
     }
 
     /// Someone starts, stops or changes it right now.
-    public var isUnderway: Bool { !recoverable && (state == .reserved || state == .stopping) }
+    var isUnderway: Bool { !recoverable && (state == .reserved || state == .stopping) }
 
     /// The time comes first, so that a long task name cannot push it out of a narrow row.
-    public func label(now: Date = Date()) -> String {
+    func label(now: Date = Date()) -> String {
         let task = holder?.task ?? "another task"
         return switch state {
         case .leased: "In use\(holder?.expiry(now: now).map { " until \($0)" } ?? "") by \(task)"
@@ -97,7 +97,7 @@ public struct EmulatorLease: Decodable, Equatable, Sendable {
     }
 
     /// The label, and which file is damaged if only a person can help.
-    public func help(now: Date = Date()) -> String {
+    func help(now: Date = Date()) -> String {
         guard state == .corrupt, !recoverable, !recordFiles.isEmpty else { return label(now: now) }
         return "\(label(now: now)):\n\(recordFiles.joined(separator: "\n"))"
     }

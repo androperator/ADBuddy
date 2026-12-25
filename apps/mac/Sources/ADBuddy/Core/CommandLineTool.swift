@@ -1,18 +1,18 @@
 @preconcurrency import Foundation
 
-public typealias DeviceListResult = Result<[AndroidDevice], CommandLineToolError>
-public typealias ScreenshotResult = Result<ScreenshotCaptureOutput, CommandLineToolError>
-public typealias ScreenRecordingResult = Result<ScreenRecordingCaptureOutput, CommandLineToolError>
+typealias DeviceListResult = Result<[AndroidDevice], CommandLineToolError>
+typealias ScreenshotResult = Result<ScreenshotCaptureOutput, CommandLineToolError>
+typealias ScreenRecordingResult = Result<ScreenRecordingCaptureOutput, CommandLineToolError>
 
 /// Where the app learns which devices are connected.
-public protocol DeviceListing: Sendable {
+protocol DeviceListing: Sendable {
     /// The complete list now and after every change. A failure means that there is no list for now.
     /// The stream ends when it cannot go on; ask for a new one to try again.
     func deviceUpdates(sdk: AndroidSDK) -> AsyncStream<DeviceListResult>
 }
 
 /// Where the app gets screenshots.
-public protocol ScreenshotTaking: Sendable {
+protocol ScreenshotTaking: Sendable {
     /// Saves every image that the options ask for, or none, under new names in the folder.
     func screenshot(
         ofDevice device: AndroidDevice,
@@ -24,7 +24,7 @@ public protocol ScreenshotTaking: Sendable {
 }
 
 /// What a mirror or a recording may do with a device that somebody else may be using.
-public enum DeviceAccess: Sendable {
+enum DeviceAccess: Sendable {
     /// Refused if somebody else has the device.
     case control
     /// Shows or records the screen, and changes nothing.
@@ -33,9 +33,9 @@ public enum DeviceAccess: Sendable {
     case controlDespiteLease
 }
 
-public typealias MirrorResult = Result<Void, CommandLineToolError>
+typealias MirrorResult = Result<Void, CommandLineToolError>
 
-public protocol DeviceMirroring: Sendable {
+protocol DeviceMirroring: Sendable {
     /// Returns once the window is closed. Cancel the task to close it. `onStarted` gets the
     /// process that has the window.
     func mirror(
@@ -46,16 +46,16 @@ public protocol DeviceMirroring: Sendable {
     ) async -> MirrorResult
 }
 
-public struct ScreenRecordingRequest: Sendable {
-    public let device: AndroidDevice
-    public let sdk: AndroidSDK
-    public let folder: URL
-    public let options: ScreenRecordingOptions
-    public let framing: ScreenRecordingFramingOptions
+struct ScreenRecordingRequest: Sendable {
+    let device: AndroidDevice
+    let sdk: AndroidSDK
+    let folder: URL
+    let options: ScreenRecordingOptions
+    let framing: ScreenRecordingFramingOptions
     /// Matters only for Show taps, which changes a setting of the device.
-    public var access: DeviceAccess
+    var access: DeviceAccess
 
-    public init(
+    init(
         device: AndroidDevice,
         sdk: AndroidSDK,
         folder: URL,
@@ -72,14 +72,14 @@ public struct ScreenRecordingRequest: Sendable {
     }
 }
 
-public enum ScreenRecordingStage: Equatable, Sendable {
+enum ScreenRecordingStage: Equatable, Sendable {
     case started
     /// Every clip has its final name. Only the frames are missing, and they are drawn even if this
     /// program quits. The warning is for whoever does not wait for them.
     case saved(warning: String?)
 }
 
-public protocol ScreenRecording: Sendable {
+protocol ScreenRecording: Sendable {
     /// Returns once everything is done. Cancel the task to stop recording; what was recorded is
     /// still saved, framed and returned.
     func record(
@@ -88,38 +88,38 @@ public protocol ScreenRecording: Sendable {
     ) async -> ScreenRecordingResult
 }
 
-public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
+struct CommandLineToolError: LocalizedError, Equatable, Sendable {
     /// The command's own code, if it gave one.
-    public let code: String?
-    public let message: String
+    let code: String?
+    let message: String
     /// Only if an emulator ended while it was being started.
-    public let earlyEnd: EarlyEnd?
+    let earlyEnd: EarlyEnd?
     /// It should work in a moment, without any help.
-    public let isRetryable: Bool
+    let isRetryable: Bool
 
-    public struct EarlyEnd: Equatable, Sendable {
+    struct EarlyEnd: Equatable, Sendable {
         /// Android had started, so somebody may have closed the window.
-        public let wasUp: Bool
+        let wasUp: Bool
         /// It cannot be started again before its lease is cleared.
-        public let needsClearing: Bool
+        let needsClearing: Bool
 
-        public init(wasUp: Bool, needsClearing: Bool) {
+        init(wasUp: Bool, needsClearing: Bool) {
             self.wasUp = wasUp
             self.needsClearing = needsClearing
         }
     }
 
-    public init(code: String? = nil, message: String, earlyEnd: EarlyEnd? = nil, isRetryable: Bool = false) {
+    init(code: String? = nil, message: String, earlyEnd: EarlyEnd? = nil, isRetryable: Bool = false) {
         self.code = code
         self.message = message
         self.earlyEnd = earlyEnd
         self.isRetryable = isRetryable
     }
 
-    public var errorDescription: String? { message }
+    var errorDescription: String? { message }
 
     /// Somebody else has the device, or may have it.
-    public var isAboutLease: Bool {
+    var isAboutLease: Bool {
         guard let code else { return false }
         return code.hasPrefix("LEASE") || code.hasPrefix("PHONE_") || code == "ADB_QUERY_FAILED"
     }
@@ -169,24 +169,24 @@ public struct CommandLineToolError: LocalizedError, Equatable, Sendable {
 }
 
 /// The `adbuddy` command inside the app. See `docs/cli.md` in the repository for what it answers.
-public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording, DeviceMirroring, CaptureSettingsKeeping,
+struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording, DeviceMirroring, CaptureSettingsKeeping,
     EmulatorControlling, EmulatorCreating, AndroidAutoRunning, DeviceControlling, DroidSimRunning, LogcatFollowing {
     private let executablePath: String
     private let runner = ProcessRunner()
 
-    public init(executablePath: String = Self.bundledPath) {
+    init(executablePath: String = Self.bundledPath) {
         self.executablePath = executablePath
     }
 
     /// Beside whichever of the app's own programs is running.
-    public static var bundledPath: String {
+    static var bundledPath: String {
         let program = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
         return program.resolvingSymlinksInPath()
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Helpers/adbuddy").path
     }
 
-    public func screenshot(
+    func screenshot(
         ofDevice device: AndroidDevice,
         sdk: AndroidSDK,
         in folder: URL,
@@ -206,11 +206,11 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         return CommandLineReply(line: result.standardOutput)?.screenshot ?? .failure(.noScreenshot)
     }
 
-    public func captureSettings() async -> CaptureSettingsResult {
+    func captureSettings() async -> CaptureSettingsResult {
         await settings([])
     }
 
-    public func changeCaptureSettings(_ options: [String]) async -> CaptureSettingsResult {
+    func changeCaptureSettings(_ options: [String]) async -> CaptureSettingsResult {
         await settings(["set"] + options)
     }
 
@@ -222,12 +222,12 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         return CommandLineReply(line: result.standardOutput)?.settings ?? .failure(.noSettings)
     }
 
-    public func virtualDevices(measuresDisk: Bool) async -> VirtualDeviceListResult {
+    func virtualDevices(measuresDisk: Bool) async -> VirtualDeviceListResult {
         await reply(to: ["avds"] + (measuresDisk ? ["--storage"] : []), orElse: .noVirtualDevices)
             .flatMap { $0.virtualDevices ?? .failure(.noVirtualDevices) }
     }
 
-    public func startEmulator(
+    func startEmulator(
         _ name: String, mode: AndroidEmulatorStartMode, sdk: AndroidSDK, customized: AndroidSDK?
     ) async -> Result<String, CommandLineToolError> {
         var arguments = ["emulator", "start", "--sdk=\((customized ?? sdk).rootPath)"]
@@ -242,29 +242,29 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
             .flatMap { $0.startedEmulator ?? .failure(.emulatorCommandStopped) }
     }
 
-    public func stopEmulator(_ name: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError> {
+    func stopEmulator(_ name: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError> {
         await changeEmulator(["emulator", "stop", "--sdk=\(sdk.rootPath)", "--", name])
     }
 
-    public func deleteEmulator(_ name: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError> {
+    func deleteEmulator(_ name: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError> {
         await changeEmulator(["emulator", "delete", "--sdk=\(sdk.rootPath)", "--", name])
     }
 
-    public func clearLease(of name: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError> {
+    func clearLease(of name: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError> {
         let result = await changeEmulator(["lease", "recover", "--sdk=\(sdk.rootPath)", "--avd=\(name)"])
         // Somebody else was faster.
         if case .failure(let error) = result, error.code == "LEASE_NOT_FOUND" { return .success(()) }
         return result.mapError(\.ofClearing)
     }
 
-    public func hardwareProfiles(
+    func hardwareProfiles(
         with tools: EmulatorToolchain
     ) async -> Result<[EmulatorHardwareProfile], CommandLineToolError> {
         await reply(to: ["emulator", "profiles", "--sdk=\(tools.sdk.rootPath)"], java: tools.javaHome, orElse: .noCatalog)
             .flatMap { $0.hardwareProfiles ?? .failure(.noCatalog) }
     }
 
-    public func systemImages(
+    func systemImages(
         includingDownloads: Bool, with tools: EmulatorToolchain
     ) async -> Result<[EmulatorSystemImage], CommandLineToolError> {
         let arguments = ["emulator", "images", "--sdk=\(tools.sdk.rootPath)"] + (includingDownloads ? [] : ["--installed"])
@@ -272,7 +272,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
             .flatMap { $0.systemImages ?? .failure(.noCatalog) }
     }
 
-    public func installSystemImageAcceptingLicenses(
+    func installSystemImageAcceptingLicenses(
         _ id: String, with tools: EmulatorToolchain
     ) async -> Result<Void, CommandLineToolError> {
         await changeEmulator(
@@ -280,7 +280,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         )
     }
 
-    public func createEmulator(
+    func createEmulator(
         _ request: EmulatorCreationRequest, with tools: EmulatorToolchain
     ) async -> Result<Void, CommandLineToolError> {
         await changeEmulator([
@@ -289,7 +289,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         ], java: tools.javaHome)
     }
 
-    public func headUnitStatus(
+    func headUnitStatus(
         device: AndroidDevice?, sdk: AndroidSDK
     ) async -> Result<HeadUnitStatus, CommandLineToolError> {
         let target = device.map { Self.target($0, sdk) } ?? ["--sdk=\(sdk.rootPath)"]
@@ -297,7 +297,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
             .flatMap { $0.headUnitStatus ?? .failure(.noHeadUnitStatus) }
     }
 
-    public func installHeadUnitAcceptingLicenses(
+    func installHeadUnitAcceptingLicenses(
         with tools: EmulatorToolchain
     ) async -> Result<Void, CommandLineToolError> {
         await reply(
@@ -306,7 +306,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         ).flatMap(\.success)
     }
 
-    public func open(
+    func open(
         _ page: AndroidAutoPage, on device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool
     ) async -> Result<Void, CommandLineToolError> {
         await reply(
@@ -315,7 +315,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         ).flatMap(\.success)
     }
 
-    public func runHeadUnit(
+    func runHeadUnit(
         device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool, onStarted: @escaping @MainActor @Sendable () -> Void
     ) async -> Result<String?, CommandLineToolError> {
         guard !Task.isCancelled else { return .success(nil) }
@@ -325,19 +325,19 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         }.flatMap { $0.headUnitWarning }
     }
 
-    public func details(of device: AndroidDevice, sdk: AndroidSDK) async -> Result<AndroidDeviceDetails, CommandLineToolError> {
+    func details(of device: AndroidDevice, sdk: AndroidSDK) async -> Result<AndroidDeviceDetails, CommandLineToolError> {
         await reply(to: ["device", "show"] + Self.target(device, sdk), orElse: .noDeviceDetails)
             .flatMap { $0.deviceDetails ?? .failure(.noDeviceDetails) }
     }
 
-    public func foregroundApp(
+    func foregroundApp(
         on device: AndroidDevice, sdk: AndroidSDK
     ) async -> Result<AndroidForegroundApplication, CommandLineToolError> {
         await reply(to: ["app", "current"] + Self.target(device, sdk), orElse: .noForegroundApp)
             .flatMap { $0.app ?? .failure(.noForegroundApp) }
     }
 
-    public func perform(
+    func perform(
         _ action: AndroidAppAction, on app: AndroidForegroundApplication, device: AndroidDevice, sdk: AndroidSDK,
         despiteLease: Bool
     ) async -> Result<AndroidForegroundApplication, CommandLineToolError> {
@@ -355,7 +355,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         ).flatMap { $0.app ?? .failure(.deviceCommandStopped) }
     }
 
-    public func open(
+    func open(
         _ link: AndroidDeepLink, on device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool
     ) async -> Result<Void, CommandLineToolError> {
         let package = link.targetPackageID.map { ["--package=\($0)"] } ?? []
@@ -365,7 +365,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         ).flatMap(\.success)
     }
 
-    public func change(
+    func change(
         _ setting: AndroidDeviceSettingAction, on device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool
     ) async -> Result<Void, CommandLineToolError> {
         let command: [String] = switch setting {
@@ -385,7 +385,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         ).flatMap(\.success)
     }
 
-    public func install(
+    func install(
         _ archive: AndroidPackageArchive, on device: AndroidDevice, sdk: AndroidSDK, opensApp: Bool, despiteLease: Bool
     ) async -> Result<InstalledPackage, CommandLineToolError> {
         await reply(
@@ -395,17 +395,17 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         ).flatMap { $0.installedPackage ?? .failure(.deviceCommandStopped) }
     }
 
-    public func isDroidSimAvailable() async -> Bool {
+    func isDroidSimAvailable() async -> Bool {
         guard case let .success(reply) = await reply(to: ["capabilities"], orElse: .stopped) else { return false }
         return reply.isDroidSimAvailable
     }
 
-    public func droidSimProfiles() async -> Result<[String], CommandLineToolError> {
+    func droidSimProfiles() async -> Result<[String], CommandLineToolError> {
         await reply(to: ["droidsim", "profiles"], orElse: .noDroidSimProfiles)
             .flatMap { $0.droidSimProfiles ?? .failure(.noDroidSimProfiles) }
     }
 
-    public func openInDroidSim(
+    func openInDroidSim(
         _ archive: AndroidPackageArchive,
         profile: String,
         sdk: AndroidSDK?,
@@ -417,11 +417,11 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         }.flatMap(\.success)
     }
 
-    public func stopDroidSim(instance: String) async -> Result<Void, CommandLineToolError> {
+    func stopDroidSim(instance: String) async -> Result<Void, CommandLineToolError> {
         await reply(to: ["droidsim", "stop", "--", instance], orElse: .droidSimNotStopped).flatMap(\.success)
     }
 
-    public func followLogcat(
+    func followLogcat(
         of device: AndroidDevice,
         sdk: AndroidSDK,
         package: String?,
@@ -484,7 +484,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         return CommandLineReply(line: result.standardOutput).map { .success($0) } ?? .failure(stopped)
     }
 
-    public func deviceUpdates(sdk: AndroidSDK) -> AsyncStream<DeviceListResult> {
+    func deviceUpdates(sdk: AndroidSDK) -> AsyncStream<DeviceListResult> {
         AsyncStream { continuation in
             let end = follow(Self.arguments(sdk) + ["--watch"]) { reply in
                 if let devices = reply.devices { continuation.yield(devices) }
@@ -496,7 +496,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         }
     }
 
-    public func mirror(
+    func mirror(
         device: AndroidDevice,
         sdk: AndroidSDK,
         access: DeviceAccess,
@@ -514,7 +514,7 @@ public struct CommandLineTool: DeviceListing, ScreenshotTaking, ScreenRecording,
         }.flatMap(\.success)
     }
 
-    public func record(
+    func record(
         _ request: ScreenRecordingRequest,
         onStage: @escaping @MainActor @Sendable (ScreenRecordingStage) -> Void
     ) async -> ScreenRecordingResult {

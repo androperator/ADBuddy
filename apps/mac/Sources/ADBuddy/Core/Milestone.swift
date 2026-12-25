@@ -1,25 +1,25 @@
 /// Something that happens once, or never. Only one task can wait for it.
-public struct Milestone: Sendable {
+struct Milestone: Sendable {
     private let stream: AsyncStream<Void>
     private let continuation: AsyncStream<Void>.Continuation
 
-    public init() {
+    init() {
         (stream, continuation) = AsyncStream.makeStream(of: Void.self)
     }
 
-    public func reach() {
+    func reach() {
         continuation.yield()
         continuation.finish()
     }
 
     /// Does nothing if it was reached.
-    public func giveUp() {
+    func giveUp() {
         continuation.finish()
     }
 
     /// Whether it was reached, as soon as that is known or the time is over.
     @discardableResult
-    public func wait(atMost limit: Duration? = nil) async -> Bool {
+    func wait(atMost limit: Duration? = nil) async -> Bool {
         await withTaskGroup(of: Bool.self) { group in
             group.addTask { [stream] in
                 for await _ in stream { return true }

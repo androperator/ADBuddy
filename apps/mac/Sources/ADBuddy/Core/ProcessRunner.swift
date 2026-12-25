@@ -1,15 +1,15 @@
 @preconcurrency import Foundation
 import Dispatch
 
-public struct ProcessResult: Equatable, Sendable {
-    public let standardOutput: Data
-    public let standardError: Data
-    public let exitStatus: Int32?
-    public let durationMilliseconds: Int
-    public let failureDescription: String?
-    public let wasCancelled: Bool
+struct ProcessResult: Equatable, Sendable {
+    let standardOutput: Data
+    let standardError: Data
+    let exitStatus: Int32?
+    let durationMilliseconds: Int
+    let failureDescription: String?
+    let wasCancelled: Bool
 
-    public init(
+    init(
         standardOutput: Data,
         standardError: Data,
         exitStatus: Int32?,
@@ -25,21 +25,21 @@ public struct ProcessResult: Equatable, Sendable {
         self.wasCancelled = wasCancelled
     }
 
-    public var succeeded: Bool {
+    var succeeded: Bool {
         !wasCancelled && failureDescription == nil && exitStatus == 0
     }
 }
 
-public protocol ProcessRunning: Sendable {
+protocol ProcessRunning: Sendable {
     func run(executablePath: String, arguments: [String]) async -> ProcessResult
 }
 
-public final class ProcessRunner: ProcessRunning, @unchecked Sendable {
+final class ProcessRunner: ProcessRunning, @unchecked Sendable {
     private let activeProcesses = ActiveProcessRegistry()
 
-    public init() {}
+    init() {}
 
-    public func run(executablePath: String, arguments: [String]) async -> ProcessResult {
+    func run(executablePath: String, arguments: [String]) async -> ProcessResult {
         return await run(
             executablePath: executablePath,
             arguments: arguments,
@@ -47,7 +47,7 @@ public final class ProcessRunner: ProcessRunning, @unchecked Sendable {
         )
     }
 
-    public func run(
+    func run(
         executablePath: String,
         arguments: [String],
         environment: [String: String]?

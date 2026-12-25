@@ -1,4 +1,3 @@
-import ADBuddyCore
 
 enum DeepLinkLaunchFeedback: Equatable {
     case success(AndroidDeepLink, deviceName: String)

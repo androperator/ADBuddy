@@ -1,4 +1,3 @@
-import ADBuddyCore
 import Foundation
 
 extension EmulatorHardwareProfile {

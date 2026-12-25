@@ -83,8 +83,8 @@ Read `docs/logcat.md` before planning or changing Logcat behavior.
 Start non-trivial code in focused files and directories:
 
 ```text
-Sources/ADBuddyCore/  shared SDK, process, device, media, and preference services
 Sources/ADBuddy/
+  Core/              the adbuddy command, its typed answers, SDK discovery, preferences
   App/               app entry point and scene declarations
   Views/             SwiftUI presentation and narrow AppKit bridges
   Models/            GUI and Logcat value types
