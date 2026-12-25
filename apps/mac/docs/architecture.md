@@ -88,7 +88,7 @@ DeviceStore discovery by serial -> LogcatWindowView -> LogcatStore
 DeviceStore changes -> EmulatorStore -> which emulators run
 EmulatorStore -> CommandLineTool -> bundled adbuddy avds -> AVDs, their leases and disk use
 EmulatorStore -> CommandLineTool -> bundled adbuddy emulator and lease recover -> standalone Emulator window
-DroidSimStore -> DroidSimService -> android-cli apksim -> app window and ADB endpoint
+DroidSimStore -> CommandLineTool -> bundled adbuddy droidsim and capabilities -> app window and ADB endpoint
 DeviceStore -> CommandLineTool -> bundled adbuddy app, open-link and device -> app actions, links, settings and details
 APKInstallationStore -> CommandLineTool -> bundled adbuddy install -> one run for each device
 LogcatStore -> LogcatService -> StreamingProcessRunner -> adb logcat
@@ -221,19 +221,19 @@ so open menu hierarchies and the main-window device presentation remain stable.
 ## DroidSim units
 
 DroidSim runs one Android app as one macOS process with one window.
-`DroidSimLocator` offers it only on Apple silicon with an executable
-`~/.android/bin/android-cli` and an installed `apksim` pack under
-`~/.android/cli/packs`. The pack check avoids triggering a download.
+`DroidSimStore` asks `adbuddy capabilities` whether this Mac can do that, and
+`adbuddy droidsim profiles` for the device profiles. `APKInstallationSheet` offers
+DroidSim beside connected devices. The command finds DroidSim, names the instances,
+chooses the ports and never starts a download. See [its guide](../../../docs/cli.md#droidsim).
 
-`DroidSimService` runs `android-cli apksim -- …` with `ANDROID_CLI_APKSIM=1`.
-Opening an app starts two processes: the app window, and `adbd --instance NAME`,
-which registers the unit with the ADB server. Instances are named
-`adbuddy-<package>-<profile>`, so each pair keeps its own data and does not touch
-instances created elsewhere. DroidSim does not stop a second engine from using a
-live instance, so the service checks `ctl NAME ping` before opening.
+One `adbuddy droidsim open` runs for each window that was opened here, until the window
+closes. Its last answer says why the app ended. The app decides by the error's `code` and
+never by its text. A failure after the person chose Stop is not shown. When ADBuddy
+quits, the command's input closes; it ends and the window stays. `adbuddy droidsim stop`
+also closes windows that were opened before ADBuddy was relaunched. If a window closes
+while ADBuddy is not running, its unit stays listed until it is stopped.
 
-Units appear as `emulator-<port>` serials. `DroidSimPort` assigns ports from
-5585 down, because Android Emulators and scripts use the range from 5554 up. The `adbuddy` command recognizes them by
+Units appear as `emulator-<port>` serials. The `adbuddy` command recognizes them by
 `device:droidsim` in `adb devices -l` and reads
 `ro.droidsim.instance` instead of calling the emulator console, which DroidSim
 does not have. `AndroidDevice.supportsSystemActions` is false for units and
@@ -241,17 +241,7 @@ gates every control that relies on Android system services: on units, `monkey` a
 `service` are missing, theme changes are ignored, `pm clear` and `uninstall`
 hang while the app runs, and `am start` reopens the app with a phone profile.
 ADB reports a generic phone's screen and language for every profile, so device
-details read the live screen from `ctl NAME display` and omit the language.
-The `adbuddy` command captures with DroidSim's `screenshot` command because `screencap` is
-also missing.
-
-Stopping runs `ctl NAME quit`, then sends SIGTERM to that instance's `adbd`
-process, found through `/bin/ps`; quitting the app alone leaves the unit listed.
-The same lookup cleans up after a closed window, and works for units opened
-before ADBuddy was relaunched. `DroidSimStore` owns the available
-profiles, open instances, and feedback; `APKInstallationSheet` offers DroidSim
-beside connected devices. If a window closes while ADBuddy is not running, its
-unit stays listed until it is stopped.
+details have the window's live screen and no language.
 
 ## Screenshots
 
