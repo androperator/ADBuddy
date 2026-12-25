@@ -56,7 +56,7 @@ uses it. The pull request that switches the app over also deletes the app's own 
 
 `VERSION` at the repository root is the Mac app's version, and tags such as `v1.0.3`
 are Mac app releases. The command-line tool's version is in `Cargo.toml`, and its tags look
-like `cli-v0.1.0-dev.1`. [`packaging`](../packaging) turns it into npm packages and plain
+like `cli-v0.1.0-dev.1` or `cli-v0.1.0`. [`packaging`](../packaging) turns it into npm packages and plain
 downloads.
 
 ## More
