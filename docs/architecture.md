@@ -29,6 +29,10 @@ account's `.android/avd`, but it cannot know of others that are in use.
 Anything that runs a release build to check it has to set all three, as `scripts/check_cli.sh`
 does.
 
+A person can take a long time to answer, and another emulator can get the same serial meanwhile.
+So the Mac app names a device by its serial and its connection (`--transport-id`), in one place in
+`CommandLineTool`. The command checks both right before it does anything, so the app does not.
+
 The lease files are shared with `@androperator/emulator` 0.4, so their fields, folder
 and lock cannot change while anyone still uses that. The tests in `crates/lease` run
 both against the same files.

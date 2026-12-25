@@ -9,14 +9,12 @@ final class DeviceMirrorStore {
     @ObservationIgnored private var processIdentifiers: [String: Int32] = [:]
     @ObservationIgnored private var isShuttingDown = false
     private let backend: any DeviceMirroring
-    private let deviceList: any DeviceListing
     private let activate: (Int32) -> Void
     private let askAboutLease: (String, String) -> LeasedDeviceChoice
     private let reportFailure: (String) -> Void
 
     init(
         backend: any DeviceMirroring = CommandLineTool(),
-        deviceList: any DeviceListing = CommandLineTool(),
         activate: @escaping (Int32) -> Void = { pid in
             NSRunningApplication(processIdentifier: pid)?.activate(options: [])
         },
@@ -36,7 +34,6 @@ final class DeviceMirrorStore {
         }
     ) {
         self.backend = backend
-        self.deviceList = deviceList
         self.activate = activate
         self.askAboutLease = askAboutLease
         self.reportFailure = reportFailure
@@ -54,11 +51,11 @@ final class DeviceMirrorStore {
         }
         activeSerials.insert(device.serial)
         AppLogger.mirroring.info("Opening device mirror")
-        tasks[device.serial] = Task { [weak self, backend, deviceList] in
+        tasks[device.serial] = Task { [weak self, backend] in
             var access = DeviceAccess.control
             var result = MirrorResult.success(())
             while true {
-                result = await backend.mirror(device: device.serial, sdk: sdk, access: access) { [weak self] pid in
+                result = await backend.mirror(device: device, sdk: sdk, access: access) { [weak self] pid in
                     self?.processIdentifiers[device.serial] = pid
                 }
                 guard let self, !isShuttingDown else { return }
@@ -71,11 +68,6 @@ final class DeviceMirrorStore {
                     finish(device)
                     return
                 }
-                if let problem = await deviceList.problem(with: device, sdk: sdk) {
-                    result = .failure(problem)
-                    break
-                }
-                guard !isShuttingDown else { return }
             }
             guard let self else { return }
             finish(device)

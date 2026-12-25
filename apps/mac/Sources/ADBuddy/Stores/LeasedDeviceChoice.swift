@@ -28,24 +28,18 @@ enum LeasedDeviceChoice {
 /// Asks the person whether to go on with a device that somebody else may be using.
 @MainActor
 struct LeaseQuestion {
-    /// Lists the devices once more, as the question can be open for long.
-    var deviceList: any DeviceListing = CommandLineTool()
     /// The device's name, and why it was refused.
     let continues: (String, String) -> Bool
 
     /// Nil if the person chose not to disturb whoever has the device.
-    ///
-    /// The answer is only about this device.
     func asking<Value>(
         about device: AndroidDevice,
-        sdk: AndroidSDK,
         while isWanted: () -> Bool = { true },
         _ action: @MainActor (_ despiteLease: Bool) async -> Result<Value, CommandLineToolError>
     ) async -> Result<Value, CommandLineToolError>? {
         let result = await action(false)
         guard case let .failure(error) = result, error.isAboutLease, !Task.isCancelled, isWanted() else { return result }
         guard continues(device.displayName, error.message) else { return nil }
-        if let problem = await deviceList.problem(with: device, sdk: sdk) { return .failure(problem) }
         return isWanted() && !Task.isCancelled ? await action(true) : result
     }
 }

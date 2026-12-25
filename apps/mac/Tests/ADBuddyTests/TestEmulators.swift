@@ -90,8 +90,8 @@ final class TestEmulators: EmulatorControlling, @unchecked Sendable {
         return lock.withLock { changeAnswer }
     }
 
-    func stopEmulator(serial: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError> {
-        await change(.stop(serial))
+    func stopEmulator(_ name: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError> {
+        await change(.stop(name))
     }
 
     func deleteEmulator(_ name: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError> {

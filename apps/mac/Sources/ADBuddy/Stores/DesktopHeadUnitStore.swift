@@ -50,8 +50,8 @@ final class DesktopHeadUnitStore {
         isChecking = false
     }
 
-    /// Looks at the SDK and the selected device. Unless `clearMessage`, an earlier message stays.
-    func check(sdk: AndroidSDK?, clearMessage: Bool = true) async {
+    /// Looks at the SDK and the selected device, if it is there. Unless `clearMessage`, an earlier message stays.
+    func check(_ device: AndroidDevice?, sdk: AndroidSDK?, clearMessage: Bool = true) async {
         guard activeSerial == nil, !isInstalling else { return }
         forgetCheck()
         app = nil
@@ -67,13 +67,13 @@ final class DesktopHeadUnitStore {
         let id = checkID
         isChecking = true
         defer { if checkID == id { isChecking = false } }
-        let result = await backend.headUnitStatus(device: selectedSerial.isEmpty ? nil : selectedSerial, sdk: sdk)
+        let result = await backend.headUnitStatus(device: device, sdk: sdk)
         guard checkID == id, !Task.isCancelled else { return }
         switch result {
         case let .success(status): use(status)
         case let .failure(error):
             message = message ?? error.message
-            guard !selectedSerial.isEmpty else { return }
+            guard device != nil else { return }
             // The device may be the problem, and the SDK can be asked about without it.
             let sdkOnly = await backend.headUnitStatus(device: nil, sdk: sdk)
             guard checkID == id, !Task.isCancelled, case let .success(status) = sdkOnly else { return }
@@ -87,7 +87,7 @@ final class DesktopHeadUnitStore {
     }
 
     /// Only once the person has accepted the licenses.
-    func installAcceptingLicenses(sdk: AndroidSDK?, javaHome: String) {
+    func installAcceptingLicenses(checking device: AndroidDevice?, sdk: AndroidSDK?, javaHome: String) {
         guard !isInstalling, activeSerial == nil, !isShuttingDown else { return }
         message = nil
         guard let sdk else { return message = Self.noSDK }
@@ -102,7 +102,7 @@ final class DesktopHeadUnitStore {
             case .success:
                 AppLogger.emulator.info("Installed the Desktop Head Unit")
                 isInstalled = true
-                await check(sdk: sdk)
+                await check(device, sdk: sdk)
             case let .failure(error):
                 message = error.message
             }
@@ -116,9 +116,9 @@ final class DesktopHeadUnitStore {
         Task {
             defer { isOpening = false }
             let result = await leaseQuestion.asking(
-                about: device, sdk: sdk, while: { !isShuttingDown }
+                about: device, while: { !isShuttingDown }
             ) { [backend] despiteLease in
-                await backend.open(page, onDevice: device.serial, sdk: sdk, despiteLease: despiteLease)
+                await backend.open(page, on: device, sdk: sdk, despiteLease: despiteLease)
             }
             guard selectedSerial == device.serial else { return }
             if case let .failure(error) = result { message = error.message }
@@ -145,7 +145,7 @@ final class DesktopHeadUnitStore {
 
     /// Returns once the head unit is closed, with what the person should know.
     private func run(on device: AndroidDevice, sdk: AndroidSDK) async -> String? {
-        switch await backend.headUnitStatus(device: device.serial, sdk: sdk) {
+        switch await backend.headUnitStatus(device: device, sdk: sdk) {
         case let .failure(error): return Task.isCancelled ? nil : error.message
         case let .success(status):
             use(status)
@@ -156,9 +156,9 @@ final class DesktopHeadUnitStore {
         }
         AppLogger.emulator.info("Starting the Desktop Head Unit")
         let result = await leaseQuestion.asking(
-            about: device, sdk: sdk, while: { !isShuttingDown }
+            about: device, while: { !isShuttingDown }
         ) { [backend] despiteLease in
-            await backend.runHeadUnit(device: device.serial, sdk: sdk, despiteLease: despiteLease) { [weak self] in
+            await backend.runHeadUnit(device: device, sdk: sdk, despiteLease: despiteLease) { [weak self] in
                 self?.hasStarted = true
             }
         }

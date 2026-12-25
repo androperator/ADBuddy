@@ -9,7 +9,7 @@ final class DesktopHeadUnitTests: XCTestCase {
     private var questions: [String] = []
 
     private func store(continuing: Bool? = nil) -> DesktopHeadUnitStore {
-        DesktopHeadUnitStore(backend: backend, leaseQuestion: LeaseQuestion(deviceList: TestDeviceList([device()])) { [unowned self] name, reason in
+        DesktopHeadUnitStore(backend: backend, leaseQuestion: LeaseQuestion { [unowned self] name, reason in
             questions.append("\(name): \(reason)")
             if continuing == nil { XCTFail("Nobody should be asked") }
             return continuing ?? false
@@ -55,10 +55,10 @@ final class DesktopHeadUnitTests: XCTestCase {
 
     func testChecksTheSelectedDevice() async {
         let store = store()
-        await store.check(sdk: sdk)
+        await store.check(nil, sdk: sdk)
         XCTAssertEqual(store.isInstalled, true)
         store.selectDevice("phone")
-        await store.check(sdk: sdk)
+        await store.check(device(), sdk: sdk)
         XCTAssertEqual(store.app, backend.ready.androidAuto)
         XCTAssertEqual(backend.calls, [.status(nil), .status("phone")])
         // What another device had says nothing about this one.
@@ -71,7 +71,7 @@ final class DesktopHeadUnitTests: XCTestCase {
         let store = store()
         store.selectDevice("one")
         backend.holds = true
-        let check = Task { await store.check(sdk: sdk) }
+        let check = Task { await store.check(device("one"), sdk: sdk) }
         await wait { backend.calls.count == 1 }
         XCTAssertTrue(store.isChecking)
         store.selectDevice("two")
@@ -84,7 +84,7 @@ final class DesktopHeadUnitTests: XCTestCase {
 
     func testACanceledCheckLeavesNothingBehind() async {
         let store = store()
-        let check = Task { await store.check(sdk: sdk) }
+        let check = Task { await store.check(nil, sdk: sdk) }
         check.cancel()
         await check.value
         XCTAssertFalse(store.isChecking)
@@ -98,12 +98,12 @@ final class DesktopHeadUnitTests: XCTestCase {
         XCTAssertEqual(store.message?.contains("Android SDK"), true)
         let first = store.message
         backend.status = .failure(.init(code: "ADB_FAILED", message: "ADB failed."))
-        await store.check(sdk: sdk, clearMessage: false)
+        await store.check(nil, sdk: sdk, clearMessage: false)
         XCTAssertEqual(store.message, first)
-        await store.check(sdk: sdk)
+        await store.check(nil, sdk: sdk)
         XCTAssertEqual(store.message, "ADB failed.")
         XCTAssertFalse(store.isChecking)
-        await store.check(sdk: nil)
+        await store.check(nil, sdk: nil)
         XCTAssertEqual(store.message, first)
         XCTAssertNil(store.isInstalled)
     }
@@ -114,7 +114,7 @@ final class DesktopHeadUnitTests: XCTestCase {
             backend.statusWithoutDevice = .success(.init(installed: installed))
             backend.status = .failure(.init(code: "ADB_FAILED", message: "ADB failed."))
             store.selectDevice("phone")
-            await store.check(sdk: sdk)
+            await store.check(device(), sdk: sdk)
             XCTAssertEqual(store.isInstalled, installed)
             XCTAssertEqual(store.message, "ADB failed.")
             XCTAssertNil(store.app)
@@ -122,10 +122,10 @@ final class DesktopHeadUnitTests: XCTestCase {
         // Not even if nothing can be asked right after a download.
         let store = store()
         backend.statusWithoutDevice = .success(.init(installed: false))
-        await store.check(sdk: sdk)
+        await store.check(device(), sdk: sdk)
         XCTAssertEqual(store.isInstalled, false)
         backend.statusWithoutDevice = backend.status
-        store.installAcceptingLicenses(sdk: sdk, javaHome: "")
+        store.installAcceptingLicenses(checking: nil, sdk: sdk, javaHome: "")
         await wait { store.message != nil }
         XCTAssertEqual(store.isInstalled, true)
     }
@@ -162,7 +162,7 @@ final class DesktopHeadUnitTests: XCTestCase {
 
     func testInstallsAndThenChecks() async {
         let store = store()
-        store.installAcceptingLicenses(sdk: sdk, javaHome: "/java")
+        store.installAcceptingLicenses(checking: nil, sdk: sdk, javaHome: "/java")
         XCTAssertTrue(store.isInstalling)
         store.start(device: device(), sdk: sdk)
         XCTAssertNil(store.activeSerial, "It is not installed yet")
@@ -171,7 +171,7 @@ final class DesktopHeadUnitTests: XCTestCase {
         XCTAssertFalse(store.isInstalling)
 
         backend.changes = [.failure(.init(code: "HEAD_UNIT_NOT_INSTALLED", message: "No network."))]
-        store.installAcceptingLicenses(sdk: sdk, javaHome: "")
+        store.installAcceptingLicenses(checking: nil, sdk: sdk, javaHome: "")
         await wait { !store.isInstalling }
         XCTAssertEqual(store.message, "No network.")
     }
@@ -184,7 +184,7 @@ final class DesktopHeadUnitTests: XCTestCase {
         store.selectDevice("other")
         XCTAssertEqual(store.selectedSerial, "phone")
         store.start(device: device("other"), sdk: sdk)
-        await store.check(sdk: sdk)
+        await store.check(device("other"), sdk: sdk)
         XCTAssertEqual(backend.calls, [.status("phone"), .run("phone", despiteLease: false)])
         backend.end = .success("A port is still open.")
         await wait { store.activeSerial == nil }
@@ -268,7 +268,7 @@ final class DesktopHeadUnitTests: XCTestCase {
         XCTAssertNil(running.activeSerial)
         backend.calls = []
         running.start(device: device(), sdk: sdk)
-        running.installAcceptingLicenses(sdk: sdk, javaHome: "")
+        running.installAcceptingLicenses(checking: nil, sdk: sdk, javaHome: "")
         XCTAssertNil(running.activeSerial)
         XCTAssertFalse(running.isInstalling)
         XCTAssertTrue(backend.calls.isEmpty)
@@ -299,10 +299,10 @@ private final class FakeAndroidAuto: AndroidAutoRunning {
     var end: Result<String?, CommandLineToolError>?
     var endWhenCanceled: Result<String?, CommandLineToolError> = .success(nil)
 
-    func headUnitStatus(device serial: String?, sdk: AndroidSDK) async -> Result<HeadUnitStatus, CommandLineToolError> {
-        calls.append(.status(serial))
+    func headUnitStatus(device: AndroidDevice?, sdk: AndroidSDK) async -> Result<HeadUnitStatus, CommandLineToolError> {
+        calls.append(.status(device?.serial))
         while holds { try? await Task.sleep(for: .milliseconds(1)) }
-        return serial == nil ? statusWithoutDevice ?? status : status
+        return device == nil ? statusWithoutDevice ?? status : status
     }
 
     func installHeadUnitAcceptingLicenses(with tools: EmulatorToolchain) async -> Result<Void, CommandLineToolError> {
@@ -311,18 +311,18 @@ private final class FakeAndroidAuto: AndroidAutoRunning {
     }
 
     func open(
-        _ page: AndroidAutoPage, onDevice serial: String, sdk: AndroidSDK, despiteLease: Bool
+        _ page: AndroidAutoPage, on device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool
     ) async -> Result<Void, CommandLineToolError> {
-        calls.append(.open(page, serial, despiteLease: despiteLease))
+        calls.append(.open(page, device.serial, despiteLease: despiteLease))
         while holds { try? await Task.sleep(for: .milliseconds(1)) }
         if let leaseRefusal, !despiteLease { return .failure(leaseRefusal) }
         return changes.isEmpty ? .success(()) : changes.removeFirst()
     }
 
     func runHeadUnit(
-        device serial: String, sdk: AndroidSDK, despiteLease: Bool, onStarted: @escaping @MainActor @Sendable () -> Void
+        device: AndroidDevice, sdk: AndroidSDK, despiteLease: Bool, onStarted: @escaping @MainActor @Sendable () -> Void
     ) async -> Result<String?, CommandLineToolError> {
-        calls.append(.run(serial, despiteLease: despiteLease))
+        calls.append(.run(device.serial, despiteLease: despiteLease))
         if let leaseRefusal, !despiteLease { return .failure(leaseRefusal) }
         if startsBeforeEnd { onStarted() }
         isRunning = true

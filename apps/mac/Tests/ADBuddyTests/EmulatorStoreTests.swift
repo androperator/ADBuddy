@@ -275,7 +275,7 @@ final class EmulatorStoreTests: XCTestCase {
         try await wait { store.feedback?.isSuccess == false }
         XCTAssertEqual(store.feedback, .failure(.blocked("It is leased.")))
         XCTAssertEqual(store.virtualDevices.first?.status, .running(running))
-        XCTAssertEqual(emulators.calls, [.stop("emulator-5554")])
+        XCTAssertEqual(emulators.calls, [.stop("Pixel")])
     }
 
     func testDeletingRemovesItOnlyIfItWorked() async throws {

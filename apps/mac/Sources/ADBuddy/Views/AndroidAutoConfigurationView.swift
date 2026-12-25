@@ -30,15 +30,15 @@ struct AndroidAutoConfigurationView: View {
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
         }
-        .task(id: serial) {
-            await store.check(sdk: devices.resolvedSDK, clearMessage: false)
+        .task(id: device?.id) {
+            await store.check(device, sdk: devices.resolvedSDK, clearMessage: false)
         }
         .task {
             if serial.isEmpty { store.selectDevice(availableDevices.first?.serial ?? "") }
         }
         .alert("Download the Desktop Head Unit?", isPresented: $asksAboutLicenses) {
             Button("Accept and Download") {
-                store.installAcceptingLicenses(sdk: devices.resolvedSDK, javaHome: preferences.emulatorJavaHome)
+                store.installAcceptingLicenses(checking: device, sdk: devices.resolvedSDK, javaHome: preferences.emulatorJavaHome)
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -57,7 +57,7 @@ struct AndroidAutoConfigurationView: View {
 
     private func recheckOnFocus() {
         guard canCheck else { return }
-        Task { await store.check(sdk: devices.resolvedSDK, clearMessage: false) }
+        Task { await store.check(device, sdk: devices.resolvedSDK, clearMessage: false) }
     }
 
     private var configuration: some View {
@@ -148,7 +148,7 @@ struct AndroidAutoConfigurationView: View {
                 ProgressView("Downloading the Desktop Head Unit…").controlSize(.small)
             } else if store.activeSerial == nil {
                 Button(store.connectionEnded ? "Check Device" : "Check Again") {
-                    Task { await store.check(sdk: devices.resolvedSDK) }
+                    Task { await store.check(device, sdk: devices.resolvedSDK) }
                 }.disabled(!canCheck)
             }
             Spacer()

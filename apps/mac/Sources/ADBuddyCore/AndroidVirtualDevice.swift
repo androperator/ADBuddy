@@ -78,7 +78,7 @@ public protocol EmulatorControlling: Sendable {
         _ name: String, mode: AndroidEmulatorStartMode, sdk: AndroidSDK, customized: AndroidSDK?
     ) async -> Result<String, CommandLineToolError>
     /// Returns once it is gone.
-    func stopEmulator(serial: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError>
+    func stopEmulator(_ name: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError>
     func deleteEmulator(_ name: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError>
     /// Ends whatever an expired lease or unfinished start left behind. Refused if it is in use.
     func clearLease(of name: String, sdk: AndroidSDK) async -> Result<Void, CommandLineToolError>

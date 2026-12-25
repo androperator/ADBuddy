@@ -76,8 +76,7 @@ final class DeviceMirrorStoreTests: XCTestCase {
             backend.leaseRefusal = .init(code: "LEASE_HELD", message: "one is leased for tests.")
             var questions: [String] = []
             var failures: [String] = []
-            let list = TestDeviceList([device("one")])
-            let store = DeviceMirrorStore(backend: backend, deviceList: list, askAboutLease: { name, reason in
+            let store = DeviceMirrorStore(backend: backend, askAboutLease: { name, reason in
                 questions.append("\(name): \(reason)")
                 return choice
             }, reportFailure: { failures.append($0) })
@@ -89,21 +88,6 @@ final class DeviceMirrorStoreTests: XCTestCase {
             XCTAssertEqual(questions, ["Phone one: one is leased for tests."])
             XCTAssertTrue(failures.isEmpty)
         }
-    }
-
-    func testMirrorsNoOtherDeviceThanTheOneThatWasAskedAbout() async {
-        let backend = FakeMirrorBackend()
-        backend.leaseRefusal = .init(code: "LEASE_HELD", message: "one is leased for tests.")
-        var failures: [String] = []
-        let store = DeviceMirrorStore(
-            backend: backend, deviceList: TestDeviceList([]), askAboutLease: { _, _ in .continueAnyway },
-            reportFailure: { failures.append($0) }
-        )
-        store.open(device: device("one"), sdk: sdk)
-        await wait { failures.count == 1 }
-        XCTAssertEqual(backend.accesses, [.control])
-        XCTAssertTrue(failures[0].contains("disconnected or replaced"))
-        XCTAssertTrue(store.activeSerials.isEmpty)
     }
 
     func testAsksOnlyOnceAndOnlyAboutLeases() async {
@@ -158,13 +142,13 @@ private final class FakeMirrorBackend: DeviceMirroring {
     var leaseRefusal: CommandLineToolError?
     var failure: CommandLineToolError?
 
-    func mirror(device serial: String, sdk: AndroidSDK, access: DeviceAccess,
+    func mirror(device: AndroidDevice, sdk: AndroidSDK, access: DeviceAccess,
                 onStarted: @escaping @MainActor @Sendable (Int32) -> Void) async -> MirrorResult {
-        starts.append(serial)
+        starts.append(device.serial)
         accesses.append(access)
         if access == .control, let leaseRefusal { return .failure(leaseRefusal) }
         onStarted(42)
-        while !finished.contains(serial), !Task.isCancelled {
+        while !finished.contains(device.serial), !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(1))
         }
         return failure.map { .failure($0) } ?? .success(())

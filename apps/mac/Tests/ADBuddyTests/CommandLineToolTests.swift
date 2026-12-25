@@ -18,22 +18,27 @@ final class CommandLineToolTests: XCTestCase {
         try? FileManager.default.removeItem(at: folder)
     }
 
+    private static func device(_ serial: String, transportID: String? = "7") -> AndroidDevice {
+        .init(serial: serial, displayName: serial, connectionState: .connected, kind: .physical, model: nil, product: nil,
+              deviceCodeName: nil, transportID: transportID)
+    }
+
     // MARK: One list
 
     func testReadsEveryKindOfDevice() async throws {
         try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/devices.json""#)
 
-        let devices = try await tool.devices(sdk: sdk).get()
+        let devices = try await list().get()
 
         XCTAssertEqual(devices, Self.contractDevices)
         XCTAssertEqual(devices.map(\.isUsable), [true, false, true, false, true])
         XCTAssertEqual(devices.map(\.supportsSystemActions), [true, false, true, false, false])
-        XCTAssertEqual(try text("arguments"), "devices\n--sdk\n/my sdk\n")
+        XCTAssertEqual(try text("arguments"), "devices\n--sdk\n/my sdk\n--watch\n")
     }
 
     func testAFailureKeepsWhatADBSaid() async throws {
         try write(#"cat "$contract/devices-failed.json"; exit 1"#)
-        let result = await tool.devices(sdk: sdk)
+        let result = try await list()
         XCTAssertEqual(result, .failure(.init(
             code: "ADB_FAILED", message: "adb exited with status 1.\n\ncannot connect to daemon"
         )))
@@ -46,29 +51,22 @@ final class CommandLineToolTests: XCTestCase {
             (#"echo '{"protocolVersion":2,"ok":true,"data":{"devices":[]}}'"#, .otherVersion),
         ] {
             try write(script)
-            let result = await tool.devices(sdk: sdk)
-            XCTAssertEqual(result, .failure(expected), script)
             let updates = await collect(tool.deviceUpdates(sdk: sdk))
             XCTAssertEqual(updates, [.failure(expected)], script)
         }
-        try write(#"echo '{"protocolVersion":1,"ok":true,"data":{}}'"#)
-        let result = await tool.devices(sdk: sdk)
-        XCTAssertEqual(result, .failure(.stopped))
     }
 
     func testUnknownFieldsKindsAndStatesAreAccepted() async throws {
         try write(#"""
-        echo '{"protocolVersion":1,"ok":true,"new":1,"data":{"devices":[{"serial":"X","adbState":"dancing","state":"new",
-        "kind":"toaster","name":"Toaster","model":null,"product":null,"device":null,"transportId":null,"avd":null,"droidsim":null}]}}'
+        echo '{"protocolVersion":1,"ok":true,"new":1,"data":{"devices":[{"serial":"X","adbState":"dancing","state":"new",'\
+        '"kind":"toaster","name":"Toaster","model":null,"product":null,"device":null,"transportId":null,"avd":null,"droidsim":null}]}}'
         """#)
-        let device = try await tool.devices(sdk: sdk).get().first
+        let device = try await list().get().first
         XCTAssertEqual(device?.kind, .physical)
         XCTAssertEqual(device?.connectionState, .unknown("dancing"))
     }
 
     func testAMissingProgramSaysHowToRepairTheApp() async {
-        let result = await tool.devices(sdk: sdk)
-        XCTAssertEqual(result, .failure(.missing))
         let updates = await collect(tool.deviceUpdates(sdk: sdk))
         XCTAssertEqual(updates, [.failure(.missing)])
     }
@@ -91,6 +89,7 @@ final class CommandLineToolTests: XCTestCase {
         screenshot
         --sdk=/my sdk
         --device=-S 1
+        --transport-id=7
         --folder=/my shots
         --frame
         --original
@@ -109,7 +108,7 @@ final class CommandLineToolTests: XCTestCase {
         let output = try await screenshot().get()
 
         XCTAssertEqual(output, .init(primaryFileURL: URL(fileURLWithPath: "/a.png"), originalFileURL: nil))
-        XCTAssertEqual(try text("arguments"), "screenshot\n--sdk=/my sdk\n--device=-S 1\n--folder=/my shots\n")
+        XCTAssertEqual(try text("arguments"), "screenshot\n--sdk=/my sdk\n--device=-S 1\n--transport-id=7\n--folder=/my shots\n")
     }
 
     func testAScreenshotWithoutAnAnswerIsAFailure() async throws {
@@ -139,7 +138,7 @@ final class CommandLineToolTests: XCTestCase {
         output: ScreenshotOutputOptions = .standard
     ) async -> ScreenshotResult {
         await tool.screenshot(
-            ofDevice: "-S 1", sdk: sdk, in: URL(fileURLWithPath: "/my shots"), framing: framing, output: output
+            ofDevice: Self.device("-S 1"), sdk: sdk, in: URL(fileURLWithPath: "/my shots"), framing: framing, output: output
         )
     }
 
@@ -235,7 +234,7 @@ final class CommandLineToolTests: XCTestCase {
         _ tool: CommandLineTool, _ sdk: AndroidSDK, _ access: DeviceAccess = .control
     ) async -> (started: [Int32], result: MirrorResult) {
         var started: [Int32] = []
-        let result = await tool.mirror(device: "-S 1", sdk: sdk, access: access) { started.append($0) }
+        let result = await tool.mirror(device: Self.device("-S 1"), sdk: sdk, access: access) { started.append($0) }
         return (started, result)
     }
 
@@ -247,7 +246,7 @@ final class CommandLineToolTests: XCTestCase {
             let (started, result) = await Self.mirror(tool, sdk, access)
             XCTAssertEqual(started, [4711])
             XCTAssertNoThrow(try result.get())
-            XCTAssertEqual(try text("arguments"), "mirror\n--sdk=/my sdk\n--device=-S 1\n\(option)")
+            XCTAssertEqual(try text("arguments"), "mirror\n--sdk=/my sdk\n--device=-S 1\n--transport-id=7\n\(option)")
         }
     }
 
@@ -306,7 +305,7 @@ final class CommandLineToolTests: XCTestCase {
         access: DeviceAccess = .control
     ) -> ScreenRecordingRequest {
         ScreenRecordingRequest(
-            serial: "-S 1", sdk: sdk, folder: URL(fileURLWithPath: "/my shots"),
+            device: Self.device("-S 1"), sdk: sdk, folder: URL(fileURLWithPath: "/my shots"),
             options: .init(bitRateMegabitsPerSecond: 12, resolution: .fiftyPercent, showsTaps: taps),
             framing: frame, access: access
         )
@@ -352,7 +351,7 @@ final class CommandLineToolTests: XCTestCase {
             XCTAssertEqual(output.savedFileURLs.count, 3)
             XCTAssertEqual(output.warning, Self.endedEarly + " "
                 + "Pixel-9_2026-12-25_093005_042_02.mp4: The clip has no frame: adbuddy-media stopped without an answer.")
-            XCTAssertEqual(try text("arguments"), "record\n--sdk=/my sdk\n--device=-S 1\n--folder=/my shots\n"
+            XCTAssertEqual(try text("arguments"), "record\n--sdk=/my sdk\n--device=-S 1\n--transport-id=7\n--folder=/my shots\n"
                 + "--bit-rate=12\n--scale=50\n" + options)
         }
     }
@@ -462,8 +461,8 @@ final class CommandLineToolTests: XCTestCase {
         let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
         let answer = #"printf '%s\n' "$@" >"$folder/arguments"; echo '{"protocolVersion":1,"#
         try write(answer + #""ok":true,"data":{}}'"#)
-        try await tool.stopEmulator(serial: "-S", sdk: sdk).get()
-        XCTAssertEqual(try text("arguments"), "emulator\nstop\n--sdk=/sdk\n--device=-S\n")
+        try await tool.stopEmulator("-S", sdk: sdk).get()
+        XCTAssertEqual(try text("arguments"), "emulator\nstop\n--sdk=/sdk\n--\n-S\n")
         try await tool.deleteEmulator("-A", sdk: sdk).get()
         XCTAssertEqual(try text("arguments"), "emulator\ndelete\n--sdk=/sdk\n--\n-A\n")
         try await tool.clearLease(of: "-A", sdk: sdk).get()
@@ -506,7 +505,7 @@ final class CommandLineToolTests: XCTestCase {
         let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
         let long = String(repeating: "x", count: 5_000)
         try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"LEASE_HELD","message":"Held\u2028now.","details":{"holder":{"owner":{"label":"a\u202e\u000ab\#(long)"}}}}}'; exit 1"#)
-        guard case .failure(let error) = await tool.stopEmulator(serial: "S", sdk: sdk) else { return XCTFail("It was stopped") }
+        guard case .failure(let error) = await tool.stopEmulator("S", sdk: sdk) else { return XCTFail("It was stopped") }
         XCTAssertTrue(error.message.hasPrefix("Held now.\n\nIn use by: a bxx"), error.message)
         XCTAssertLessThan(error.message.count, 110)
     }
@@ -515,7 +514,7 @@ final class CommandLineToolTests: XCTestCase {
         let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/adb", source: .androidHome)
         let long = String(repeating: "x", count: 5_000)
         try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"EMULATOR_ALREADY_RUNNING","message":"a\u202eb\u0007c\#(long)","details":{"retryable":true}}}'; exit 1"#)
-        guard case .failure(let error) = await tool.stopEmulator(serial: "S", sdk: sdk) else { return XCTFail("It was stopped") }
+        guard case .failure(let error) = await tool.stopEmulator("S", sdk: sdk) else { return XCTFail("It was stopped") }
         XCTAssertTrue(error.isRetryable)
         XCTAssertTrue(error.message.hasPrefix("a b cxx"))
         XCTAssertEqual(error.message.count, 1_000)
@@ -572,9 +571,9 @@ final class CommandLineToolTests: XCTestCase {
 
     func testAsksForTheHeadUnitAndTheAppOfADevice() async throws {
         try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/head-unit-status.json""#)
-        let status = try await tool.headUnitStatus(device: "-S", sdk: sdk).get()
+        let status = try await tool.headUnitStatus(device: Self.device("-S"), sdk: sdk).get()
         XCTAssertEqual(status, HeadUnitStatus(installed: true, androidAuto: .init(version: "14.2-release", serverRunning: true)))
-        XCTAssertEqual(try text("arguments"), "head-unit\nstatus\n--sdk=/my sdk\n--device=-S\n")
+        XCTAssertEqual(try text("arguments"), "head-unit\nstatus\n--sdk=/my sdk\n--device=-S\n--transport-id=7\n")
 
         try write(#"printf '%s\n' "$@" >"$folder/arguments"; echo '{"protocolVersion":1,"ok":true,"data":{"installed":false,"executable":null,"androidAuto":null}}'"#)
         let without = try await tool.headUnitStatus(device: nil, sdk: sdk).get()
@@ -591,10 +590,10 @@ final class CommandLineToolTests: XCTestCase {
         try await tool.installHeadUnitAcceptingLicenses(with: .init(sdk: sdk, javaHome: "/my java")).get()
         XCTAssertEqual(try text("arguments"), "head-unit\ninstall\n--sdk=/my sdk\n--accept-licenses\n")
         XCTAssertEqual(try text("java"), "java=/my java\n")
-        try await tool.open(.settings, onDevice: "-S", sdk: sdk, despiteLease: false).get()
-        XCTAssertEqual(try text("arguments"), "head-unit\nopen\nsettings\n--sdk=/my sdk\n--device=-S\n")
-        try await tool.open(.store, onDevice: "S", sdk: sdk, despiteLease: true).get()
-        XCTAssertEqual(try text("arguments"), "head-unit\nopen\nstore\n--sdk=/my sdk\n--device=S\n--ignore-lease\n")
+        try await tool.open(.settings, on: Self.device("-S"), sdk: sdk, despiteLease: false).get()
+        XCTAssertEqual(try text("arguments"), "head-unit\nopen\nsettings\n--sdk=/my sdk\n--device=-S\n--transport-id=7\n")
+        try await tool.open(.store, on: Self.device("S"), sdk: sdk, despiteLease: true).get()
+        XCTAssertEqual(try text("arguments"), "head-unit\nopen\nstore\n--sdk=/my sdk\n--device=S\n--transport-id=7\n--ignore-lease\n")
     }
 
     @MainActor
@@ -602,23 +601,23 @@ final class CommandLineToolTests: XCTestCase {
         for (despiteLease, option) in [(false, ""), (true, "--ignore-lease\n")] {
             try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/head-unit.jsonl""#)
             var starts = 0
-            let warning = try await tool.runHeadUnit(device: "-S", sdk: sdk, despiteLease: despiteLease) { starts += 1 }.get()
+            let warning = try await tool.runHeadUnit(device: Self.device("-S"), sdk: sdk, despiteLease: despiteLease) { starts += 1 }.get()
             XCTAssertNil(warning)
             XCTAssertEqual(starts, 1)
-            XCTAssertEqual(try text("arguments"), "head-unit\nstart\n--sdk=/my sdk\n--device=-S\n\(option)")
+            XCTAssertEqual(try text("arguments"), "head-unit\nstart\n--sdk=/my sdk\n--device=-S\n--transport-id=7\n\(option)")
         }
     }
 
     @MainActor
     func testSaysWhatTheHeadUnitLeftBehind() async throws {
         try write(#"echo '{"protocolVersion":1,"ok":true,"data":{"ended":"closed","warning":{"code":"TUNNEL_LEFT","message":"Port 5000 is still open."}}}'"#)
-        let closed = await tool.runHeadUnit(device: "S", sdk: sdk, despiteLease: false) {}
+        let closed = await tool.runHeadUnit(device: Self.device("S"), sdk: sdk, despiteLease: false) {}
         XCTAssertEqual(closed, .success("Port 5000 is still open."))
         try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"HEAD_UNIT_FAILED","message":"It failed.","details":{"output":"no display","warning":"Port 5000 is still open."}}}'; exit 1"#)
-        let failed = await tool.runHeadUnit(device: "S", sdk: sdk, despiteLease: false) {}
+        let failed = await tool.runHeadUnit(device: Self.device("S"), sdk: sdk, despiteLease: false) {}
         XCTAssertEqual(failed, .failure(.init(code: "HEAD_UNIT_FAILED", message: "It failed.\n\nPort 5000 is still open.\n\nno display")))
         try write(#"head -n 1 "$contract/head-unit.jsonl"; exit 3"#)
-        let died = await tool.runHeadUnit(device: "S", sdk: sdk, despiteLease: false) {}
+        let died = await tool.runHeadUnit(device: Self.device("S"), sdk: sdk, despiteLease: false) {}
         XCTAssertEqual(died, .failure(.headUnitStopped))
     }
 
@@ -626,24 +625,24 @@ final class CommandLineToolTests: XCTestCase {
 
     func testReadsWhatADeviceIs() async throws {
         try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/device.json""#)
-        let phone = try await tool.details(of: "-S", sdk: sdk).get()
+        let phone = try await tool.details(of: Self.device("-S"), sdk: sdk).get()
         XCTAssertEqual(phone.displayText, "Android 16 / API 36")
         XCTAssertEqual(phone.screen?.displayText, "1080 × 2424 px · 411 × 923 dp")
         XCTAssertEqual(phone.languageIdentifier, "en-AU")
         XCTAssertEqual(phone.displays, [])
-        XCTAssertEqual(try text("arguments"), "device\nshow\n--sdk=/my sdk\n--device=-S\n")
+        XCTAssertEqual(try text("arguments"), "device\nshow\n--sdk=/my sdk\n--device=-S\n--transport-id=7\n")
 
         try write(#"cat "$contract/device-foldable.json""#)
-        let foldable = try await tool.details(of: "S", sdk: sdk).get()
+        let foldable = try await tool.details(of: Self.device("S"), sdk: sdk).get()
         XCTAssertEqual(foldable.screen?.displayText, "2076 × 2152 px · 852 × 883 dp (display override)")
         XCTAssertEqual(foldable.displays.map(\.id), ["local:0", "local:1"])
         XCTAssertEqual(foldable.displays.last?.screen.displayText, "1080 × 2364 px · 443 × 970 dp")
 
         try write(#"echo '{"protocolVersion":1,"ok":true,"data":{"androidVersion":"9","apiLevel":28,"language":null,"screen":null,"internalDisplays":[]}}'"#)
-        let silent = try await tool.details(of: "S", sdk: sdk).get()
+        let silent = try await tool.details(of: Self.device("S"), sdk: sdk).get()
         XCTAssertEqual(silent, .init(androidVersion: "9", apiLevel: "28"))
         try write("exit 3")
-        let none = await tool.details(of: "S", sdk: sdk)
+        let none = await tool.details(of: Self.device("S"), sdk: sdk)
         XCTAssertEqual(none, .failure(.noDeviceDetails))
     }
 
@@ -654,18 +653,18 @@ final class CommandLineToolTests: XCTestCase {
             (AndroidAppAction.start, "start"), (.forceStop, "stop"), (.restart, "restart"), (.clearData, "clear"),
             (.clearDataAndRestart, "clear --restart"), (.uninstall, "uninstall"),
         ] {
-            let result = await tool.perform(action, on: app, device: "S", sdk: sdk, despiteLease: false)
+            let result = await tool.perform(action, on: app, device: Self.device("S"), sdk: sdk, despiteLease: false)
             XCTAssertEqual(result, .success(app))
-            XCTAssertEqual(try text("arguments"), "app \(words) --sdk=/my sdk --device=S -- com.example ")
+            XCTAssertEqual(try text("arguments"), "app \(words) --sdk=/my sdk --device=S --transport-id=7 -- com.example ")
         }
-        _ = await tool.perform(.start, on: app, device: "S", sdk: sdk, despiteLease: true)
-        XCTAssertEqual(try text("arguments"), "app start --sdk=/my sdk --device=S --ignore-lease -- com.example ")
-        let front = await tool.foregroundApp(on: "S", sdk: sdk)
+        _ = await tool.perform(.start, on: app, device: Self.device("S"), sdk: sdk, despiteLease: true)
+        XCTAssertEqual(try text("arguments"), "app start --sdk=/my sdk --device=S --transport-id=7 --ignore-lease -- com.example ")
+        let front = await tool.foregroundApp(on: Self.device("S"), sdk: sdk)
         XCTAssertEqual(front, .success(app))
-        XCTAssertEqual(try text("arguments"), "app current --sdk=/my sdk --device=S ")
+        XCTAssertEqual(try text("arguments"), "app current --sdk=/my sdk --device=S --transport-id=7 ")
 
         try write(#"cat "$contract/app-failed.json"; exit 1"#)
-        let failed = await tool.perform(.clearDataAndRestart, on: app, device: "S", sdk: sdk, despiteLease: false)
+        let failed = await tool.perform(.clearDataAndRestart, on: app, device: Self.device("S"), sdk: sdk, despiteLease: false)
         XCTAssertEqual(failed, .failure(.init(code: "APP_ACTION_FAILED", message: """
         com.example on PHONE1 could not be started.
 
@@ -674,19 +673,32 @@ final class CommandLineToolTests: XCTestCase {
         ** No activities found to run, monkey aborted.
         """)))
         try write("exit 3")
-        let died = await tool.perform(.start, on: app, device: "S", sdk: sdk, despiteLease: false)
+        let died = await tool.perform(.start, on: app, device: Self.device("S"), sdk: sdk, despiteLease: false)
         XCTAssertEqual(died, .failure(.deviceCommandStopped))
-        let unknown = await tool.foregroundApp(on: "S", sdk: sdk)
+        let unknown = await tool.foregroundApp(on: Self.device("S"), sdk: sdk)
         XCTAssertEqual(unknown, .failure(.noForegroundApp))
+    }
+
+    func testAReplacedDeviceIsToBeChosenAgain() async throws {
+        try write(#"echo '{"protocolVersion":1,"ok":false,"error":{"code":"DEVICE_REPLACED","message":"S is another device now.","details":{"serial":"S","transportIds":["8"]}}}'; exit 1"#)
+        let app = AndroidForegroundApplication(packageID: "com.example")
+        let result = await tool.perform(.uninstall, on: app, device: Self.device("S"), sdk: sdk, despiteLease: true)
+        XCTAssertEqual(result, .failure(.init(
+            code: "DEVICE_REPLACED", message: "S is another device now.\n\nChoose the device again."
+        )))
+        // An adb that says nothing about connections still works.
+        try write(#"printf '%s ' "$@" >"$folder/arguments"; cat "$contract/app.json""#)
+        _ = await tool.foregroundApp(on: Self.device("S", transportID: nil), sdk: sdk)
+        XCTAssertEqual(try text("arguments"), "app current --sdk=/my sdk --device=S ")
     }
 
     func testOpensLinks() async throws {
         try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/open-link.json""#)
         let link = try XCTUnwrap(AndroidDeepLink(uri: "https://a.example/?x=1&y=2", targetPackageID: "com.a"))
-        try await tool.open(link, on: "S", sdk: sdk, despiteLease: true).get()
+        try await tool.open(link, on: Self.device("S"), sdk: sdk, despiteLease: true).get()
         XCTAssertEqual(
             try text("arguments"),
-            "open-link\n--sdk=/my sdk\n--device=S\n--ignore-lease\n--package=com.a\n--\nhttps://a.example/?x=1&y=2\n"
+            "open-link\n--sdk=/my sdk\n--device=S\n--transport-id=7\n--ignore-lease\n--package=com.a\n--\nhttps://a.example/?x=1&y=2\n"
         )
     }
 
@@ -705,8 +717,8 @@ final class CommandLineToolTests: XCTestCase {
             case .showGPURenderingBars: "set gpu-bars on"
             case .hideGPURenderingBars: "set gpu-bars off"
             }
-            try await tool.change(setting, on: "S", sdk: sdk, despiteLease: false).get()
-            XCTAssertEqual(try text("arguments"), "device \(words) --sdk=/my sdk --device=S ")
+            try await tool.change(setting, on: Self.device("S"), sdk: sdk, despiteLease: false).get()
+            XCTAssertEqual(try text("arguments"), "device \(words) --sdk=/my sdk --device=S --transport-id=7 ")
         }
         for (step, advice) in [
             ("read", "\n\nTry changing it in Android Settings."),
@@ -714,12 +726,12 @@ final class CommandLineToolTests: XCTestCase {
         ] {
             let error = #"{"code":"DEVICE_SETTING_FAILED","message":"No.","details":{"step":"\#(step)"}}"#
             try write(#"echo '{"protocolVersion":1,"ok":false,"error":\#(error)}'; exit 1"#)
-            let result = await tool.change(.toggleDarkTheme, on: "S", sdk: sdk, despiteLease: false)
+            let result = await tool.change(.toggleDarkTheme, on: Self.device("S"), sdk: sdk, despiteLease: false)
             guard case let .failure(error) = result else { return XCTFail("It should have failed") }
             XCTAssertEqual(error.message, "No.\(advice)")
         }
         try write(#"cat "$contract/device-set-failed.json"; exit 1"#)
-        let failed = await tool.change(.showLayoutBounds, on: "S", sdk: sdk, despiteLease: false)
+        let failed = await tool.change(.showLayoutBounds, on: Self.device("S"), sdk: sdk, despiteLease: false)
         guard case let .failure(error) = failed else { return XCTFail("It should have failed") }
         XCTAssertEqual(error, CommandLineToolError(
             code: "DEVICE_SETTING_FAILED",
@@ -731,9 +743,9 @@ final class CommandLineToolTests: XCTestCase {
         let archive = AndroidPackageArchive(fileURL: URL(fileURLWithPath: "/my apps/a.apk"))
         for (opens, options) in [(true, "--open\n"), (false, "")] {
             try write(#"printf '%s\n' "$@" >"$folder/arguments"; cat "$contract/install.json""#)
-            let result = await tool.install(archive, on: "-S", sdk: sdk, opensApp: opens, despiteLease: false)
+            let result = await tool.install(archive, on: Self.device("-S"), sdk: sdk, opensApp: opens, despiteLease: false)
             XCTAssertEqual(result, .success(.opened))
-            XCTAssertEqual(try text("arguments"), "install\n--sdk=/my sdk\n--device=-S\n\(options)--\n/my apps/a.apk\n")
+            XCTAssertEqual(try text("arguments"), "install\n--sdk=/my sdk\n--device=-S\n--transport-id=7\n\(options)--\n/my apps/a.apk\n")
         }
         for (script, expected) in [
             (#"echo '{"protocolVersion":1,"ok":true,"data":{"file":"/a.apk","open":null}}'"#, Result.success(InstalledPackage.installed)),
@@ -754,7 +766,7 @@ final class CommandLineToolTests: XCTestCase {
             ("exit 3", .failure(.deviceCommandStopped)),
         ] {
             try write(script)
-            let result = await tool.install(archive, on: "S", sdk: sdk, opensApp: true, despiteLease: false)
+            let result = await tool.install(archive, on: Self.device("S"), sdk: sdk, opensApp: true, despiteLease: false)
             XCTAssertEqual(result, expected, script)
         }
     }
@@ -865,6 +877,11 @@ final class CommandLineToolTests: XCTestCase {
 
     private func text(_ name: String) throws -> String {
         try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
+    }
+
+    private func list() async throws -> DeviceListResult {
+        let lists = await collect(tool.deviceUpdates(sdk: sdk))
+        return try XCTUnwrap(lists.first)
     }
 
     private func collect(_ updates: AsyncStream<DeviceListResult>) async -> [DeviceListResult] {

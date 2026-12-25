@@ -143,11 +143,14 @@ final class DeviceStoreTests: XCTestCase {
         let (store, device) = try await makeControlStore(control, list: list)
         store.loadDeviceDetails(for: device)
         await wait(for: "the request") { control.requests.count == 1 }
-        list.send(.success([.emulator(avd: "Two")]))
+        list.send(.success([.emulator(avd: "Two", transportID: "9")]))
         await wait(for: "the other") { store.devices.first?.displayName == "Two" }
+        // Its row is a new one, which asks for itself.
+        store.loadDeviceDetails(for: store.devices[0])
+        await wait(for: "the second request") { control.requests.count == 2 }
         control.isHeld = false
         await wait(for: "the details") { store.deviceDetails(for: store.devices[0]) != nil }
-        XCTAssertEqual(control.requests.count, 2)
+        XCTAssertNil(store.deviceDetails(for: device))
     }
 
     func testForgetsTheDetailsOfADeviceThatLeft() async throws {
@@ -203,7 +206,7 @@ final class DeviceStoreTests: XCTestCase {
     }
 
     /// The question can be open for long, and emulators use the same serials again.
-    func testUninstallsNothingFromTheNextEmulatorWithTheSameSerial() async throws {
+    func testUninstallsOnlyFromTheConnectionThatWasAskedAbout() async throws {
         let control = TestDeviceControl()
         let list = TestDeviceList([.emulator(avd: "One")])
         let (store, device) = try await makeControlStore(control, list: list)
@@ -211,30 +214,13 @@ final class DeviceStoreTests: XCTestCase {
         await waitForUninstallRequest(in: store)
         let request = try XCTUnwrap(store.foregroundAppUninstallRequest)
 
-        list.send(.success([.emulator(avd: "Two")]))
+        list.send(.success([.emulator(avd: "Two", transportID: "9")]))
+        await wait(for: "the other") { store.devices.first != device }
         store.confirmForegroundAppUninstall(request)
         await waitForAppActionFeedback(in: store)
-        XCTAssertEqual(control.requests, ["foreground on emulator-5554"])
-        XCTAssertEqual(store.appActionFeedback, .failure("One was disconnected or replaced. Try again."))
+        // The command refuses it, as this connection is gone.
+        XCTAssertEqual(control.connections, [device.id, device.id])
         XCTAssertFalse(store.isPerformingAppAction(for: device))
-    }
-
-    func testKnowsADeviceAgain() async {
-        let sdk = AndroidSDK(rootPath: "/sdk", adbPath: "/sdk/adb", source: .standardLocation)
-        let one = AndroidDevice.emulator(avd: "One")
-        for (list, isThere) in [
-            ([AndroidDevice.phone(), one], true),
-            // Neither its state nor a name that comes late makes it another one.
-            ([.emulator(avd: "One", state: .offline)], true), ([.emulator(avd: nil)], true),
-            ([.emulator(avd: "Two")], false), ([.emulator(serial: "emulator-5556", avd: "One")], false), ([], false),
-        ] {
-            let problem = await TestDeviceList(list).problem(with: one, sdk: sdk)
-            XCTAssertEqual(problem == nil, isThere, "\(list)")
-        }
-        let list = TestDeviceList()
-        list.send(.failure(.init(message: "No adb.")))
-        let problem = await list.problem(with: one, sdk: sdk)
-        XCTAssertEqual(problem?.message, "No adb.")
     }
 
     func testNeverAsksToUninstallAnUnknownApp() async throws {
@@ -325,23 +311,17 @@ final class DeviceStoreTests: XCTestCase {
         ])
     }
 
-    func testAnAnswerIsOnlyForTheDeviceThatWasAskedAbout() async throws {
-        let successor = AndroidDevice(
-            serial: "serial", displayName: "Other", connectionState: .connected, kind: .emulator,
-            model: nil, product: nil, deviceCodeName: nil, transportID: "2"
-        )
-        for others in [[], [successor], [.phone(serial: "other")]] {
-            let control = TestDeviceControl()
-            control.failures = ["serial": TestDeviceControl.leaseHeld]
-            let answers = TestLeaseAnswers(["Pixel 9": true], devices: others)
-            let (store, device) = try await makeControlStore(control, answers: answers)
-            store.performAppAction(.clearData, for: device)
-            await waitForAppActionFeedback(in: store)
-            XCTAssertEqual(control.requests, ["foreground on serial", "clearData com.front on serial"])
-            XCTAssertEqual(
-                store.appActionFeedback, .failure("Pixel 9 was disconnected or replaced. Try again.")
-            )
-        }
+    func testAnAnswerIsOnlyForTheConnectionThatWasAskedAbout() async throws {
+        let control = TestDeviceControl()
+        control.failures = ["serial": TestDeviceControl.leaseHeld]
+        let list = TestDeviceList([.phone()])
+        let answers = TestLeaseAnswers(["Pixel 9": true])
+        answers.meanwhile = { list.send(.success([.phone(name: "Other", transportID: "9")])) }
+        let (store, device) = try await makeControlStore(control, list: list, answers: answers)
+        store.performAppAction(.clearData, for: device)
+        await waitForAppActionFeedback(in: store)
+        XCTAssertEqual(control.requests.last, "clearData com.front on serial despite lease")
+        XCTAssertEqual(control.connections, Array(repeating: device.id, count: 3))
     }
 
     private func makeControlStore(
@@ -505,7 +485,7 @@ final class DeviceStoreTests: XCTestCase {
         await wait(for: "the recording") { store.hasActiveScreenRecording }
         XCTAssertEqual(store.activeScreenRecordingDevice, device)
         let request = try XCTUnwrap(recorder.requests.first)
-        XCTAssertEqual(request.serial, device.serial)
+        XCTAssertEqual(request.device, device)
         XCTAssertEqual(request.folder.path, "/shots")
         XCTAssertEqual(request.options, taps)
         XCTAssertEqual(request.framing, .init(addsFrame: true, overlaysDeviceDetails: true))
@@ -582,18 +562,30 @@ final class DeviceStoreTests: XCTestCase {
         XCTAssertEqual(questions, 1)
     }
 
-    func testRecordsNoOtherDeviceThanTheOneThatWasAskedAbout() async throws {
-        let recorder = TestRecorder([.failure(.init(code: "LEASE_HELD", message: "It is leased for tests."))])
+    func testRecordsOnlyTheConnectionThatWasAskedAbout() async throws {
+        let recorder = TestRecorder([
+            .failure(.init(code: "LEASE_HELD", message: "It is leased for tests.")), TestRecorder.clips("a.mp4"),
+        ])
         let list = TestDeviceList([.phone()])
         let (store, device) = try await makeRecordingStore(recorder, list: list) { _, _ in
-            list.send(.success([.phone(serial: "other")]))
+            list.send(.success([.phone(name: "Other", transportID: "9")]))
             return .continueAnyway
         }
         store.startScreenRecording(of: device, options: taps)
         await waitForScreenRecordingFeedback(in: store)
-        XCTAssertEqual(store.screenRecordingFeedback, .failure("Pixel 9 was disconnected or replaced. Try again."))
-        XCTAssertEqual(recorder.requests.count, 1)
-        XCTAssertNil(store.screenRecordingActivity)
+        XCTAssertEqual(recorder.requests.map(\.device), [device, device])
+    }
+
+    func testTheRecordingOptionsCloseWhenTheirDeviceLeaves() async throws {
+        let list = TestDeviceList([.phone()])
+        let (store, device) = try await makeRecordingStore(TestRecorder([]), list: list) { _, _ in .cancel }
+        store.presentScreenRecordingOptions(for: device)
+        list.send(.success([.phone(), .phone(serial: "other")]))
+        await wait(for: "the second device") { store.devices.count == 2 }
+        XCTAssertEqual(store.screenRecordingOptionsDevice, device)
+        list.send(.success([.phone(transportID: "9")]))
+        await wait(for: "the other connection") { store.devices.count == 1 }
+        XCTAssertNil(store.screenRecordingOptionsDevice)
     }
 
     func testQuittingWaitsForTheClipsButNotForTheFrames() async throws {
@@ -699,7 +691,7 @@ final class DeviceStoreTests: XCTestCase {
         XCTAssertEqual(clipboard.screenshotURLs, [output.primaryFileURL])
         await wait(for: "the notification") { await notifier.fileGroups == [[output.primaryFileURL]] }
         let expected = TestScreenshots.Request(
-            serial: device.serial,
+            device: device,
             sdkPath: "/SDK",
             folder: preferences.screenshotDirectory,
             framing: .init(addsFrame: true, alsoSavesOriginal: true, overlaysDeviceDetails: true),

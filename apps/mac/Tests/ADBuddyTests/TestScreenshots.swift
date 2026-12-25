@@ -4,7 +4,7 @@ import Foundation
 /// Gives these answers in turn, and keeps what it was asked for.
 actor TestScreenshots: ScreenshotTaking {
     struct Request: Equatable {
-        let serial: String
+        let device: AndroidDevice
         let sdkPath: String
         let folder: URL
         let framing: ScreenshotFramingOptions
@@ -19,14 +19,14 @@ actor TestScreenshots: ScreenshotTaking {
     }
 
     func screenshot(
-        ofDevice serial: String,
+        ofDevice device: AndroidDevice,
         sdk: AndroidSDK,
         in folder: URL,
         framing: ScreenshotFramingOptions,
         output: ScreenshotOutputOptions
     ) async -> ScreenshotResult {
         requests.append(
-            .init(serial: serial, sdkPath: sdk.rootPath, folder: folder, framing: framing, output: output)
+            .init(device: device, sdkPath: sdk.rootPath, folder: folder, framing: framing, output: output)
         )
         return results.removeFirst()
     }
