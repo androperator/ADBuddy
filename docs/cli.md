@@ -601,7 +601,11 @@ the one that `JAVA_HOME` names, else the one inside Android Studio if it is in `
 - `install-image` downloads nothing unless you add `--accept-licenses`, because installing an
   image accepts the Android SDK licenses. Add it only if whoever owns the SDK agrees to them.
 - `create` and `delete` leave alone an AVD that is running or, where there are leases, leased.
-  An AVD whose folder another AVD uses too is never deleted or replaced.
+  Deletion and replacement require an unshared standard folder named `NAME.avd`
+  in the AVD home. Linked folders, custom content locations, relative `path=` entries
+  and nonempty folders without a matching readable AVD are refused with
+  `AVD_FOLDER_SHARED`. Android's separate `path.rel` fallback still works when
+  a moved AVD resolves to its standard folder.
 - Where there are no leases, an emulator that began to start a moment ago may not count as
   running yet.
 - An AVD appears complete or not at all. If `create` fails or you cancel it, everything is as

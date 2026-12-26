@@ -1885,3 +1885,18 @@ fn a_new_avd_does_not_get_the_name_of_a_deleted_one_that_runs() {
     assert_eq!(result["code"], "EMULATOR_ALREADY_RUNNING", "{result}");
     assert_eq!(result["details"]["deleted"], true, "{result}");
 }
+
+#[test]
+fn relative_pointer_uses_the_same_folder_as_core() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    std::fs::create_dir(home.join("Relative")).unwrap();
+    std::fs::write(home.join("Demo.ini"), "path=Relative").unwrap();
+    std::fs::write(home.join("Relative/config.ini"), "hw.device.name=demo").unwrap();
+    let devices = adbuddy_lease::avds::discover(home).unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(
+        std::path::Path::new(&devices[0].path),
+        adbuddy_core::avds::list_in(home).unwrap()[0].path
+    );
+}

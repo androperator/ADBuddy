@@ -120,38 +120,11 @@ pub fn sdk_files_consistent(
 }
 
 fn content_folder(home: &Path, name: &str, pointer: &HashMap<String, String>) -> Answer<PathBuf> {
-    let value = |key: &str| pointer.get(key).filter(|value| !value.is_empty());
-    let folder = match value("path") {
-        Some(path) => PathBuf::from(path),
-        None => home.join(format!("{name}.avd")),
-    };
-    Ok(match (value("path.rel"), home.parent()) {
-        (Some(relative), Some(parent)) if !is_folder(&folder)? => parent.join(relative),
-        _ => folder,
-    })
+    adbuddy_core::avds::content_folder(home, name, pointer, is_folder)
 }
 
-/// `None` if there is no such file.
 fn read_ini(path: &Path) -> Answer<Option<HashMap<String, String>>> {
-    let Some(text) = present(fs::read(path), path)? else {
-        return Ok(None);
-    };
-    // Some editors put a byte order mark first.
-    let trim = |text: &str| {
-        text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
-            .to_owned()
-    };
-    Ok(Some(
-        String::from_utf8_lossy(&text)
-            .split('\n')
-            .map(trim)
-            .filter(|line| !line.starts_with('#'))
-            .filter_map(|line| {
-                let (key, value) = line.split_once('=')?;
-                (!key.is_empty()).then(|| (trim(key), trim(value)))
-            })
-            .collect(),
-    ))
+    Ok(present(fs::read(path), path)?.map(|bytes| adbuddy_core::avds::parse_ini(&bytes)))
 }
 
 fn is_folder(path: &Path) -> Answer<bool> {
