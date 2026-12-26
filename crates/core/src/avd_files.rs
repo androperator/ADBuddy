@@ -264,40 +264,77 @@ fn files_of(home: &Path, name: &str, is_replaced: bool) -> Result<Vec<PathBuf>> 
         let mut others = list.iter().filter(|avd| avd.name != name);
         others.find(|avd| is_inside(&avd.path, path))
     };
-    let is_there = |path: &Path| path.symlink_metadata().is_ok();
-
+    let unsafe_path = |path: &Path| {
+        shared(
+            path,
+            format!(
+                "Cannot safely remove {}. Only a regular AVD in its own standard folder can be removed.",
+                path.display()
+            ),
+        )
+    };
+    if !is_valid_name(name) {
+        return Err(unsafe_path(home));
+    }
+    let metadata = |path: &Path| match path.symlink_metadata() {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(unsafe_path(path)),
+    };
     let standard = home.join(format!("{name}.avd"));
-    let resolved = standard.canonicalize().unwrap_or(standard.clone());
+    let ini = home.join(format!("{name}.ini"));
+    let registration = metadata(&ini)?;
+    if let Some(meta) = &registration {
+        if !meta.is_file() {
+            return Err(unsafe_path(&ini));
+        }
+        let pointer = avds::read_ini(&ini).map_err(|_| unsafe_path(&ini))?;
+        if pointer
+            .get("path")
+            .is_some_and(|path| !path.is_empty() && Path::new(path).is_relative())
+        {
+            return Err(unsafe_path(&ini));
+        }
+    }
     let mut files = Vec::new();
+    // Canonical paths identify aliases, but never supply a path to rename or erase.
+    if let Some(meta) = metadata(&standard)? {
+        if !meta.is_dir() {
+            return Err(unsafe_path(&standard));
+        }
+        let resolved = standard
+            .canonicalize()
+            .map_err(|_| unsafe_path(&standard))?;
+        if account_home().is_some_and(|home| is_inside(&home, &resolved)) {
+            return Err(unsafe_path(&standard));
+        }
+        if let Some(other) = user(&resolved) {
+            if is_replaced || own.is_some_and(|avd| avd.path == resolved) {
+                let message = format!("{} is the folder of {}.", standard.display(), other.name);
+                return Err(shared(&standard, message).with("sharedWith", other.name.clone()));
+            }
+        } else {
+            // A stale pointer does not give us ownership of a different folder
+            // left at the default location. Empty remnants contain no data.
+            let empty = fs::read_dir(&standard).is_ok_and(|mut entries| entries.next().is_none());
+            if !empty && !own.is_some_and(|avd| avd.path == resolved && avd.problem.is_none()) {
+                return Err(unsafe_path(&standard));
+            }
+            files.push(standard.clone());
+        }
+    }
     if let Some(Avd { path, .. }) = own
         && path.is_dir()
-        && (same(path, &resolved) || path.join("config.ini").is_file())
     {
-        // `path=` can say anything, and all of this folder would go.
         if let Some(other) = user(path) {
             let message = format!("{} has files of {} too.", path.display(), other.name);
             return Err(shared(path, message).with("sharedWith", other.name.clone()));
         }
-        let homes = [home.canonicalize().ok(), account_home()];
-        if homes.iter().flatten().any(|home| is_inside(home, path)) {
-            let message = format!("{} has more in it than the AVD.", path.display());
-            return Err(shared(path, message));
-        }
-        files.push(path.clone());
-    }
-    let is_taken = files.iter().any(|path| same(path, &resolved));
-    if standard.is_symlink() || (is_there(&standard) && !is_taken) {
-        match user(&resolved) {
-            None => files.push(standard),
-            Some(other) if is_replaced => {
-                let message = format!("{} is the folder of {}.", standard.display(), other.name);
-                return Err(shared(&standard, message).with("sharedWith", other.name.clone()));
-            }
-            Some(_) => {}
+        if standard.canonicalize().as_ref().ok() != Some(path) {
+            return Err(unsafe_path(path));
         }
     }
-    let ini = home.join(format!("{name}.ini"));
-    if is_there(&ini) {
+    if registration.is_some() {
         files.push(ini);
     }
     Ok(files)
@@ -306,10 +343,6 @@ fn files_of(home: &Path, name: &str, is_replaced: bool) -> Result<Vec<PathBuf>> 
 /// Whether `path` is `folder` or in it. Most Macs take small and capital letters for the same.
 fn is_inside(path: &Path, folder: &Path) -> bool {
     lowercase(path).starts_with(lowercase(folder))
-}
-
-fn same(a: &Path, b: &Path) -> bool {
-    lowercase(a) == lowercase(b)
 }
 
 fn lowercase(path: &Path) -> PathBuf {
@@ -481,61 +514,52 @@ mod tests {
     #[test]
     fn replaces_and_deletes_all_or_nothing() {
         for is_replaced in [true, false] {
-            for is_elsewhere in [true, false] {
-                for fails_at in 0.. {
-                    let folder = tempfile::tempdir().unwrap();
-                    let root = folder.path().canonicalize().unwrap();
-                    let home = root.join("avd");
-                    let content = if is_elsewhere {
-                        root.join("elsewhere/P")
-                    } else {
-                        home.join("P.avd")
-                    };
-                    fs::create_dir_all(&home).unwrap();
-                    write_avd(&home, "P", &content, 35);
-                    if is_elsewhere {
-                        symlink(&content, home.join("P.avd")).unwrap();
-                    }
-                    let new = is_replaced.then(|| built(&home, "P"));
-                    let old_files = || {
-                        let mut files = listing(&root);
-                        files.retain(|path| !path.contains(NEW));
-                        files
-                    };
-                    let before = old_files();
+            for fails_at in 0.. {
+                let folder = tempfile::tempdir().unwrap();
+                let root = folder.path().canonicalize().unwrap();
+                let home = root.join("avd");
+                let content = home.join("P.avd");
+                fs::create_dir_all(&home).unwrap();
+                write_avd(&home, "P", &content, 35);
+                let new = is_replaced.then(|| built(&home, "P"));
+                let old_files = || {
+                    let mut files = listing(&root);
+                    files.retain(|path| !path.contains(NEW));
+                    files
+                };
+                let before = old_files();
 
-                    let (mut step, seen) = (0, home.clone());
-                    HOOK.set(Some(Box::new(move || {
-                        let api = api_of(&seen, "P");
-                        assert!(matches!(api.as_deref(), None | Some("35" | "36")));
-                        step += 1;
-                        if step == fails_at + 1 {
-                            return Err(io::Error::other("test"));
-                        }
-                        Ok(())
-                    })));
-                    let result = swap(&home, "P", new.as_ref());
-                    HOOK.set(None);
-                    let is_done = result.is_ok();
-                    if let Err(error) = &result {
-                        assert_eq!(error.details.get("notPutBack"), None);
-                        assert_eq!(old_files(), before);
+                let (mut step, seen) = (0, home.clone());
+                HOOK.set(Some(Box::new(move || {
+                    let api = api_of(&seen, "P");
+                    assert!(matches!(api.as_deref(), None | Some("35" | "36")));
+                    step += 1;
+                    if step == fails_at + 1 {
+                        return Err(io::Error::other("test"));
                     }
-                    drop((result, new));
-                    let api = api_of(&home, "P");
-                    if !is_done {
-                        assert_eq!(api.as_deref(), Some("35"));
-                        assert_eq!(fs::read(content.join("userdata.img")).unwrap(), b"P");
-                        continue;
-                    }
-                    assert!(fails_at >= 2);
-                    assert_eq!(api.as_deref(), is_replaced.then_some("36"));
-                    let left = listing(&root);
-                    let is_left = |part: &str| left.iter().any(|path| path.contains(part));
-                    assert!(!is_left(".adbuddy") && !is_left("elsewhere/P"), "{left:?}");
-                    assert_eq!(is_left("P."), is_replaced);
-                    break;
+                    Ok(())
+                })));
+                let result = swap(&home, "P", new.as_ref());
+                HOOK.set(None);
+                let is_done = result.is_ok();
+                if let Err(error) = &result {
+                    assert_eq!(error.details.get("notPutBack"), None);
+                    assert_eq!(old_files(), before);
                 }
+                drop((result, new));
+                let api = api_of(&home, "P");
+                if !is_done {
+                    assert_eq!(api.as_deref(), Some("35"));
+                    assert_eq!(fs::read(content.join("userdata.img")).unwrap(), b"P");
+                    continue;
+                }
+                assert!(fails_at >= 2);
+                assert_eq!(api.as_deref(), is_replaced.then_some("36"));
+                let left = listing(&root);
+                let is_left = |part: &str| left.iter().any(|path| path.contains(part));
+                assert!(!is_left(".adbuddy"), "{left:?}");
+                assert_eq!(is_left("P."), is_replaced);
+                break;
             }
         }
     }
@@ -606,10 +630,57 @@ mod tests {
         // One that never got its settings.
         fs::create_dir(home.join("C.avd")).unwrap();
         fs::write(home.join("C.ini"), "").unwrap();
-        for name in ["A", "B", "C"] {
+        assert_eq!(
+            swap(&home, "B", None).unwrap_err().code,
+            Code::AvdFolderShared
+        );
+        fs::remove_file(home.join("B.ini")).unwrap();
+        for name in ["A", "C"] {
             drop(swap(&home, name, None).unwrap());
         }
         assert_eq!(listing(&home), [documents.to_string_lossy()]);
+    }
+
+    #[test]
+    fn refuses_unrelated_content_before_moving_any_files() {
+        for pointer in ["custom", "link", "relative", "stale"] {
+            for replace in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let home = root.path().join("avd");
+                fs::create_dir(&home).unwrap();
+                let external = root.path().join("documents");
+                fs::create_dir(&external).unwrap();
+                let standard = home.join("P.avd");
+                let target = match pointer {
+                    "link" => {
+                        symlink(&external, &standard).unwrap();
+                        standard
+                    }
+                    "stale" => {
+                        fs::create_dir(&standard).unwrap();
+                        fs::write(standard.join("sentinel"), "keep").unwrap();
+                        root.path().join("missing")
+                    }
+                    "relative" => {
+                        fs::create_dir(&standard).unwrap();
+                        fs::write(standard.join("config.ini"), "color=blue").unwrap();
+                        PathBuf::from("P.avd")
+                    }
+                    _ => {
+                        fs::write(external.join("config.ini"), "color=blue").unwrap();
+                        external.clone()
+                    }
+                };
+                fs::write(external.join("sentinel"), "keep").unwrap();
+                fs::write(home.join("P.ini"), format!("path={}", target.display())).unwrap();
+                let new = replace.then(|| built(&home, "P"));
+                let before = listing(root.path());
+                let error = swap(&home, "P", new.as_ref()).unwrap_err();
+                assert_eq!(error.code, Code::AvdFolderShared);
+                assert_eq!(listing(root.path()), before);
+                assert_eq!(fs::read(external.join("sentinel")).unwrap(), b"keep");
+            }
+        }
     }
 
     #[test]

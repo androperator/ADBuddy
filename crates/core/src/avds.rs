@@ -178,16 +178,10 @@ fn read(home: &Path, name: &str) -> Avd {
             return avd;
         }
     };
-    if let Some(path) = pointer.get("path") {
-        avd.path = home.join(path);
-    }
-    // The absolute path goes stale when the folder moves; the relative one does not.
-    if !avd.path.is_dir()
-        && let Some(relative) = pointer.get("path.rel")
-        && let Some(base) = home.parent()
-    {
-        avd.path = base.join(relative);
-    }
+    avd.path = content_folder(home, name, &pointer, |path| {
+        Ok::<_, std::convert::Infallible>(path.is_dir())
+    })
+    .unwrap();
     let folder = match avd.path.canonicalize() {
         Ok(folder) => folder,
         Err(error) => {
@@ -280,12 +274,42 @@ pub fn disk_bytes(folder: &Path) -> Option<u64> {
     Some(bytes)
 }
 
-fn read_ini(path: &Path) -> std::io::Result<HashMap<String, String>> {
-    let bytes = std::fs::read(path)?;
-    Ok(String::from_utf8_lossy(&bytes)
+/// Both discovery and lease checks must interpret pointers from the same base.
+/// The lease engine propagates errors that a listing can tolerate.
+pub fn content_folder<E>(
+    home: &Path,
+    name: &str,
+    pointer: &HashMap<String, String>,
+    is_folder: impl FnOnce(&Path) -> std::result::Result<bool, E>,
+) -> std::result::Result<PathBuf, E> {
+    let value = |key: &str| pointer.get(key).filter(|value| !value.is_empty());
+    let folder =
+        value("path").map_or_else(|| home.join(format!("{name}.avd")), |path| home.join(path));
+    if let (Some(relative), Some(parent)) = (value("path.rel"), home.parent())
+        && !is_folder(&folder)?
+    {
+        return Ok(parent.join(relative));
+    }
+    Ok(folder)
+}
+
+pub(crate) fn read_ini(path: &Path) -> std::io::Result<HashMap<String, String>> {
+    Ok(parse_ini(&std::fs::read(path)?))
+}
+
+/// Android pointer and configuration files can start with a byte order mark.
+pub fn parse_ini(bytes: &[u8]) -> HashMap<String, String> {
+    let trim = |s: &str| {
+        s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+            .to_owned()
+    };
+    String::from_utf8_lossy(bytes)
         .lines()
-        .filter(|line| !line.trim_start().starts_with('#'))
-        .filter_map(|line| line.split_once('='))
-        .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
-        .collect())
+        .map(trim)
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (!key.is_empty()).then(|| (trim(key), trim(value)))
+        })
+        .collect()
 }

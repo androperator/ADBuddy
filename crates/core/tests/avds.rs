@@ -203,7 +203,9 @@ fn leaves_an_avd_that_may_be_running() {
     it.set("running", "Other");
     it.set("runs-from", "Pixel");
     fails(it.delete("Other"), Code::EmulatorAlreadyRunning);
-    assert!(it.delete("Pixel").unwrap());
+    fails(it.delete("Pixel"), Code::AvdFolderShared);
+    assert!(moved.join("config.ini").exists());
+    assert!(it.home.join("Pixel.ini").exists());
     assert!(folder("Pixel").join("config.ini").exists());
 
     // It runs from the folder, which has lost its name.
